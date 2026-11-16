@@ -17,14 +17,14 @@ async fn fetch(app: &TestApp, path: &str) -> reqwest::Response {
 /// Every public page, on a server with one event and one registered player.
 async fn all_pages(app: &TestApp) -> Vec<String> {
     let event = app.create_event(Format::SingleElim).await;
-    app.player("Mango").await;
+    app.player("Maple").await;
     vec![
         "/".to_owned(),
         "/stream".to_owned(),
         "/schedule".to_owned(),
         "/history".to_owned(),
         "/players".to_owned(),
-        "/players/Mango".to_owned(),
+        "/players/Maple".to_owned(),
         format!("/events/{event}"),
     ]
 }
@@ -74,8 +74,8 @@ async fn pages_serve_html() {
 #[tokio::test]
 async fn player_page_matches_tag_in_any_case_and_rejects_unknown() {
     let app = TestApp::spawn(|_| {}).await;
-    app.player("Mango").await;
-    for path in ["/players/MANGO", "/players/Ma%6Ego"] {
+    app.player("Maple").await;
+    for path in ["/players/MAPLE", "/players/Ma%70le"] {
         let res = fetch(&app, path).await;
         assert_eq!(res.status(), StatusCode::OK, "{path}");
         let ctype = res.headers()["content-type"].to_str().unwrap().to_owned();
@@ -94,12 +94,12 @@ async fn player_page_matches_tag_in_any_case_and_rejects_unknown() {
 #[tokio::test]
 async fn players_pages_fetch_their_data() {
     let app = TestApp::spawn(|_| {}).await;
-    app.player("Mango").await;
+    app.player("Maple").await;
     let body = fetch(&app, "/players").await.text().await.unwrap();
     assert!(body.contains("/v1/players"));
     assert!(body.contains(r#"type="search""#));
     assert!(body.contains("No players yet"));
-    let body = fetch(&app, "/players/Mango").await.text().await.unwrap();
+    let body = fetch(&app, "/players/Maple").await.text().await.unwrap();
     assert!(body.contains("/v1/players/"));
     assert!(body.contains("Head to head"));
     assert!(body.contains("playing since"));
@@ -439,7 +439,7 @@ async fn reduced_motion_removes_every_hover_lift() {
 async fn zero_start_time_is_unknown_everywhere() {
     let app = TestApp::spawn(|_| {}).await;
     let event = app.create_event(Format::SingleElim).await;
-    app.player("Mango").await;
+    app.player("Maple").await;
     let site = fetch(&app, "/").await.text().await.unwrap();
     assert!(
         site.contains("function knownTime(t) {\n    return typeof t === \"number\" && t > 0;\n  }")
@@ -449,7 +449,7 @@ async fn zero_start_time_is_unknown_everywhere() {
         "/".to_owned(),
         "/schedule".to_owned(),
         "/history".to_owned(),
-        "/players/Mango".to_owned(),
+        "/players/Maple".to_owned(),
         format!("/events/{event}"),
     ] {
         let body = fetch(&app, &path).await.text().await.unwrap();
@@ -588,6 +588,8 @@ fn round_names_match_the_doc() {
     let doc = std::fs::read_to_string(root.join("../../docs/api.md")).unwrap();
     let page = std::fs::read_to_string(root.join("assets/site.js")).unwrap();
     let section = doc.split_once("## 7. Round names").unwrap().1;
+    // Up to the next section.
+    let section = section.split_once("\n## ").map_or(section, |(s, _)| s);
     let rows: Vec<[&str; 3]> = section
         .lines()
         .filter_map(|line| {
@@ -631,21 +633,35 @@ fn round_names_match_the_doc() {
     }
 }
 
-/// Every route in the table of `docs/api.md` exists with its method.
+/// Every route in every route table of `docs/api.md` (section 4 and the section 8.x tables
+/// that continue it: every row whose first cell is an HTTP method) exists with its method.
 #[tokio::test]
 async fn documented_routes_exist() {
     let doc =
         std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/api.md"))
             .unwrap();
+    let tables = doc
+        .lines()
+        .filter(|l| l.starts_with("| Method | Path | Who |"))
+        .count();
+    assert_eq!(
+        tables, 8,
+        "section 4 and sections 8.1 to 8.7 each have a route table"
+    );
     let app = TestApp::spawn(|_| {}).await;
     let client = reqwest::Client::new();
-    let mut seen = 0;
+    // Rows of section 4's table, counted exactly; the section 8.x tables grow with their tasks.
+    let mut section_4 = 0;
+    let mut in_section_4 = false;
     for line in doc.lines() {
+        if line.starts_with("## ") {
+            in_section_4 = line.starts_with("## 4. ");
+        }
         let cells: Vec<&str> = line.split('|').map(str::trim).collect();
         let [_, method, path, ..] = cells[..] else {
             continue;
         };
-        if !["GET", "POST", "DELETE"].contains(&method) {
+        if !["GET", "POST", "DELETE", "PUT", "PATCH"].contains(&method) {
             continue;
         }
         // `{name}` placeholders become 1.
@@ -674,10 +690,12 @@ async fn documented_routes_exist() {
             !body.contains("no such route"),
             "{method} {concrete}: {body}"
         );
-        seen += 1;
+        if in_section_4 {
+            section_4 += 1;
+        }
     }
-    // Exact: a route added to the router must be added to the table too.
-    assert_eq!(seen, 33, "routes in the table");
+    // Exact: a route added to the section 4 router must be added to its table too.
+    assert_eq!(section_4, 33, "routes in the section 4 table");
 }
 
 /// The final-review fixes that live in page scripts, pinned as text.
