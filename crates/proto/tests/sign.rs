@@ -1,7 +1,7 @@
 use proto::*;
 
 const NOW: i64 = 1_763_200_000;
-const BODY: &[u8] = br#"{"tag":"mango"}"#;
+const BODY: &[u8] = br#"{"tag":"maple"}"#;
 
 fn key() -> SigningKey {
     SigningKey::generate(&mut rand::rngs::OsRng)
@@ -96,8 +96,9 @@ fn verdict_counts() {
 #[test]
 fn serde_round_trip() {
     let next = Next::Play {
+        event_id: 1,
         set_id: 7,
-        opponent_tag: "mango".into(),
+        opponent_tag: "maple".into(),
         role: Role::Host,
         relay: "relay.example:7000".into(),
         room_code: Some("ABCD".into()),
