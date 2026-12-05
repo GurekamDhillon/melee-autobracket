@@ -138,14 +138,17 @@ pub fn check_url(url: &str) -> Result<(), ViewerError> {
     }
 }
 
-/// Whether `path` names an .slp file inside `dir` (after resolving both).
+/// Whether `path` names an .slp file inside `dir` (after resolving both). The file itself may
+/// not exist yet (a game-start event can arrive before the Launcher creates it), so its folder
+/// is resolved, not the file.
 fn inside(dir: &Path, path: &Path) -> Option<PathBuf> {
     let dir = std::fs::canonicalize(dir).ok()?;
-    let file = std::fs::canonicalize(path).ok()?;
-    let is_slp = file
+    let name = path.file_name()?;
+    let folder = std::fs::canonicalize(path.parent()?).ok()?;
+    let is_slp = Path::new(name)
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("slp"));
-    (is_slp && file.starts_with(&dir)).then_some(file)
+    (is_slp && folder.starts_with(&dir)).then(|| folder.join(name))
 }
 
 async fn read_slp(path: &Path) -> std::io::Result<Vec<u8>> {
@@ -494,6 +497,18 @@ async fn scan_missed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spectate_folder_check_allows_files_not_yet_created() {
+        let dir = std::env::temp_dir().join(format!("ladder-viewer-inside-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Spectate")).unwrap();
+        let spectate = dir.join("Spectate");
+        assert!(inside(&spectate, &spectate.join("Game_new.slp")).is_some());
+        assert!(inside(&spectate, &spectate.join("notes.txt")).is_none());
+        assert!(inside(&spectate, &dir.join("Game_elsewhere.slp")).is_none());
+        assert!(inside(&spectate, &spectate.join("..").join("Game_up.slp")).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn only_loopback_urls() {
