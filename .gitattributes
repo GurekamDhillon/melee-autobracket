@@ -3,3 +3,8 @@ crates/server/assets/** text eol=lf
 # Font files are binary (the rule above must not touch them).
 crates/server/assets/**/*.woff2 binary
 crates/server/assets/**/*.ttf binary
+# Brand kit sources and script (brand/dist/ is git-ignored render output).
+brand/** text eol=lf
+brand/**/*.png binary
+brand/**/*.ico binary
+brand/**/*.ttf binary
