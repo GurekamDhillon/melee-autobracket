@@ -48,6 +48,21 @@ pub struct WipeMeta {
     /// The sweep's length (the figure's own frame rate is `fps`, independent of it).
     #[serde(default)]
     pub duration_ms: Option<u32>,
+    /// Which way the figure travels: "rtl" (right to left, the default; it still faces and
+    /// runs right, so it moonwalks) or "ltr".
+    #[serde(default)]
+    pub sweep: Sweep,
+}
+
+/// Which way the wipe's figure travels across the screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Sweep {
+    /// Right to left (the figure faces and runs right: a moonwalk).
+    #[default]
+    Rtl,
+    /// Left to right.
+    Ltr,
 }
 
 impl WipeMeta {
@@ -150,6 +165,27 @@ pub fn css(meta: &WipeMeta, version: &str) -> String {
     let w = format!("min({:.1}px, {:.2}vh, {WIDTH_VW:.0}vw)", HEIGHT_PX * a, HEIGHT_VH * a);
     let ease = "cubic-bezier(.45,0,.55,1)";
     let url = format!("/art/wipe/wipe.svg?v={version}");
+    // The shared edge is the figure's centre. Left to right: the new page left of it, the old
+    // page right of it. Right to left (the default): the new page right of it, the old left.
+    let (run_from, run_to, new_from, new_to, old_from, old_to) = if meta.sweep == Sweep::Ltr {
+        (
+            format!("calc(-1 * {w})"),
+            "100vw".to_string(),
+            format!("inset(0 calc(100% + {w} / 2) 0 0)"),
+            format!("inset(0 calc(100% - 100vw - {w} / 2) 0 0)"),
+            format!("inset(0 0 0 calc(-1 * {w} / 2))"),
+            format!("inset(0 0 0 calc(100vw + {w} / 2))"),
+        )
+    } else {
+        (
+            "100vw".to_string(),
+            format!("calc(-1 * {w})"),
+            format!("inset(0 0 0 calc(100vw + {w} / 2))"),
+            format!("inset(0 0 0 calc(-1 * {w} / 2))"),
+            format!("inset(0 calc(100% - 100vw - {w} / 2) 0 0)"),
+            format!("inset(0 calc(100% + {w} / 2) 0 0)"),
+        )
+    };
     format!(
         "\n@media (prefers-reduced-motion: no-preference) {{\n\
 @supports selector(:active-view-transition) {{\n\
@@ -164,9 +200,9 @@ svg.defs {{ view-transition-name: ab-wipe; }}\n\
   animation: ab-wipe-run {d}ms {ease} both;\n\
 }}\n\
 ::view-transition-image-pair(ab-wipe) {{ display: none; }}\n\
-@keyframes ab-wipe-run {{ from {{ transform: translateX(calc(-1 * {w})); }} to {{ transform: translateX(100vw); }} }}\n\
-@keyframes ab-wipe-new {{ from {{ clip-path: inset(0 calc(100% + {w} / 2) 0 0); }} to {{ clip-path: inset(0 calc(100% - 100vw - {w} / 2) 0 0); }} }}\n\
-@keyframes ab-wipe-old {{ from {{ clip-path: inset(0 0 0 calc(-1 * {w} / 2)); }} to {{ clip-path: inset(0 0 0 calc(100vw + {w} / 2)); }} }}\n\
+@keyframes ab-wipe-run {{ from {{ transform: translateX({run_from}); }} to {{ transform: translateX({run_to}); }} }}\n\
+@keyframes ab-wipe-new {{ from {{ clip-path: {new_from}; }} to {{ clip-path: {new_to}; }} }}\n\
+@keyframes ab-wipe-old {{ from {{ clip-path: {old_from}; }} to {{ clip-path: {old_to}; }} }}\n\
 html::after {{ content: \"\"; position: fixed; left: 0; top: 0; width: 1px; height: 1px; visibility: hidden; pointer-events: none; background: url(\"{url}\") no-repeat; }}\n\
 }}\n\
 }}\n",
@@ -256,7 +292,7 @@ mod tests {
 
     #[test]
     fn the_wipe_is_motion_gated() {
-        let css = css(&WipeMeta { frames: 8, fps: 15.0, aspect: 0.8, duration_ms: None }, "abc");
+        let css = css(&WipeMeta { frames: 8, fps: 15.0, aspect: 0.8, duration_ms: None, sweep: Sweep::Rtl }, "abc");
         assert!(css.contains(&format!("{DURATION_MS}ms")));
         // One clock: every animation is a view-transition pseudo-element's, same length and
         // curve; nothing on the page itself moves, and nothing fades or trails.
@@ -264,7 +300,7 @@ mod tests {
         assert_eq!(css.matches("1000ms cubic-bezier(.45,0,.55,1) both").count(), 3);
         // No band: nothing on the page is painted but the figure.
         assert!(!css.contains("image-pair(root)") && !css.contains("--c-bg"));
-        let slow = super::css(&WipeMeta { frames: 8, fps: 15.0, aspect: 0.8, duration_ms: Some(1500) }, "abc");
+        let slow = super::css(&WipeMeta { frames: 8, fps: 15.0, aspect: 0.8, duration_ms: Some(1500), sweep: Sweep::Ltr }, "abc");
         assert!(slow.contains("1500ms") && !slow.contains("1000ms"));
         assert!(css.trim_start().starts_with("@media (prefers-reduced-motion: no-preference) {"));
         assert!(css.contains("@view-transition { navigation: auto; }"));
