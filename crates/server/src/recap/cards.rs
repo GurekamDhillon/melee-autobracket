@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use sqlx::SqliteConnection;
-use winprob::{Moment, Series};
+use winprob::{Moment, Series, Swing, SwingKind};
 
 /// One card. Everything is oriented to the viewer: pairs are `[viewer, opponent]`, and
 /// `winner_side` is 0 when the viewer won the game, 1 when the opponent did.
@@ -25,6 +25,15 @@ pub enum Card {
         p_winner: f32,
         stocks_behind: i8,
         viewer_won_game: bool,
+    },
+    /// A swing in win% credited to the player who made the play. `delta` is that player's gain.
+    Swing {
+        game_no: i64,
+        from_frame: i32,
+        to_frame: i32,
+        by_viewer: bool,
+        kind: SwingKind,
+        delta: f32,
     },
     Game {
         game_no: i64,
@@ -69,6 +78,7 @@ struct Row {
     port_b: Option<i64>,
     series_json: Option<String>,
     moment_json: Option<String>,
+    swings_json: Option<String>,
     wstate: Option<String>,
 }
 
@@ -84,6 +94,8 @@ struct GameRow {
     last_frame: i64,
     series: Option<Vec<(i32, f32)>>,
     moment: Option<Moment>,
+    /// `(by_viewer, swing)` in frame order.
+    swings: Vec<(bool, Swing)>,
 }
 
 /// The cards for `viewer`'s side of the set, or `None` if the set is not a finished two-player
@@ -123,7 +135,7 @@ pub(super) async fn set_cards(
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT g.game_no, g.state, g.stage, g.char_a, g.char_b, g.stocks_a, g.stocks_b,
                 g.damage_a, g.damage_b, g.winner_side, g.last_frame, g.port_a, g.port_b,
-                w.series_json, w.moment_json, w.state AS wstate
+                w.series_json, w.moment_json, w.swings_json, w.state AS wstate
          FROM ladder_games g LEFT JOIN game_winprob w ON w.game_id = g.id
          WHERE g.set_id = ? AND g.state <> 'pending'
          ORDER BY g.game_no, g.id",
@@ -136,6 +148,7 @@ pub(super) async fn set_cards(
     for r in rows {
         let (viewer_port, state, wstate) = (if viewer_is_a { r.port_a } else { r.port_b }, r.state, r.wstate);
         let (series, moment) = (r.series_json, r.moment_json);
+        let swings_json = r.swings_json;
         let usable = state == "counted" && wstate.as_deref() == Some("done");
         let series: Option<Series> =
             series.filter(|_| usable).and_then(|j| serde_json::from_str(&j).ok());
@@ -153,6 +166,14 @@ pub(super) async fn set_cards(
         };
         let moment: Option<Moment> =
             moment.filter(|_| usable).and_then(|j| serde_json::from_str(&j).ok());
+        let swings: Vec<Swing> = swings_json
+            .filter(|_| usable)
+            .and_then(|j| serde_json::from_str(&j).ok())
+            .unwrap_or_default();
+        let swings = match viewer_port {
+            Some(port) => swings.into_iter().map(|s| (i64::from(s.by_port) == port, s)).collect(),
+            None => Vec::new(),
+        };
         games.push(GameRow {
             game_no: r.game_no.unwrap_or(0),
             state,
@@ -164,6 +185,7 @@ pub(super) async fn set_cards(
             last_frame: r.last_frame,
             series: oriented,
             moment,
+            swings,
         });
     }
 
@@ -196,6 +218,27 @@ pub(super) async fn set_cards(
             stocks_behind: g.1.stocks_behind,
             viewer_won_game: true,
         });
+    }
+
+    // The viewer's biggest gain, then the opponent's biggest gain against them (at least 0.15).
+    let biggest = |by_viewer: bool| {
+        games
+            .iter()
+            .flat_map(|g| g.swings.iter().filter(move |s| s.0 == by_viewer).map(move |s| (g.game_no, &s.1)))
+            .filter(|(_, s)| s.delta.is_finite())
+            .max_by(|x, y| x.1.delta.total_cmp(&y.1.delta))
+    };
+    for (by_viewer, floor) in [(true, f32::MIN_POSITIVE), (false, 0.15)] {
+        if let Some((game_no, s)) = biggest(by_viewer).filter(|(_, s)| s.delta >= floor) {
+            cards.push(Card::Swing {
+                game_no,
+                from_frame: s.from_frame,
+                to_frame: s.to_frame,
+                by_viewer,
+                kind: s.kind,
+                delta: s.delta,
+            });
+        }
     }
 
     for g in &games {

@@ -6,6 +6,7 @@
 
 mod model;
 mod moment;
+mod swing;
 
 use std::path::Path;
 
@@ -15,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub use moment::{decisive_moment, Moment};
+pub use swing::{swings, Swing, SwingKind};
 
 /// Games shorter than this many frames (10 s) get no series.
 pub const MIN_FRAMES: usize = 600;

@@ -26,5 +26,7 @@ CREATE TABLE game_winprob (
     model_id    TEXT NULL,
     series_json TEXT NULL,
     moment_json TEXT NULL,
+    -- Win% added per player: a serialised Vec<winprob::Swing>.
+    swings_json TEXT NULL,
     at          INTEGER NOT NULL
 );

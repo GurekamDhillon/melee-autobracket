@@ -339,6 +339,13 @@ async fn migration_0009_applies_on_0008_db() {
     assert!(insert_recap("round", "s3").execute(&pool).await.is_err(), "scope check");
     assert!(insert_recap("set", "s1").execute(&pool).await.is_err(), "share id unique");
 
+    let n: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pragma_table_info('game_winprob') WHERE name = 'swings_json' AND type = 'TEXT' AND \"notnull\" = 0",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(n, 1, "swings_json");
     sqlx::query("INSERT INTO game_winprob (game_id, state, at) VALUES (1, 'unusable', 1)")
         .execute(&pool)
         .await

@@ -419,3 +419,94 @@ async fn recap_failure_does_not_block_rating() {
     let table: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master WHERE name = 'recaps'").fetch_one(&app.state.db).await.unwrap();
     assert_eq!(table, 0, "no recap rows can exist");
 }
+
+async fn swings_row(db: &SqlitePool, game: i64, swings: Option<&str>, moment: Option<&str>) {
+    sqlx::query(
+        "INSERT INTO game_winprob (game_id, state, series_json, moment_json, swings_json, at)
+         VALUES (?, 'done', ?, ?, ?, 1)",
+    )
+    .bind(game)
+    .bind(SERIES)
+    .bind(moment)
+    .bind(swings)
+    .execute(db)
+    .await
+    .unwrap();
+}
+
+fn swing_cards(cards: &[Card]) -> Vec<(i64, bool, f32)> {
+    cards
+        .iter()
+        .filter_map(|c| match c {
+            Card::Swing { game_no, by_viewer, delta, .. } => Some((*game_no, *by_viewer, *delta)),
+            _ => None,
+        })
+        .collect()
+}
+
+const MOMENT: &str = r#"{"frame":60,"p_winner":0.2,"stocks_behind":1}"#;
+
+fn sw(by_port: u8, kind: &str, delta: f32) -> String {
+    format!(r#"{{"from_frame":10,"to_frame":70,"by_port":{by_port},"kind":"{kind}","delta":{delta}}}"#)
+}
+
+#[tokio::test]
+async fn set_recap_has_viewer_biggest_swing_after_turning() {
+    let app = app().await;
+    let (a, b) = (account(&app.state.db, "a").await, account(&app.state.db, "b").await);
+    let set = done_set(&app.state.db, a, b, 2, 0).await;
+    let g1 = game(&app.state.db, set, &g(1, 0)).await;
+    let g2 = game(&app.state.db, set, &g(2, 0)).await;
+    // Port 1 is a (lower), port 2 is b.
+    let one = format!("[{},{}]", sw(1, "hit", 0.2), sw(2, "stock", 0.3));
+    let two = format!("[{},{}]", sw(1, "stock", 0.35), sw(2, "hit", 0.1));
+    swings_row(&app.state.db, g1, Some(&one), Some(MOMENT)).await;
+    swings_row(&app.state.db, g2, Some(&two), None).await;
+    build(&app, set).await;
+
+    let (_, _, ca) = recap_for(&app, set, a).await;
+    assert!(matches!(ca[1], Card::Turning { .. }), "{ca:?}");
+    match (&ca[2], &ca[3]) {
+        (
+            Card::Swing { game_no: 2, by_viewer: true, kind: winprob::SwingKind::Stock, delta: d1, .. },
+            Card::Swing { game_no: 1, by_viewer: false, kind: winprob::SwingKind::Stock, delta: d2, .. },
+        ) => assert!((*d1 - 0.35).abs() < 1e-6 && (*d2 - 0.3).abs() < 1e-6),
+        c => panic!("{c:?}"),
+    }
+    assert!(matches!(ca[4], Card::Game { .. }));
+    assert_eq!(swing_cards(&ca).len(), 2);
+
+    // b lost both games, so there is no Turning card; the swings come right after Result.
+    let (_, _, cb) = recap_for(&app, set, b).await;
+    assert!(matches!(cb[0], Card::Result { .. }));
+    assert_eq!(swing_cards(&cb), [(1, true, 0.3), (2, false, 0.35)]);
+    assert!(matches!(cb[1], Card::Swing { by_viewer: true, .. }), "{cb:?}");
+}
+
+#[tokio::test]
+async fn opponent_swing_below_threshold_is_left_out() {
+    let app = app().await;
+    let (a, b) = (account(&app.state.db, "a").await, account(&app.state.db, "b").await);
+    let set = done_set(&app.state.db, a, b, 1, 0).await;
+    let g1 = game(&app.state.db, set, &g(1, 0)).await;
+    let swings = format!("[{},{}]", sw(1, "hit", 0.1), sw(2, "hit", 0.14));
+    swings_row(&app.state.db, g1, Some(&swings), None).await;
+    build(&app, set).await;
+    let (_, _, ca) = recap_for(&app, set, a).await;
+    assert_eq!(swing_cards(&ca), [(1, true, 0.1)]);
+}
+
+#[tokio::test]
+async fn no_swings_data_no_swing_card() {
+    let app = app().await;
+    let (a, b) = (account(&app.state.db, "a").await, account(&app.state.db, "b").await);
+    let set = done_set(&app.state.db, a, b, 2, 0).await;
+    let g1 = game(&app.state.db, set, &g(1, 0)).await;
+    let g2 = game(&app.state.db, set, &g(2, 0)).await;
+    swings_row(&app.state.db, g1, None, Some(MOMENT)).await;
+    swings_row(&app.state.db, g2, Some("[]"), None).await;
+    build(&app, set).await;
+    let (_, _, ca) = recap_for(&app, set, a).await;
+    assert!(swing_cards(&ca).is_empty(), "{ca:?}");
+    assert!(matches!(ca[1], Card::Turning { .. }));
+}
