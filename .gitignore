@@ -11,6 +11,7 @@ auto.crt
 auto.key
 # Replays and engine recordings.
 *.slp
+!crates/stats_engine/tests/fixtures/**/*.slp
 *.slpz
 *.mrpl
 dist/

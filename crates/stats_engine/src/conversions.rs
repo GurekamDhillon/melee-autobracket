@@ -2,8 +2,8 @@
 //! action-state helpers in `common`).
 //!
 //! The logic follows slippi-js closely so results match it frame for frame, quirks included.
-//! slippi-js is licensed LGPL-3.0-or-later (Project Slippi authors), which this crate's
-//! GPL-3.0-or-later / AGPL terms can include; this is a port, not a copy of its source.
+//! Derived from slippi-js 9.1.3 (Project Slippi, LGPL-3.0-or-later). The `*.slippi.json`
+//! test fixtures are slippi-js output and carry the same attribution.
 //!
 //! Naming: slippi-js calls the victim `playerIndex` and the attacker `lastHitBy`. Sides 0/1
 //! here follow [`replay::FrameState::p`] (the lower port is side 0).

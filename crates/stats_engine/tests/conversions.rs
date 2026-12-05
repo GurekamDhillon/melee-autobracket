@@ -35,7 +35,7 @@ fn fixture_names() -> Vec<String> {
 #[test]
 fn matches_slippi_js_fixtures() {
     let names = fixture_names();
-    assert_eq!(names.len(), 8, "{names:?}");
+    assert_eq!(names.len(), 12, "{names:?}");
     for name in names {
         let got = run(&name);
         let want = expected(&name);
@@ -104,4 +104,21 @@ fn scenario_shapes() {
     assert_eq!(kill.len(), 1);
     assert!(kill[0].did_kill);
     assert_eq!(kill[0].moves, 3);
+}
+
+#[test]
+fn reset_boundary_is_45_frames() {
+    // 45 actionable frames keep the conversion going; the 46th ends it.
+    let held = run("reset_45");
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].moves, 2);
+    let split = run("reset_46");
+    assert_eq!(split.len(), 2);
+    assert!(split[0].end_frame.is_some());
+}
+
+#[test]
+fn multi_hit_move_counts_once_unless_counter_restarts() {
+    assert_eq!(run("multi_hit_one_move")[0].moves, 1);
+    assert_eq!(run("multi_hit_restart")[0].moves, 3);
 }

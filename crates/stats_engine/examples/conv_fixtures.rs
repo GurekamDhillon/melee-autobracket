@@ -163,10 +163,38 @@ fn open_at_game_end() -> Sim {
     s
 }
 
+/// A hit, `wait` frames of actionable state, then a second hit.
+fn reset_gap(wait: usize) -> Sim {
+    let mut s = Sim::new(700);
+    s.act(0, 196, 206, JAB);
+    s.act(1, 200, 201, DAMAGE);
+    s.pct_from(1, 200, 5.0);
+    let again = 201 + wait;
+    s.act(1, again, again + 5, DAMAGE);
+    s.pct_from(1, again, 11.0);
+    s
+}
+
+/// Three hits four frames apart from one aerial; `restart` restarts its frame counter
+/// before the later hits (a new move each time), otherwise it runs on (one multi-hit move).
+fn multi_hit(restart: bool) -> Sim {
+    let mut s = Sim::new(700);
+    s.act(0, 196, 220, 0x41);
+    if restart {
+        s.act(0, 204, 208, 0x41);
+        s.act(0, 208, 220, 0x41);
+    }
+    s.act(1, 200, 224, DAMAGE);
+    for (i, t) in [200usize, 204, 208].into_iter().enumerate() {
+        s.pct_from(1, t, 2.0 * (i as f32 + 1.0));
+    }
+    s
+}
+
 fn main() {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/conv");
     std::fs::create_dir_all(&dir).expect("fixture dir");
-    let scenarios: [(&str, Sim); 8] = [
+    let scenarios: [(&str, Sim); 12] = [
         ("single_hit_reset", single_hit_reset()),
         ("combo_kill", combo_kill()),
         ("trade", trade()),
@@ -175,6 +203,10 @@ fn main() {
         ("command_grab", command_grab()),
         ("barrel_wait_ignored", barrel_wait_ignored()),
         ("open_at_game_end", open_at_game_end()),
+        ("reset_45", reset_gap(45)),
+        ("reset_46", reset_gap(46)),
+        ("multi_hit_one_move", multi_hit(false)),
+        ("multi_hit_restart", multi_hit(true)),
     ];
     for (name, sim) in scenarios {
         std::fs::write(dir.join(format!("{name}.slp")), sim.build()).expect("write fixture");
