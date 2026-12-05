@@ -2,7 +2,8 @@
 """Writes Moonwalk as one HTML file a player opens from disk: no server, no install, no requests.
 
     python tools/moonwalk_standalone.py <out.html> [--art <dir>] [--costumes all|0] [--raw-art]
-                                       [--model <evalbar.bin>]
+                                       [--model <evalbar.bin>] [--danger <danger.bin>]
+                                       [--punish <punish.bin>] [--habits <habits_pop.json>]
 
 The file carries, inline:
 - the page's CSS (crates/server/assets/site.css) with both fonts as data: URLs (34 KB);
@@ -26,6 +27,12 @@ outside the repository (the script refuses an art build inside it).
 `--model <file>` embeds win% weights (`GMEVAL01`, e.g. evalbar-noskill.bin) as base64, so the frame
 pass draws each game's win% line and the page shows the Moments tab, with the Lunar Melee credit.
 Weights are never committed either; the script refuses a model build inside the repository too.
+
+`--danger`, `--punish` (`GMSITE01` weights) and `--habits` (the habits population table, JSON)
+embed the site models the same way (as base64 in #mw-site-<kind>), so the frame pass also reads
+each game's danger, openings and habits, and the page shows its Danger, Openings and Habits tabs,
+with the Lunar Melee credit. The server's page gets them from the server instead; this file makes
+no request. They are refused inside the repository too.
 """
 
 import argparse
@@ -112,7 +119,22 @@ def model_b64(path):
     return base64.b64encode(data).decode("ascii")
 
 
-def build(art_dir=None, costumes="all", raw=False, model=None):
+def site_b64(path, kind):
+    with open(path, "rb") as f:
+        data = f.read()
+    if kind == "habits":
+        try:
+            table = json.loads(data.decode("utf-8"))
+        except ValueError:
+            sys.exit("not a habits population table (JSON): " + path)
+        if not isinstance(table, dict) or "cells" not in table:
+            sys.exit("not a habits population table: " + path)
+    elif data[:8] != b"GMSITE01":
+        sys.exit("not GMSITE01 weights: " + path)
+    return base64.b64encode(data).decode("ascii")
+
+
+def build(art_dir=None, costumes="all", raw=False, model=None, site=None):
     # The site's styles and Moonwalk's own, as the server serves the page.
     css = read("site.css") + "\n" + read("pages", "moonwalk.css")
     names = sorted(set(re.findall(r'"/assets/fonts/([a-z0-9-]+\.woff2)"', css)))
@@ -157,6 +179,9 @@ def build(art_dir=None, costumes="all", raw=False, model=None):
         parts.append('<script type="application/json" id="mw-art">%s</script>' % art)
     if model:
         parts.append('<script type="application/octet-stream" id="mw-model">%s</script>' % model_b64(model))
+    for kind, path in sorted((site or {}).items()):
+        if path:
+            parts.append('<script type="application/octet-stream" id="mw-site-%s">%s</script>' % (kind, site_b64(path, kind)))
     parts.append('<script>\n"use strict";\n%s\n%s\n</script>' % (shim, script))
     parts += ["</body>", "</html>", ""]
     return "\n".join(parts)
@@ -171,11 +196,15 @@ def main():
     ap.add_argument("--raw-art", action="store_true",
                     help="with --art: embed the pack's PNGs unchanged (no scaling, no WebP)")
     ap.add_argument("--model", help="win%% weights (GMEVAL01) to embed; the page then shows win%% moments")
+    ap.add_argument("--danger", help="danger weights (GMSITE01) to embed; the page then shows Danger")
+    ap.add_argument("--punish", help="punish weights (GMSITE01) to embed; the page then shows Openings")
+    ap.add_argument("--habits", help="the habits population table (JSON) to embed")
     a = ap.parse_args()
     out = os.path.abspath(a.out)
-    if (a.art or a.model) and out.startswith(ROOT + os.sep):
+    site = {"danger": a.danger, "punish": a.punish, "habits": a.habits}
+    if (a.art or a.model or any(site.values())) and out.startswith(ROOT + os.sep):
         sys.exit("refusing to write an art or model build inside the repository: " + out)
-    html = build(a.art, a.costumes, a.raw_art, a.model)
+    html = build(a.art, a.costumes, a.raw_art, a.model, site)
     os.makedirs(os.path.dirname(out), exist_ok=True)
     with open(out, "w", encoding="utf-8", newline="\n") as f:
         f.write(html)

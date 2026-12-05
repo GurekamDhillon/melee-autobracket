@@ -815,12 +815,14 @@ mod tests {
             assert!(!html.contains(needle), "moonwalk.html has {needle:?}");
             assert!(!super::ENGINE_JS.contains(needle), "engine.js has {needle:?}");
         }
-        // Its one request is the engine's wasm (`Engine.load`). engine.js has exactly three
-        // fetches: the wasm in load(), and the model list and files in models(), which
-        // moonwalk.js never calls. So the page still makes exactly one request.
+        // Its requests are the engine's: the wasm (`Engine.load`) and the site models
+        // (`Engine.models()`, the model list and the files). engine.js has exactly three
+        // fetches: the wasm in load(), and the model list and files in models(). moonwalk.js
+        // calls models() once and with no argument, so nothing of the visitor's goes with it.
         assert!(!js.contains("fetch("), "moonwalk.js fetches nothing itself");
         assert!(js.contains("Engine.load()"));
-        assert!(!js.contains("Engine.models"), "moonwalk.js asks for no models");
+        assert_eq!(js.matches("Engine.models").count(), 1, "moonwalk.js asks for the models once");
+        assert!(js.contains("await Engine.models();"), "with no argument");
         let engine = super::ENGINE_JS;
         let fetches: Vec<usize> = engine.match_indices("fetch(").map(|(i, _)| i).collect();
         assert_eq!(fetches.len(), 3, "engine.js fetches");

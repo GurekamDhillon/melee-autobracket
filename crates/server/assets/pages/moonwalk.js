@@ -1,13 +1,15 @@
 // Moonwalk: /moonwalk. A player's year from their own replay folder, read in this browser.
 //
-// Privacy: the only request this page makes is for the parser itself, the stats engine's wasm
-// (Engine.load, /assets/stats_engine.wasm).
+// Privacy: the page's requests are for the parser itself, the stats engine's wasm (Engine.load,
+// /assets/stats_engine.wasm), and the site models' files the server serves (the engine's
+// models(): the same files for everyone, asked with nothing of the visitor's).
 // Replays, codes and names stay in this tab: they are read with File.slice, parsed in wasm,
 // and drawn. The server's test (`moonwalk_page_sends_nothing`) holds this file to that.
 //
 // Two passes: the fast pass reads each file's start and end (the year's counts); the frame
 // pass then reads the player's games whole (stock times and, when the file carries win%
-// weights, each game's win% line and the year's moments).
+// weights, each game's win% line and the year's moments; with the site models, each game's
+// danger, openings and habits, and the year's Danger, Openings and Habits tabs).
 (function () {
   const { el } = AB;
   const $ = (id) => document.getElementById(id);
@@ -76,6 +78,15 @@
   const playOf = () => (view.data && view.data.play) || null;
   const winOf = () => { const p = playOf(); return (p && p.win) || null; };
   const stocksOf = () => { const p = playOf(); return p && p.games ? p : null; };
+  // The site models' year (`play.models`: absent without them).
+  const modelsOf = () => { const p = playOf(); return (p && p.models) || null; };
+  const dangerOf = () => { const m = modelsOf(); return m && m.danger_by_month && m.danger_by_month.length ? m : null; };
+  const openingsOf = () => { const m = modelsOf(); return m && m.openings && m.openings.n ? m.openings : null; };
+  const habitsOf = () => {
+    const m = modelsOf();
+    const s = m && m.habits && m.habits.splits;
+    return s && HABITS.some((g) => Array.isArray(s[g.key])) ? m.habits : null;
+  };
 
   // ---- the parser ---------------------------------------------------------------------------
 
@@ -87,6 +98,8 @@
     if (wasm) return wasm;
     wasm = (await Engine.load()).wasm;
     setModel();
+    // Asked now, so the files arrive while the fast pass runs.
+    siteModels();
     return wasm;
   }
   const call = (fn, args, out) => Engine.call(wasm, fn, args, out);
@@ -112,6 +125,37 @@
       modelOn = false;
     }
     if (!modelOn) modelBytes = null;
+  }
+
+  // The site models (danger, punish, the habits table): the server's (the engine's models()), or a
+  // single-file build's embeds (made with --danger, --punish, --habits; that file makes no
+  // request). Loaded once, into every instance through the pool's init.
+  const SITE_KINDS = ["danger", "punish", "habits"];
+  let siteLoading = null;
+  function siteModels() {
+    if (!siteLoading) {
+      siteLoading = (async () => {
+        let got = {};
+        if ($("engine-wasm")) {
+          for (const kind of SITE_KINDS) {
+            const holder = $("mw-site-" + kind);
+            if (holder) {
+              try {
+                got[kind] = base64Bytes(holder);
+              } catch (_) { /* that model stays off */ }
+            }
+          }
+        } else {
+          try {
+            got = await Engine.models();
+          } catch (_) {
+            got = {};
+          }
+        }
+        return SITE_KINDS.filter((k) => got[k] && got[k].length).map((k) => ["mw_set_site_model", k, got[k]]);
+      })();
+    }
+    return siteLoading;
   }
 
   // The file behind each game the parser holds, by its index, for the frame pass.
@@ -140,8 +184,10 @@
   async function workers() {
     if (pool) return pool;
     const gen = runGen;
-    const init = modelBytes ? [["mw_set_model", modelBytes]] : [];
+    const site = await siteModels();
+    const init = (modelBytes ? [["mw_set_model", modelBytes]] : []).concat(site);
     const made = await Engine.pool(MAX_WORKERS, init, { jobTimeoutMs: GAME_TIMEOUT });
+    document.body.dataset.mwSite = site.map((c) => c[1]).join(",");
     // A new run began while the workers started: they are not its pool.
     if (gen !== runGen) Engine.close(made);
     else pool = made;
@@ -309,7 +355,7 @@
     view.yearPicked = false;
     view.card = 0;
     $("mw-progress").hidden = true;
-    for (const k of ["mwMs", "mwFiles", "mwFramesMs", "mwFrameGames", "mwWorkers", "mwModel"]) delete document.body.dataset[k];
+    for (const k of ["mwMs", "mwFiles", "mwFramesMs", "mwFrameGames", "mwWorkers", "mwModel", "mwSite"]) delete document.body.dataset[k];
   }
 
   // The frame pass for the code shown: its games read whole, then the page redrawn.
@@ -701,6 +747,60 @@
         return [sideHead("Moments", yearLabel()), table(["Moment", "Win%", "Date", "Clock"], rows, [1])];
       },
     },
+    {
+      label: "Danger",
+      when: dangerOf,
+      win: true,
+      card() {
+        const m = dangerOf();
+        const c = [el("div", "mw-label", DANGER + " · " + yearLabel()), big(pctOf0(m.danger_time))];
+        const grid = el("div", "mw-grid mw-small");
+        grid.append(stat("Games", num(m.danger_by_month.reduce((n, r) => n + r.games, 0))),
+          stat("Months", num(m.danger_by_month.length)));
+        const foot = el("div", "mw-foot");
+        foot.append(dangerChart(m.danger_by_month, 360, 170));
+        c.push(grid, foot);
+        return c;
+      },
+      side() {
+        return [sideHead("Time in danger", yearLabel()), dangerTable(dangerOf())];
+      },
+    },
+    {
+      label: "Openings",
+      when: openingsOf,
+      win: true,
+      card() {
+        const o = openingsOf();
+        const c = [el("div", "mw-label", "Openings · " + yearLabel()), big(num(o.n))];
+        const grid = el("div", "mw-grid mw-small");
+        grid.append(stat("vs expected", overOf(o), "mw-acc"), stat("Actual", dmg(o.actual)), stat("Expected", dmg(o.expected)));
+        c.push(grid);
+        return c;
+      },
+      side() {
+        return [sideHead("Openings", yearLabel()), openingsTable(openingsOf())];
+      },
+    },
+    {
+      label: "Habits",
+      when: habitsOf,
+      win: true,
+      card() {
+        const h = habitsOf();
+        const c = [el("div", "mw-label", "Habits · " + yearLabel())];
+        const grid = el("div", "mw-grid mw-small");
+        for (const g of HABITS) {
+          const top = habitRows(h, g).reduce((b, r) => (r.p !== null && (!b || r.p > b.p) ? r : b), null);
+          grid.append(stat(g.label, top ? top.option : "–"), stat("%", top ? pctOf0(top.p) : "–"));
+        }
+        c.push(grid);
+        return c;
+      },
+      side() {
+        return [sideHead("Habits", yearLabel()), habitTables(habitsOf(), "mw-habits mw-habits-side")];
+      },
+    },
   ];
   const panels = () => PANELS.filter((p) => !p.when || p.when());
 
@@ -883,6 +983,126 @@
       ["Longest stock", l ? stockClock(l.frames) : "–"], ["Date", l ? day(l.game.startAt) : "–"]];
   }
 
+  // ---- the site models' year: labelled numbers, labelled bars and tables ----------------------
+
+  // The habit groups in HabitCounts order (crates/stats_engine/src/habits.rs), with the
+  // recap's labels.
+  const HABITS = [
+    { key: "tech", label: "Tech", options: ["In place", "Toward", "Away", "Missed"] },
+    { key: "oos", label: "Out of shield", options: ["Jump", "Grab", "Up-B", "Up smash", "Roll", "Spot dodge", "Wavedash"] },
+    { key: "ledge", label: "Ledge", options: ["Getup", "Roll", "Jump", "Attack", "Drop"] },
+    { key: "getup", label: "Getup", options: ["Stand", "Roll toward", "Roll away", "Attack"] },
+  ];
+  // The openings ratio needs this much expected damage in all (as the recap's).
+  const MIN_EXPECTED = 5;
+  const MINUS = "−";
+  // The recap's label, joined to the year where a head shows both.
+  const DANGER = "Time in danger";
+  // A share as whole percents ("–" when missing).
+  const pctOf0 = (p) => (typeof p === "number" ? Math.round(p * 100) + "%" : "–");
+  const dmg = (d) => num(Math.round(d)) + "%";
+  const overOf = (o) => {
+    if (!(o.expected >= MIN_EXPECTED)) return "–";
+    const v = Math.round((o.actual / o.expected - 1) * 100);
+    return (v > 0 ? "+" : v < 0 ? MINUS : "") + Math.abs(v) + "%";
+  };
+
+  // Time in danger per month as labelled bars: each bar's percent above it, its month below.
+  // One year shows its twelve months (an empty month has no bar).
+  function dangerChart(rows, W, H) {
+    const byMonth = new Map(rows.map((m) => [m.month, m]));
+    const list = view.year
+      ? Array.from({ length: 12 }, (_, i) => {
+        const k = view.year + "-" + String(i + 1).padStart(2, "0");
+        return byMonth.get(k) || { month: k, games: 0, time_share: 0 };
+      })
+      : rows.slice(-24);
+    const top = 26, base = H - 28;
+    const s = svg("svg", { viewBox: "0 0 " + W + " " + H, class: "mw-wide-chart", role: "img", "aria-label": "Time in danger" });
+    s.append(svg("line", { x1: 0, y1: base + 0.5, x2: W, y2: base + 0.5, stroke: "#2a3038" }));
+    const slot = W / Math.max(1, list.length), bw = Math.min(54, slot * 0.62);
+    const max = Math.max(0.01, ...list.map((m) => m.time_share));
+    list.forEach((m, i) => {
+      const x = i * slot + (slot - bw) / 2;
+      if (m.games) {
+        const hh = Math.max(3, ((base - top) * m.time_share) / max);
+        s.append(svg("rect", { x: x.toFixed(1), y: (base - hh).toFixed(1), width: bw.toFixed(1), height: hh.toFixed(1), rx: 3, fill: CHART }));
+        s.append(svgText(x + bw / 2, base - hh - 7, pctOf0(m.time_share), { class: "mw-chart-n" }));
+      }
+      s.append(svgText(x + bw / 2, base + 19, MONTHS[Number(m.month.slice(5, 7)) - 1], { class: "mw-chart-x" }));
+    });
+    return s;
+  }
+
+  function dangerTable(m) {
+    return table(["Month", "Games", "Time in danger"],
+      m.danger_by_month.map((r) => [monthLabel(r.month), num(r.games), pctOf0(r.time_share)]), [1, 2]);
+  }
+
+  function openingsTable(o) {
+    return table(["Openings", "Actual", "Expected", "vs expected"], [[num(o.n), dmg(o.actual), dmg(o.expected), overOf(o)]], [0, 1, 2, 3]);
+  }
+
+  // Actual against expected damage as two labelled bars.
+  function openingsBars(o) {
+    const box = el("div", "mw-wrank mw-obars");
+    const top = Math.max(1, o.actual, o.expected);
+    [["Actual", o.actual, true], ["Expected", o.expected, false]].forEach(([label, v, hot]) => {
+      const row = el("div", "mw-wrank-row" + (hot ? " first" : ""));
+      const track = el("div", "mw-wrank-track");
+      const fill = el("div", "mw-wrank-fill" + (hot ? "" : " mw-fill-exp"));
+      fill.style.width = ((100 * Math.max(0, v)) / top).toFixed(1) + "%";
+      track.append(fill);
+      row.append(el("div", "mw-wrank-name", label), track, el("span", "mw-mono mw-wrank-n", dmg(v)));
+      box.append(row);
+    });
+    return box;
+  }
+
+  // One group's rows: the option, its share pulled towards the population (the year's), its
+  // count, and the population's own share (null without the habits table).
+  function habitRows(h, g) {
+    const s = h.splits && h.splits[g.key];
+    const q = h.pop && h.pop[g.key];
+    const c = (h.counts && h.counts[g.key]) || [];
+    return g.options.map((option, i) => ({
+      option,
+      p: Array.isArray(s) && typeof s[i] === "number" ? s[i] : null,
+      n: typeof c[i] === "number" ? c[i] : 0,
+      pop: Array.isArray(q) && typeof q[i] === "number" ? q[i] : null,
+    }));
+  }
+
+  // The four groups' tables: option, %, n and, with the habits table, Population.
+  function habitTables(h, cls) {
+    const grid = el("div", cls);
+    const withPop = !!h.pop;
+    for (const g of HABITS) {
+      const rows = habitRows(h, g);
+      const top = rows.reduce((b, r) => (r.p !== null && (!b || r.p > b.p) ? r : b), null);
+      const t = el("table", "mw-table mw-htable");
+      const tr = el("tr");
+      const head = [g.label, "%", "n"];
+      if (withPop) head.push("Population");
+      head.forEach((x, i) => tr.append(el("th", i ? "n" : null, x)));
+      const thead = el("thead");
+      thead.append(tr);
+      const tb = el("tbody");
+      for (const r of rows) {
+        const row = el("tr");
+        row.append(el("td", null, r.option), el("td", "n" + (r === top ? " mw-acc" : ""), r.p === null ? "–" : pctOf0(r.p)),
+          el("td", "n", num(r.n)));
+        if (withPop) row.append(el("td", "n mw-t2", r.pop === null ? "–" : pctOf0(r.pop)));
+        tb.append(row);
+      }
+      t.append(thead, tb);
+      const box = el("div", "mw-hgroup");
+      box.append(t);
+      grid.append(box);
+    }
+    return grid;
+  }
+
   function go(i) {
     view.card = Math.max(0, Math.min(panels().length - 1, i));
     draw();
@@ -900,6 +1120,9 @@
     { id: "opponents", label: "Opponents" },
     { id: "months", label: "Months" },
     { id: "moments", label: "Moments", when: winOf },
+    { id: "danger", label: "Danger", when: dangerOf },
+    { id: "openings", label: "Openings", when: openingsOf },
+    { id: "habits", label: "Habits", when: habitsOf },
   ];
   const tabs = () => TABS.filter((t) => !t.when || t.when());
   // The tab lives in the address (#characters), so a reload or a shared link keeps it.
@@ -1008,8 +1231,8 @@
   }
 
   // A row of facts under a chart: big value, label line.
-  function facts(list) {
-    const row = el("div", "mw-facts");
+  function facts(list, cls) {
+    const row = el("div", "mw-facts" + (cls ? " " + cls : ""));
     for (const [label, value, sub, cls] of list) {
       const f = el("div", "mw-fact");
       f.append(el("div", "mw-label", label), display(value, cls), el("div", "mw-label mw-fact-sub", sub || ""));
@@ -1156,6 +1379,57 @@
         const w = winOf();
         const months = table(["Month", "Games", "Avg low"], w.months.map((m) => [monthLabel(m.month), num(m.games), pctOf(m.avgLow)]), [1, 2]);
         return [momentsTable(w), months];
+      },
+      win: () => true,
+    },
+    danger: {
+      panel() {
+        const m = dangerOf();
+        const rows = m.danger_by_month;
+        const most = rows.reduce((b, r) => (!b || r.time_share > b.time_share ? r : b), null);
+        const least = rows.reduce((b, r) => (!b || r.time_share < b.time_share ? r : b), null);
+        return [
+          panelHead(DANGER + " · " + yearLabel(), num(rows.reduce((n, r) => n + r.games, 0)) + " games"),
+          dangerChart(rows, 900, 300),
+          facts([
+            ["Time in danger", pctOf0(m.danger_time), yearLabel(), "mw-acc"],
+            ["Highest", most ? pctOf0(most.time_share) : "–", most ? monthLabel(most.month) : ""],
+            ["Lowest", least ? pctOf0(least.time_share) : "–", least ? monthLabel(least.month) : ""],
+          ]),
+        ];
+      },
+      table() {
+        return dangerTable(dangerOf());
+      },
+      win: () => true,
+    },
+    openings: {
+      panel() {
+        const o = openingsOf();
+        return [
+          panelHead("Openings · " + yearLabel(), num(o.n)),
+          openingsBars(o),
+          facts([
+            ["Openings", num(o.n), ""],
+            ["vs expected", overOf(o), "", "mw-acc"],
+            ["Actual", dmg(o.actual), ""],
+            ["Expected", dmg(o.expected), ""],
+          ], "mw-facts-4"),
+        ];
+      },
+      table() {
+        return openingsTable(openingsOf());
+      },
+      win: () => true,
+    },
+    habits: {
+      panel() {
+        return [panelHead("Habits · " + yearLabel()), habitTables(habitsOf(), "mw-habits")];
+      },
+      table() {
+        const h = habitsOf();
+        const sum = (g) => num(((h.counts && h.counts[g.key]) || []).reduce((a, x) => a + x, 0));
+        return table(HABITS.map((g) => g.label), [HABITS.map(sum)], HABITS.map((_, i) => i));
       },
       win: () => true,
     },

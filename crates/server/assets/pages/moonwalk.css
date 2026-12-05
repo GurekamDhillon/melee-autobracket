@@ -242,3 +242,22 @@
   .mw-moment-num { font-size: 2rem; }
   .mw-side-trio .mw-side-num { font-size: 1.6rem; }
 }
+/* The site models' tabs (Danger, Openings, Habits): labelled numbers, bars and tables. */
+.mw-facts-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.mw-obars { margin: 1.5rem 0 1.5rem; }
+.mw-obars .mw-wrank-row { grid-template-columns: minmax(8rem, 12rem) minmax(4rem, 1fr) 6rem; }
+.mw-wrank-fill.mw-fill-exp { background: var(--c-chart); }
+.mw-habits { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.5rem 2rem; margin-top: 0.5rem; }
+.mw-habits-side { grid-template-columns: minmax(0, 1fr); gap: 0.5rem; margin-top: 0; }
+.mw-hgroup { min-width: 0; overflow-x: auto; }
+.mw-htable { table-layout: fixed; }
+.mw-htable th:first-child { width: 40%; }
+.mw-table.mw-htable tr td { color: var(--c-text); }
+.mw-table.mw-htable tr td.mw-acc { color: var(--c-accent); }
+.mw-table.mw-htable tr td.mw-t2 { color: var(--c-text-2); }
+@media (max-width: 1180px) {
+  .mw-habits { gap: 1rem 1.25rem; }
+}
+@media (max-width: 34rem) {
+  .mw-htable { min-width: 20rem; }
+}
