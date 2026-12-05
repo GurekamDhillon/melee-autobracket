@@ -112,6 +112,103 @@ pub enum ReplayError {
     UnexpectedEvent,
 }
 
+/// Oldest Slippi version whose Post-Frame Update carries every [`PlayerFrame`] field
+/// (hitlag, 3.8.0, is the newest).
+pub const FRAMES_MIN_VERSION: [u8; 4] = [3, 8, 0, 0];
+
+/// One player's leader state after a frame. Ports are 1-based; `char_id` is the internal
+/// character id of the Post-Frame Update (it follows Zelda/Sheik transformations);
+/// `hitstun` is the frames remaining, 0 when not in hitstun; `combo` is the game's combo
+/// count against this player.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct PlayerFrame {
+    pub port: u8,
+    pub char_id: u8,
+    pub action: u16,
+    pub x: f32,
+    pub y: f32,
+    pub facing: f32,
+    pub percent: f32,
+    pub shield: f32,
+    pub hitstun: f32,
+    pub hitlag: f32,
+    pub stocks: u8,
+    pub airborne: bool,
+    pub jumps: u8,
+    pub self_vx: f32,
+    pub self_vy: f32,
+    pub attack_vx: f32,
+    pub attack_vy: f32,
+    pub ground_vx: f32,
+    pub state_frame: f32,
+    pub combo: u8,
+}
+
+/// Both players' state on one frame; `p[0]` is the lower port.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FrameState {
+    pub frame: i32,
+    pub stage: u16,
+    pub p: [PlayerFrame; 2],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum FramesError {
+    #[error(transparent)]
+    Replay(#[from] ReplayError),
+    #[error("replay is not a two-player game")]
+    NotOneVsOne,
+    #[error("replay version {0:?} predates the per-frame fields")]
+    TooOld([u8; 4]),
+}
+
+/// Leader state per frame of a 1v1 replay, in frame order (-123 first), one entry for each
+/// frame on which both players have an update. Under rollback the last copy of a frame
+/// wins. Needs Slippi [`FRAMES_MIN_VERSION`] or newer.
+pub fn frames(file: &[u8]) -> Result<Vec<FrameState>, FramesError> {
+    let facts = parse(file)?;
+    if facts.slippi_version < FRAMES_MIN_VERSION {
+        return Err(FramesError::TooOld(facts.slippi_version));
+    }
+    let ports: Vec<u8> = facts.players.iter().map(|p| p.port).collect();
+    let [lo, hi] = ports[..] else {
+        return Err(FramesError::NotOneVsOne);
+    };
+    let mut by_frame: std::collections::BTreeMap<i32, [Option<PlayerFrame>; 2]> =
+        std::collections::BTreeMap::new();
+    // `parse` already walked the stream once, so it is well-formed here.
+    for event in Events::new(raw_element(file)?)? {
+        let (code, ev) = event?;
+        if code != POST_FRAME {
+            continue;
+        }
+        let Some((pf, state)) = events::post_frame_state(ev) else {
+            continue;
+        };
+        if pf.is_follower {
+            continue;
+        }
+        let slot = if state.port == lo {
+            0
+        } else if state.port == hi {
+            1
+        } else {
+            continue;
+        };
+        by_frame.entry(pf.frame).or_default()[slot] = Some(state);
+    }
+    Ok(by_frame
+        .into_iter()
+        .filter_map(|(frame, [a, b])| {
+            Some(FrameState {
+                frame,
+                stage: facts.stage,
+                p: [a?, b?],
+            })
+        })
+        .collect())
+}
+
 pub fn parse(file: &[u8]) -> Result<ReplayFacts, ReplayError> {
     let mut events = Events::new(raw_element(file)?)?;
     // The spec places Game Start immediately after Event Payloads.

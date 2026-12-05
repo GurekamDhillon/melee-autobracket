@@ -1,4 +1,5 @@
 use replay::testkit::{simple_game, SlpBuilder};
+use replay::{frames, FramesError, PlayerFrame};
 use replay::{gecko_fnv32, parse, raw_element, winner_port, PlayerKind, ReplayError, ReplayFacts};
 
 /// Two humans on ports 1 and 2 with the given final states and game end.
@@ -566,7 +567,10 @@ fn connect_codes_come_from_the_metadata_by_port() {
         .frame(-123, 1, 4, 0.0)
         .frame(-123, 3, 4, 0.0);
     let f = parse(&b.build()).unwrap();
-    assert_eq!(f.codes, vec![(1, "MAPL#1".to_string()), (3, "ZEST#0".to_string())]);
+    assert_eq!(
+        f.codes,
+        vec![(1, "MAPL#1".to_string()), (3, "ZEST#0".to_string())]
+    );
     // A file without codes has none.
     assert!(duel((0, 0.0), (1, 0.0), None).codes.is_empty());
 }
@@ -586,7 +590,10 @@ fn game_start_online_identity_seed_and_match_id() {
         .build();
     let f = replay::parse(&file).unwrap();
     assert_eq!(f.random_seed, 0xDEAD_BEEF);
-    assert_eq!(f.match_id.as_deref(), Some("mode.direct-2026-12-04T00:00:00.00-0"));
+    assert_eq!(
+        f.match_id.as_deref(),
+        Some("mode.direct-2026-12-04T00:00:00.00-0")
+    );
     assert_eq!(f.game_number, Some(3));
     assert_eq!(f.online.len(), 2);
     assert_eq!(f.online[0].code, "TEST#001");
@@ -603,5 +610,117 @@ fn game_start_without_online_fields_reads_empty() {
     let f = replay::parse(&file).unwrap();
     assert_eq!(f.match_id, None);
     assert_eq!(f.game_number, None);
-    assert!(f.online.iter().all(|o| o.code.is_empty() && o.uid.is_empty()));
+    assert!(f
+        .online
+        .iter()
+        .all(|o| o.code.is_empty() && o.uid.is_empty()));
+}
+
+fn pf(percent: f32, stocks: u8, action: u16, x: f32) -> PlayerFrame {
+    PlayerFrame {
+        char_id: 2,
+        action,
+        x,
+        y: -3.5,
+        facing: -1.0,
+        percent,
+        shield: 55.5,
+        hitstun: 0.0,
+        hitlag: 4.0,
+        stocks,
+        airborne: true,
+        jumps: 1,
+        self_vx: 0.5,
+        self_vy: -1.5,
+        attack_vx: 2.5,
+        attack_vy: 3.5,
+        ground_vx: -0.25,
+        state_frame: 7.0,
+        combo: 3,
+        ..PlayerFrame::default()
+    }
+}
+
+fn duel_builder() -> SlpBuilder {
+    SlpBuilder::new()
+        .player(3, 9, PlayerKind::Human)
+        .player(1, 2, PlayerKind::Human)
+}
+
+#[test]
+fn frames_reads_fields_in_port_order() {
+    // Port 3's update is written first; index 0 must still be the lower port.
+    let hit = PlayerFrame {
+        hitstun: 12.0,
+        ..pf(80.0, 3, 0x5B, 10.0)
+    };
+    let file = duel_builder()
+        .stage(31)
+        .frame_state(10, 3, hit)
+        .frame_state(10, 1, pf(23.5, 4, 0x2A, -20.0))
+        .end(2, None)
+        .build();
+    let f = frames(&file).unwrap();
+    assert_eq!(f.len(), 1);
+    assert_eq!((f[0].frame, f[0].stage), (10, 31));
+    let (a, b) = (f[0].p[0], f[0].p[1]);
+    assert_eq!((a.port, b.port), (1, 3));
+    assert_eq!(
+        a,
+        PlayerFrame {
+            port: 1,
+            ..pf(23.5, 4, 0x2A, -20.0)
+        }
+    );
+    assert_eq!(b, PlayerFrame { port: 3, ..hit });
+}
+
+#[test]
+fn frames_hitstun_is_zero_without_the_flag() {
+    // Misc AS holds other data when the hitstun flag is clear: the builder only writes it
+    // with the flag, so a zero hitstun must read back as zero.
+    let file = duel_builder()
+        .frame_state(0, 1, pf(0.0, 4, 14, 0.0))
+        .frame_state(0, 3, pf(0.0, 4, 14, 0.0))
+        .build();
+    assert_eq!(frames(&file).unwrap()[0].p[0].hitstun, 0.0);
+}
+
+#[test]
+fn frames_rejects_pre_floor_version() {
+    let file = duel_builder()
+        .version([3, 7, 0, 0])
+        .frame_state(0, 1, pf(0.0, 4, 14, 0.0))
+        .build();
+    assert!(matches!(
+        frames(&file),
+        Err(FramesError::TooOld([3, 7, 0, 0]))
+    ));
+}
+
+#[test]
+fn frames_rejects_doubles() {
+    let file = duel_builder().player(2, 5, PlayerKind::Human).build();
+    assert!(matches!(frames(&file), Err(FramesError::NotOneVsOne)));
+}
+
+#[test]
+fn frames_skips_follower_updates_and_incomplete_frames() {
+    let file = duel_builder()
+        .frame_state(0, 1, pf(1.0, 4, 14, 0.0))
+        .frame_state(0, 3, pf(2.0, 4, 14, 0.0))
+        .follower_frame(0, 1, 4, 99.0)
+        // Frame 1 has only one player: dropped. Rollback resend of frame 0 wins.
+        .frame_state(1, 1, pf(1.0, 4, 14, 0.0))
+        .frame_state(0, 1, pf(5.0, 4, 14, 0.0))
+        .build();
+    let f = frames(&file).unwrap();
+    assert_eq!(f.len(), 1);
+    assert_eq!(f[0].p[0].percent, 5.0);
+    assert_eq!(f[0].p[1].percent, 2.0);
+}
+
+#[test]
+fn frames_reports_replay_errors() {
+    assert!(matches!(frames(b"nope"), Err(FramesError::Replay(_))));
 }

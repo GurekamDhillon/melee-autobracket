@@ -198,7 +198,11 @@ pub(crate) fn game_start(ev: &[u8]) -> Option<GameStart> {
             let i = usize::from(p.port - 1);
             crate::OnlineIdentity {
                 port: p.port,
-                display_name: sjis_field(ev, DISPLAY_NAMES + DISPLAY_NAME_LEN * i, DISPLAY_NAME_LEN),
+                display_name: sjis_field(
+                    ev,
+                    DISPLAY_NAMES + DISPLAY_NAME_LEN * i,
+                    DISPLAY_NAME_LEN,
+                ),
                 code: sjis_field(ev, CONNECT_CODES + CONNECT_CODE_LEN * i, CONNECT_CODE_LEN),
                 uid: sjis_field(ev, UIDS + UID_LEN * i, UID_LEN),
             }
@@ -237,6 +241,38 @@ pub(crate) fn post_frame(ev: &[u8]) -> Option<PostFrame> {
         percent: f32_at(ev, 0x16)?,
         stocks: u8_at(ev, 0x21)?,
     })
+}
+
+/// Post-Frame Update fields the per-frame reader needs (leader and follower alike; the
+/// caller filters). Offsets checked against slippi-js `slpReader.ts` and the spec.
+pub(crate) fn post_frame_state(ev: &[u8]) -> Option<(PostFrame, crate::PlayerFrame)> {
+    let pf = post_frame(ev)?;
+    // In hitstun: State Bit Flags 4 (0x29) bit 0x02; Misc AS (0x2B) is then the frames left.
+    let in_hitstun = u8_at(ev, 0x29)? & 0x02 != 0;
+    let hitstun = if in_hitstun { f32_at(ev, 0x2B)? } else { 0.0 };
+    let state = crate::PlayerFrame {
+        port: pf.index + 1,
+        char_id: u8_at(ev, 0x7)?,
+        action: u16_at(ev, 0x8)?,
+        x: f32_at(ev, 0xA)?,
+        y: f32_at(ev, 0xE)?,
+        facing: f32_at(ev, 0x12)?,
+        percent: pf.percent,
+        shield: f32_at(ev, 0x1A)?,
+        hitstun,
+        hitlag: f32_at(ev, 0x49)?,
+        stocks: pf.stocks,
+        airborne: u8_at(ev, 0x2F)? != 0,
+        jumps: u8_at(ev, 0x32)?,
+        self_vx: f32_at(ev, 0x35)?,
+        self_vy: f32_at(ev, 0x39)?,
+        attack_vx: f32_at(ev, 0x3D)?,
+        attack_vy: f32_at(ev, 0x41)?,
+        ground_vx: f32_at(ev, 0x45)?,
+        state_frame: f32_at(ev, 0x22)?,
+        combo: u8_at(ev, 0x1F)?,
+    };
+    Some((pf, state))
 }
 
 /// `(method, LRAS initiator as a 0-based index)`; `None` if the method is absent.

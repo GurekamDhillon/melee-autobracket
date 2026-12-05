@@ -8,7 +8,7 @@
 use crate::events::{
     EVENT_PAYLOADS, GAME_END, GAME_START, GECKO_LIST, MESSAGE_SPLITTER, POST_FRAME,
 };
-use crate::PlayerKind;
+use crate::{PlayerFrame, PlayerKind};
 
 /// v3.18 payload sizes (excluding the command byte), from the spec's tables.
 const GAME_START_SIZE: usize = 0x2F8;
@@ -29,6 +29,7 @@ struct Frame {
     follower: bool,
     stocks: u8,
     percent: f32,
+    state: Option<PlayerFrame>,
 }
 
 #[derive(Debug, Clone)]
@@ -127,6 +128,21 @@ impl SlpBuilder {
             follower: false,
             stocks,
             percent,
+            state: None,
+        });
+        self
+    }
+    /// A leader Post-Frame Update with every field of `state` written (`state.port` is
+    /// ignored in favour of `port`; `hitstun > 0` also sets the in-hitstun flag).
+    pub fn frame_state(mut self, frame: i32, port: u8, state: PlayerFrame) -> Self {
+        index(port);
+        self.frames.push(Frame {
+            frame,
+            port,
+            follower: false,
+            stocks: state.stocks,
+            percent: state.percent,
+            state: Some(state),
         });
         self
     }
@@ -139,6 +155,7 @@ impl SlpBuilder {
             follower: true,
             stocks,
             percent,
+            state: None,
         });
         self
     }
@@ -247,6 +264,31 @@ impl SlpBuilder {
             ev[0x6] = u8::from(f.follower);
             ev[0x16..0x1A].copy_from_slice(&f.percent.to_be_bytes());
             ev[0x21] = f.stocks;
+            if let Some(st) = &f.state {
+                let put = |ev: &mut Vec<u8>, off: usize, v: f32| {
+                    ev[off..off + 4].copy_from_slice(&v.to_be_bytes())
+                };
+                ev[0x7] = st.char_id;
+                ev[0x8..0xA].copy_from_slice(&st.action.to_be_bytes());
+                put(&mut ev, 0xA, st.x);
+                put(&mut ev, 0xE, st.y);
+                put(&mut ev, 0x12, st.facing);
+                put(&mut ev, 0x1A, st.shield);
+                ev[0x1F] = st.combo;
+                put(&mut ev, 0x22, st.state_frame);
+                if st.hitstun > 0.0 {
+                    ev[0x29] |= 0x02;
+                    put(&mut ev, 0x2B, st.hitstun);
+                }
+                ev[0x2F] = u8::from(st.airborne);
+                ev[0x32] = st.jumps;
+                put(&mut ev, 0x35, st.self_vx);
+                put(&mut ev, 0x39, st.self_vy);
+                put(&mut ev, 0x3D, st.attack_vx);
+                put(&mut ev, 0x41, st.attack_vy);
+                put(&mut ev, 0x45, st.ground_vx);
+                put(&mut ev, 0x49, st.hitlag);
+            }
             s.extend(ev);
         }
         if let Some((method, lras)) = self.end {
