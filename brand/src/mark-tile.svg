@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <!-- The site favicon: the bracket mark on a #12161b tile. Used from 64 px up. -->
+  <rect width="32" height="32" rx="7" fill="#12161b"/>
+  <path d="M5 8H13V24H5M13 16H27" fill="none" stroke="#e9edf5" stroke-width="3.6" stroke-linecap="square"/>
+  <circle cx="26" cy="16" r="3.4" fill="#ff5a36"/>
+</svg>

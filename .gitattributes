@@ -7,3 +7,8 @@ crates/server/assets/**/*.ttf binary
 crates/server/assets/**/*.wasm binary
 crates/server/assets/**/*.bin binary
 crates/server/assets/**/*.png binary
+# Brand kit sources and script (brand/dist/ is git-ignored render output).
+brand/** text eol=lf
+brand/**/*.png binary
+brand/**/*.ico binary
+brand/**/*.ttf binary
