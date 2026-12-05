@@ -570,3 +570,21 @@ fn no_show_cooldowns_double_up_to_the_cap() {
     let v: Vec<i64> = (1..=6).map(|n| ladder::queue::cooldown_secs(&cfg, n)).collect();
     assert_eq!(v, [900, 1800, 3600, 7200, 10800, 10800]);
 }
+
+#[tokio::test]
+async fn ingest_stores_final_damage() {
+    let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(base_ladder())).await;
+    let (_set, _a, _b) = paired(&app).await;
+    let g = game("mode.direct-9", 1, 2)
+        .frame(4000, 1, 0, 37.0)
+        .frame(4000, 2, 3, 112.0)
+        .build();
+    let b1 = bc("b1", "TEST#001", "uid-1");
+    ladder::ingest(&app.state, Some(&b1), &g, now_unix()).await.unwrap();
+    let (a, b): (Option<f64>, Option<f64>) =
+        sqlx::query_as("SELECT damage_a, damage_b FROM ladder_games")
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+    assert_eq!((a, b), (Some(37.0), Some(112.0)));
+}

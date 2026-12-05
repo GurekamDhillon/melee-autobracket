@@ -154,6 +154,7 @@ pub async fn ingest(
             .map_or(0, |p| i64::from(p.character))
     };
     let final_of = |port| facts.finals.iter().find(|f| f.port == port).map(|f| i64::from(f.stocks));
+    let damage_of = |port| facts.finals.iter().find(|f| f.port == port).map(|f| f64::from(f.percent));
     let winner_side = winner(cfg, &facts).map(|p| i64::from(p != port_a));
     let excluded = rule_check(cfg, &facts).err();
     let key = game_key(&facts, port_a, port_b);
@@ -223,8 +224,9 @@ pub async fn ingest(
             sqlx::query_scalar(
                 "INSERT INTO ladder_games (set_id, game_key, state, reason, seen_a, seen_b,
                      seen_other, other_present, first_seen_at, stage, char_a, char_b, winner_side,
-                     stocks_a, stocks_b, end_method, last_frame, client, replay_sha256)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+                     stocks_a, stocks_b, end_method, last_frame, client, replay_sha256,
+                     damage_a, damage_b)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
             )
             .bind(set_id)
             .bind(&key)
@@ -245,6 +247,8 @@ pub async fn ingest(
             .bind(i64::from(facts.last_frame))
             .bind(&client)
             .bind(&sha)
+            .bind(damage_of(port_a))
+            .bind(damage_of(port_b))
             .fetch_one(&mut *tx)
             .await?
         }

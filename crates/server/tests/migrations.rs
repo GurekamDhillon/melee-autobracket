@@ -296,3 +296,59 @@ async fn migration_0006_applies_to_a_populated_0005_database() {
     pool.close().await;
     db::open(&path).await.unwrap();
 }
+
+/// A database at the 0008 schema, then opened by the current server: 0009 adds the per-game
+/// final damage and the recap and win% tables.
+#[tokio::test]
+async fn migration_0009_applies_on_0008_db() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("old.sqlite");
+
+    let mut old = sqlx::migrate!("./migrations");
+    assert!(old.migrations.len() >= 9, "expected 0001 to 0009");
+    old.migrations = Cow::Owned(old.migrations[..8].to_vec());
+    assert_eq!(old.migrations[7].version, 8);
+    let opts = SqliteConnectOptions::new()
+        .filename(&path)
+        .create_if_missing(true);
+    let pool = SqlitePoolOptions::new().connect_with(opts).await.unwrap();
+    old.run(&pool).await.unwrap();
+    pool.close().await;
+
+    let pool = db::open(&path).await.unwrap();
+    for col in ["damage_a", "damage_b"] {
+        let n: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pragma_table_info('ladder_games') WHERE name = ? AND type = 'REAL' AND \"notnull\" = 0",
+        )
+        .bind(col)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(n, 1, "{col}");
+    }
+    let insert_recap = |scope: &'static str, share: &'static str| {
+        sqlx::query(
+            "INSERT INTO recaps (share_id, scope, subject_id, account_id, version, cards_json,
+                                 created_at, updated_at) VALUES (?, ?, 1, 1, 1, '[]', 1, 1)",
+        )
+        .bind(share)
+        .bind(scope)
+    };
+    insert_recap("game", "s1").execute(&pool).await.unwrap();
+    assert!(insert_recap("game", "s2").execute(&pool).await.is_err(), "one recap per subject+account");
+    assert!(insert_recap("round", "s3").execute(&pool).await.is_err(), "scope check");
+    assert!(insert_recap("set", "s1").execute(&pool).await.is_err(), "share id unique");
+
+    sqlx::query("INSERT INTO game_winprob (game_id, state, at) VALUES (1, 'unusable', 1)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let bad = sqlx::query("INSERT INTO game_winprob (game_id, state, at) VALUES (2, 'waiting', 1)")
+        .execute(&pool)
+        .await;
+    assert!(bad.is_err(), "state check");
+
+    // Opening again is a no-op.
+    pool.close().await;
+    db::open(&path).await.unwrap();
+}
