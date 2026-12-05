@@ -117,3 +117,16 @@ Success: a player finishes a set and the first thing they see is who won and how
 - **Landing (`/`, signed out):** the "pitch first" layout: a headline area, one real recap as the proof, the three steps, then links to live sets, the ladder and the next bracket. Mockup: `2026-12-04-mockups/home-v2.html` (option B).
 - **The first click in (and `/` when signed in):** the "live first" hub: a "your last set" strip, live sets with win% lines, tonight's biggest plays, the ladder's top 5. Mockup: same file, option A.
 - **Copy:** the site shows data and labels only (names, numbers, nav and button labels, section labels). No tagline, explainer sentence, step description or other prose ships unless the owner approved that exact text. **Approved copy so far: none.** The mockups' sentences are placeholders. Build tasks leave copy slots empty or label-only.
+
+## Recap layout and stream overlays (owner, 2026-12-04)
+
+Mockups: `2026-12-04-mockups/recap-full.html` (cards, phone size) and `recap-desktop-obs.html` (desktop recap, five cards, overlays). The owner approved both ("looks great").
+
+- **Desktop is the primary target.** On wide screens the recap shows one large card with arrows (and ← →), and the Table beside it, both at once. The Story/Table switch only appears on narrow screens.
+- **Five panels per set recap:** Result; Turning point; Swings (your biggest and theirs on one panel); Games; Summary with the stats folded in. The stored card model may keep separate Swing and Fact cards. Grouping them into panels is a presentation step, shared by the viewer, the table and the images.
+- **Stream overlays get first-class support.** Each is a separate URL a streamer adds in OBS as a browser source: transparent background, updated live from the server, nothing to install.
+  - A, scorebug: names, ratings, set score.
+  - B, live win% bar during a game.
+  - C, swing pop-up for a few seconds after a big swing.
+  - D, recap card between sets, auto-advancing.
+- **Release 1 ships A, C (shown when a game's analysis lands, right after the game) and D.** B needs win% computed while the game is still being played, from the live spectate stream. That is release 2.

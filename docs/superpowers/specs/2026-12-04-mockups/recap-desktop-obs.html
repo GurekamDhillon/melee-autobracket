@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>melee.rs recap on desktop + stream overlays — mockup</title>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  :root{--bg:#0a0c0e;--raised:#12161b;--rule:#1b1f24;--text:#e9edf5;--text2:#8a93a6;--muted:#6b7480;--chart:#3a4250;--accent:#ff5a36}
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:#050607;color:var(--text);font:400 15px/1.45 Inter,system-ui,sans-serif;padding:28px 36px 60px}
+  .display{font-family:'Barlow Condensed','Arial Narrow',sans-serif;font-weight:700;text-transform:uppercase;line-height:.9}
+  .mono{font-family:'JetBrains Mono',Consolas,monospace}
+  .label{font:500 11px 'JetBrains Mono',Consolas,monospace;letter-spacing:.12em;color:var(--muted);text-transform:uppercase}
+  .acc{color:var(--accent)} .t2{color:var(--text2)}
+  .note{font:500 13px Inter,sans-serif;color:#9aa3b5;margin:2px 0 14px}
+  h1.page{font:600 20px Inter,sans-serif;color:#fff}
+  .sectionhead{font:600 15px Inter,sans-serif;color:#fff;margin:34px 0 4px}
+  .chip{display:inline-block;border:1px solid #2a3038;border-radius:6px;padding:2px 8px;font:500 12px 'JetBrains Mono',monospace;color:var(--text2)}
+
+  /* desktop browser frame */
+  .browser{width:1440px;border-radius:12px;overflow:hidden;box-shadow:0 0 0 1px #23272e}
+  .chrome{height:34px;background:#1a1d22;display:flex;align-items:center;gap:8px;padding:0 14px}
+  .chrome i{width:11px;height:11px;border-radius:50%;background:#3a3f47;display:inline-block}
+  .chrome .url{margin-left:18px;background:#0f1114;border-radius:6px;padding:3px 12px;font:12px Inter;color:#9aa3b5;width:420px}
+  .site{background:var(--bg);height:820px;position:relative}
+  .top{display:flex;align-items:center;gap:28px;height:60px;padding:0 40px;border-bottom:1px solid var(--rule)}
+  .nav a{color:var(--text2);margin-right:20px;font-weight:500}
+  .btn{display:inline-flex;align-items:center;height:38px;padding:0 16px;border-radius:8px;font-weight:600}
+  .stage{display:grid;grid-template-columns:72px 400px 72px 1fr;gap:0;align-items:center;padding:28px 56px 0 120px;height:760px}
+  .arrow{width:44px;height:44px;border-radius:50%;border:1px solid #2a3038;display:flex;align-items:center;justify-content:center;color:var(--text2);font-size:18px;justify-self:center}
+  .card{width:400px;height:700px;border-radius:22px;background:var(--bg);box-shadow:0 0 0 1px #20252c,0 30px 80px rgba(0,0,0,.6);position:relative;overflow:hidden}
+  .bars{display:flex;gap:5px;padding:16px 20px 0}.bars span{flex:1;height:3px;border-radius:2px;background:#22272e}.bars span.on{background:var(--accent)}
+  .side{padding-left:56px;align-self:start;padding-top:40px}
+  table{border-collapse:collapse;font-size:14px;width:100%}
+  th{font:500 10px 'JetBrains Mono',monospace;letter-spacing:.1em;color:var(--muted);text-align:left;padding:8px 10px;text-transform:uppercase;border-bottom:1px solid var(--rule)}
+  td{padding:11px 10px;border-bottom:1px solid #15191e}
+  td.n{font-family:'JetBrains Mono',monospace}
+
+  /* small cards strip */
+  .strip{display:flex;gap:18px}
+  .mini{width:260px;height:460px;border-radius:18px;background:var(--bg);box-shadow:0 0 0 1px #20252c;position:relative;overflow:hidden;flex:0 0 auto}
+  .mini .body{padding:18px 18px 0}
+  .capt{font:500 12px Inter;color:#9aa3b5;text-align:center;margin-top:8px}
+
+  /* OBS */
+  .obs{width:1440px;height:810px;position:relative;border-radius:8px;overflow:hidden;box-shadow:0 0 0 1px #23272e;
+       background:repeating-linear-gradient(45deg,#1b2a38 0 22px,#182533 22px 44px)}
+  .feed{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font:600 18px Inter;color:#4d6478;letter-spacing:.1em}
+  .bug{position:absolute;top:0;left:50%;transform:translateX(-50%);display:flex;align-items:stretch;background:rgba(10,12,14,.92);border-radius:0 0 12px 12px;overflow:hidden;box-shadow:0 8px 30px rgba(0,0,0,.4)}
+  .bug .side2{padding:8px 18px;display:flex;align-items:center;gap:14px}
+  .bug .score{background:var(--accent);color:#0a0c0e;padding:4px 16px;display:flex;align-items:center}
+  .wpbar{position:absolute;top:58px;left:50%;transform:translateX(-50%);width:520px;height:8px;border-radius:4px;background:#2a3038;overflow:hidden}
+  .lower{position:absolute;left:48px;bottom:56px;width:560px;background:rgba(10,12,14,.94);border-left:5px solid var(--accent);border-radius:6px;padding:16px 22px}
+  .recapsrc{position:absolute;right:48px;bottom:48px;width:300px;height:520px;border-radius:18px;background:var(--bg);box-shadow:0 0 0 1px #20252c,0 20px 60px rgba(0,0,0,.6);overflow:hidden}
+  .tag{position:absolute;font:600 11px Inter;color:#000;background:#ffd84a;border-radius:4px;padding:2px 7px}
+</style>
+</head>
+<body>
+
+<h1 class="page">Recaps on a desktop, fewer cards, and stream overlays</h1>
+<p class="note">Labels and numbers only. Names are placeholders. The game feed in section 3 is a stand-in.</p>
+
+<!-- 1 -->
+<div class="sectionhead">1 · A recap on a desktop: one big card, arrows (or ← →), the table beside it</div>
+<p class="note">The Story/Table switch goes away on wide screens: both are on screen at once.</p>
+<div class="browser">
+  <div class="chrome"><i></i><i></i><i></i><span class="url">melee.rs/r/3f9c1a…</span></div>
+  <div class="site">
+    <div class="top">
+      <span class="display" style="font-size:22px">melee.rs</span>
+      <nav class="nav"><a>Home</a><a>Ladder</a><a>Brackets</a><a>Players</a></nav>
+      <div style="margin-left:auto;display:flex;gap:10px"><span class="btn" style="border:1px solid #3a4250">Share</span><span class="btn" style="background:var(--accent);color:#0a0c0e">Queue again</span></div>
+    </div>
+    <div class="stage">
+      <div class="arrow">‹</div>
+      <div class="card">
+        <div class="bars"><span class="on"></span><span></span><span></span><span></span><span></span></div>
+        <div style="padding:26px 26px 0">
+          <div class="label">Ladder · S1 · vs Player Five</div>
+          <div class="display" style="font-size:120px;margin-top:14px">Won<br>2–1</div>
+          <svg viewBox="0 0 350 90" style="width:100%;height:90px;margin-top:34px">
+            <line x1="116" y1="4" x2="116" y2="86" stroke="#1b1f24"/><line x1="233" y1="4" x2="233" y2="86" stroke="#1b1f24"/>
+            <polyline fill="none" stroke="#3a4250" stroke-width="2.5" points="0,45 30,54 60,70 95,80 116,84 116,45 145,34 175,40 205,18 233,8 233,45 260,60 285,76 300,84 318,60 350,8"/>
+            <circle cx="300" cy="84" r="5" fill="#ff5a36"/>
+          </svg>
+          <div style="display:flex;justify-content:space-between" class="label"><span>G1</span><span>G2</span><span>G3</span></div>
+        </div>
+        <div style="position:absolute;left:0;right:0;bottom:0;background:var(--accent);color:#0a0c0e;padding:18px 26px;display:flex;justify-content:space-between;align-items:flex-end">
+          <div><div style="font:600 11px 'JetBrains Mono',monospace;letter-spacing:.12em">RATING</div><div class="display" style="font-size:54px">1642</div></div>
+          <div class="display" style="font-size:42px">+18</div>
+        </div>
+      </div>
+      <div class="arrow">›</div>
+      <div class="side">
+        <div style="display:flex;justify-content:space-between;align-items:baseline"><span class="display" style="font-size:40px">W 2–1</span><span class="mono" style="font-size:16px">1624 → 1642 <span class="acc">+18</span></span></div>
+        <table style="margin-top:18px">
+          <tr><th>Game</th><th>Stage</th><th>Result</th><th>Stocks</th><th>Time</th><th>Your low</th></tr>
+          <tr><td class="n">1</td><td>Battlefield</td><td>L</td><td class="n">0–2</td><td class="n">4:12</td><td class="n">31%</td></tr>
+          <tr><td class="n">2</td><td>Yoshi's Story</td><td>W</td><td class="n">3–0</td><td class="n">2:58</td><td class="n">48%</td></tr>
+          <tr><td class="n">3</td><td>Pokémon Stadium</td><td>W</td><td class="n">1–0</td><td class="n">5:20</td><td class="n acc">4%</td></tr>
+        </table>
+        <table style="margin-top:26px">
+          <tr><th>Swing</th><th>Game</th><th>Clock</th><th>Kind</th><th>Win%</th></tr>
+          <tr><td>You</td><td class="n">3</td><td class="n">3:02</td><td>Stock</td><td class="n acc">+31%</td></tr>
+          <tr><td>Player Five</td><td class="n">1</td><td class="n">1:15</td><td>Hit</td><td class="n">−24%</td></tr>
+        </table>
+        <div class="label" style="margin-top:28px;font-size:9px">Win% model · data from Lunar Melee (lunarmelee.com)</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 2 -->
+<div class="sectionhead">2 · Seven cards down to five: the thin ones combined</div>
+<p class="note">Both swings share one card. The stats moved onto the summary.</p>
+<div class="strip">
+  <div><div class="mini"><div class="bars"><span class="on"></span><span></span><span></span><span></span><span></span></div>
+    <div class="body"><div class="label">vs Player Five</div><div class="display" style="font-size:82px;margin-top:10px">Won<br>2–1</div>
+    <svg viewBox="0 0 220 60" style="width:100%;height:60px;margin-top:24px"><polyline fill="none" stroke="#3a4250" stroke-width="2" points="0,30 25,38 50,50 73,56 73,30 95,22 115,26 135,12 146,6 146,30 165,40 182,52 190,56 200,40 220,4"/><circle cx="190" cy="56" r="3.5" fill="#ff5a36"/></svg></div>
+    <div style="position:absolute;left:0;right:0;bottom:0;background:var(--accent);color:#0a0c0e;padding:12px 18px;display:flex;justify-content:space-between;align-items:flex-end"><span class="display" style="font-size:38px">1642</span><span class="display" style="font-size:28px">+18</span></div>
+  </div><div class="capt">1 · Result</div></div>
+
+  <div><div class="mini"><div class="bars"><span class="on"></span><span class="on"></span><span></span><span></span><span></span></div>
+    <div class="body"><div class="label">Game 3 · win probability</div>
+    <svg viewBox="0 0 220 130" style="width:100%;height:130px;margin-top:10px"><line x1="0" y1="65" x2="220" y2="65" stroke="#22272e" stroke-dasharray="4 4"/><polyline fill="none" stroke="#e9edf5" stroke-width="2.5" points="0,65 25,74 50,92 75,110 100,122 120,100 145,76 170,52 195,28 220,8"/><circle cx="100" cy="122" r="5" fill="#ff5a36"/></svg>
+    <div class="display acc" style="font-size:76px;margin-top:10px">4%</div>
+    <div style="margin-top:6px"><span class="chip">−2 stocks</span> <span class="chip">2:41</span></div></div>
+    <div style="position:absolute;left:16px;right:16px;bottom:16px;height:54px;border-radius:10px;background:repeating-linear-gradient(135deg,#151a21 0 9px,#11151b 9px 18px);display:flex;align-items:center;justify-content:center" class="label">▶ Clip · 0:09</div>
+  </div><div class="capt">2 · Turning point</div></div>
+
+  <div><div class="mini"><div class="bars"><span class="on"></span><span class="on"></span><span class="on"></span><span></span><span></span></div>
+    <div class="body"><div class="label">Biggest swings</div>
+      <div style="margin-top:18px"><div class="label">You · G3 · 3:02</div><div class="display acc" style="font-size:76px;margin-top:4px">+31%</div><span class="chip">Stock</span></div>
+      <div style="height:1px;background:var(--rule);margin:22px 0"></div>
+      <div><div class="label">Player Five · G1 · 1:15</div><div class="display" style="font-size:76px;margin-top:4px">−24%</div><span class="chip">Hit</span></div>
+    </div>
+    <div style="position:absolute;left:16px;right:16px;bottom:16px;display:flex;gap:8px"><div style="flex:1;height:44px;border-radius:10px;background:repeating-linear-gradient(135deg,#151a21 0 9px,#11151b 9px 18px);display:flex;align-items:center;justify-content:center" class="label">▶ 0:06</div><div style="flex:1;height:44px;border-radius:10px;background:repeating-linear-gradient(135deg,#151a21 0 9px,#11151b 9px 18px);display:flex;align-items:center;justify-content:center" class="label">▶ 0:05</div></div>
+  </div><div class="capt">3 · Swings (was two cards)</div></div>
+
+  <div><div class="mini"><div class="bars"><span class="on"></span><span class="on"></span><span class="on"></span><span class="on"></span><span></span></div>
+    <div class="body"><div class="label">Games</div>
+      <div style="border-top:1px solid var(--rule);margin-top:12px;padding:10px 0"><div style="display:flex;justify-content:space-between"><span class="display" style="font-size:22px">G1 · L</span><span class="label">BF</span></div><svg viewBox="0 0 220 32" style="width:100%;height:32px"><polyline fill="none" stroke="#e9edf5" stroke-width="2" points="0,16 40,13 80,19 120,24 160,22 220,30"/></svg><div class="mono t2" style="font-size:11px">0–2 · 4:12</div></div>
+      <div style="border-top:1px solid var(--rule);padding:10px 0"><div style="display:flex;justify-content:space-between"><span class="display" style="font-size:22px">G2 · W</span><span class="label">YS</span></div><svg viewBox="0 0 220 32" style="width:100%;height:32px"><polyline fill="none" stroke="#e9edf5" stroke-width="2" points="0,16 50,11 100,14 150,6 220,2"/></svg><div class="mono t2" style="font-size:11px">3–0 · 2:58</div></div>
+      <div style="border-top:1px solid var(--rule);padding:10px 0"><div style="display:flex;justify-content:space-between"><span class="display" style="font-size:22px">G3 · W</span><span class="label">PS</span></div><svg viewBox="0 0 220 32" style="width:100%;height:32px"><polyline fill="none" stroke="#e9edf5" stroke-width="2" points="0,16 40,19 80,26 110,30 150,22 190,10 220,2"/><circle cx="110" cy="30" r="3" fill="#ff5a36"/></svg><div class="mono t2" style="font-size:11px">1–0 · 5:20</div></div>
+    </div>
+  </div><div class="capt">4 · Games</div></div>
+
+  <div><div class="mini"><div class="bars"><span class="on"></span><span class="on"></span><span class="on"></span><span class="on"></span><span class="on"></span></div>
+    <div class="body"><div class="label">You · vs Player Five</div><div class="display" style="font-size:64px;margin-top:8px">W 2–1</div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px 10px;margin-top:20px">
+        <div><div class="label">Rating</div><div class="display" style="font-size:34px">1642</div></div>
+        <div><div class="label">Change</div><div class="display acc" style="font-size:34px">+18</div></div>
+        <div><div class="label">Longest</div><div class="display" style="font-size:34px">5:20</div></div>
+        <div><div class="label">Dmg taken · win</div><div class="display" style="font-size:34px">412%</div></div>
+      </div></div>
+    <div style="position:absolute;left:16px;right:16px;bottom:16px;display:flex;flex-direction:column;gap:8px"><div style="background:var(--accent);color:#0a0c0e;border-radius:10px;height:42px;display:flex;align-items:center;justify-content:center;font:700 13px Inter">Share</div><div style="border:1px solid #2a3038;border-radius:10px;height:42px;display:flex;align-items:center;justify-content:center;font:600 13px Inter">Queue again</div></div>
+  </div><div class="capt">5 · Summary + stats (was two cards)</div></div>
+</div>
+
+<!-- 3 -->
+<div class="sectionhead">3 · On stream: overlays a streamer adds in OBS as browser sources</div>
+<p class="note">Each yellow tag is a separate URL. Transparent background, updates live from the ladder, no plugin to install.</p>
+<div class="obs">
+  <div class="feed">GAME FEED</div>
+
+  <span class="tag" style="top:6px;left:400px">A · Scorebug</span>
+  <div class="bug">
+    <div class="side2"><span class="display" style="font-size:26px">Player One</span><span class="mono t2" style="font-size:13px">1912</span></div>
+    <div class="score"><span class="display" style="font-size:34px">1 – 0</span></div>
+    <div class="side2"><span class="mono t2" style="font-size:13px">1874</span><span class="display" style="font-size:26px">Player Two</span></div>
+  </div>
+  <span class="tag" style="top:52px;left:300px">B · Live win%</span>
+  <div class="wpbar"><div style="width:71%;height:100%;background:#e9edf5"></div></div>
+  <div style="position:absolute;top:70px;left:50%;transform:translateX(-50%);width:520px;display:flex;justify-content:space-between" class="mono"><span style="font-size:13px">71%</span><span class="label">Game 2 · Ladder S1</span><span style="font-size:13px;color:var(--text2)">29%</span></div>
+
+  <span class="tag" style="bottom:156px;left:48px">C · Swing pop-up (a few seconds, after a big swing)</span>
+  <div class="lower">
+    <div style="display:flex;align-items:center;gap:18px">
+      <span class="display acc" style="font-size:56px">+31%</span>
+      <div><div class="display" style="font-size:24px">Player One</div><div><span class="chip">Stock</span> <span class="chip">40% → 71%</span></div></div>
+    </div>
+  </div>
+
+  <span class="tag" style="bottom:578px;right:48px">D · Recap card (between sets)</span>
+  <div class="recapsrc">
+    <div class="bars" style="padding:14px 16px 0"><span class="on"></span><span></span><span></span><span></span><span></span></div>
+    <div style="padding:16px 18px 0"><div class="label">Last set · vs Player Six</div><div class="display" style="font-size:86px;margin-top:8px">Won<br>2–0</div>
+    <svg viewBox="0 0 260 60" style="width:100%;height:60px;margin-top:22px"><polyline fill="none" stroke="#3a4250" stroke-width="2" points="0,30 40,24 80,18 130,10 130,30 180,22 220,14 260,6"/></svg></div>
+    <div style="position:absolute;left:0;right:0;bottom:0;background:var(--accent);color:#0a0c0e;padding:12px 18px;display:flex;justify-content:space-between;align-items:flex-end"><span class="display" style="font-size:38px">1912</span><span class="display" style="font-size:28px">+9</span></div>
+  </div>
+</div>
+
+</body>
+</html>
