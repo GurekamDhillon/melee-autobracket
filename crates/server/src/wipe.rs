@@ -126,20 +126,24 @@ fn load(dir: &Path) -> Option<Wipe> {
     Some(Wipe { css, hash })
 }
 
-/// The wipe's style block. Everything moves on one clock: the three animations are the view
-/// transition's own pseudo-elements', started together with the same length and curve. A band
-/// as wide as the figure travels from off the left edge to off the right: the new page is
-/// clipped to the left of the band, the old page to the right of it, and in the band the
-/// image pair's own background shows, the page colour with the figure on it. Hard edges, no
-/// fades, no streaks: nothing trails the figure. The figure's run cycle is the SVG's own
-/// animation (its `fps`), independent of the sweep.
+/// The wipe's style block. Everything moves on one clock: every animation is one of the view
+/// transition's own pseudo-elements', started together with the same length and curve.
+///
+/// The figure is its own transition group: the shell's zero-size `svg.defs` (on every page)
+/// carries `view-transition-name: ab-wipe`, and `::view-transition-group(ab-wipe)` is restyled
+/// as a figure-sized box with the SVG as its background, travelling from off the left edge to
+/// off the right. Named groups paint above the root, so the figure is drawn whole, over both
+/// pages, and only its own pixels: the SVG is transparent around it, no band, no box. The new
+/// page is clipped to the left of the figure's trailing side (a hard edge on the same clock) and
+/// the old page shows under it to the right. No fades, no streaks: nothing trails the figure.
+/// The figure's run cycle is the SVG's own animation (its `fps`), independent of the sweep.
 ///
 /// `html::after` (hidden, 1 px) only fetches the SVG ahead of the first navigation.
 pub fn css(meta: &WipeMeta, version: &str) -> String {
     let d = meta.duration_ms.unwrap_or(DURATION_MS);
     let a = meta.aspect;
-    // The figure's height and (the band's) width: legible on a desktop (up to 460 px tall),
-    // never more than half the screen's height or 60% of its width (phones).
+    // The figure's height and width: legible on a desktop (up to 460 px tall), never more than
+    // half the screen's height or 60% of its width (phones).
     let h = format!("min({HEIGHT_PX:.0}px, {HEIGHT_VH:.0}vh, {:.2}vw)", WIDTH_VW / a);
     let w = format!("min({:.1}px, {:.2}vh, {WIDTH_VW:.0}vw)", HEIGHT_PX * a, HEIGHT_VH * a);
     let ease = "cubic-bezier(.45,0,.55,1)";
@@ -148,17 +152,18 @@ pub fn css(meta: &WipeMeta, version: &str) -> String {
         "\n@media (prefers-reduced-motion: no-preference) {{\n\
 @supports selector(:active-view-transition) {{\n\
 @view-transition {{ navigation: auto; }}\n\
+svg.defs {{ view-transition-name: ab-wipe; }}\n\
 ::view-transition-group(root) {{ animation: none; }}\n\
-::view-transition-image-pair(root) {{\n\
-  background: url(\"{url}\") no-repeat, var(--c-bg, #0a0c0e);\n\
-  background-size: {w} {h}; background-position: calc(-1 * {w}) center;\n\
-  animation: ab-wipe-band {d}ms {ease} both;\n\
-}}\n\
-::view-transition-old(root) {{ mix-blend-mode: normal; animation: ab-wipe-old {d}ms {ease} both; }}\n\
+::view-transition-old(root) {{ mix-blend-mode: normal; animation: none; }}\n\
 ::view-transition-new(root) {{ mix-blend-mode: normal; animation: ab-wipe-new {d}ms {ease} both; }}\n\
-@keyframes ab-wipe-band {{ from {{ background-position: calc(-1 * {w}) center, 0 0; }} to {{ background-position: 100vw center, 0 0; }} }}\n\
+::view-transition-group(ab-wipe) {{\n\
+  left: 0; top: calc(50vh - {h} / 2); width: {w}; height: {h};\n\
+  background: url(\"{url}\") center / 100% 100% no-repeat;\n\
+  animation: ab-wipe-run {d}ms {ease} both;\n\
+}}\n\
+::view-transition-image-pair(ab-wipe) {{ display: none; }}\n\
+@keyframes ab-wipe-run {{ from {{ transform: translateX(calc(-1 * {w})); }} to {{ transform: translateX(100vw); }} }}\n\
 @keyframes ab-wipe-new {{ from {{ clip-path: inset(0 calc(100vw + {w}) 0 0); }} to {{ clip-path: inset(0 0 0 0); }} }}\n\
-@keyframes ab-wipe-old {{ from {{ clip-path: inset(0 0 0 0); }} to {{ clip-path: inset(0 0 0 calc(100vw + {w})); }} }}\n\
 html::after {{ content: \"\"; position: fixed; left: 0; top: 0; width: 1px; height: 1px; visibility: hidden; pointer-events: none; background: url(\"{url}\") no-repeat; }}\n\
 }}\n\
 }}\n",
@@ -253,7 +258,9 @@ mod tests {
         // One clock: every animation is a view-transition pseudo-element's, same length and
         // curve; nothing on the page itself moves, and nothing fades or trails.
         assert!(!css.contains(":active-view-transition::after") && !css.contains("gradient"));
-        assert_eq!(css.matches("1000ms cubic-bezier(.45,0,.55,1) both").count(), 3);
+        assert_eq!(css.matches("1000ms cubic-bezier(.45,0,.55,1) both").count(), 2);
+        // No band: nothing on the page is painted but the figure.
+        assert!(!css.contains("image-pair(root)") && !css.contains("--c-bg"));
         let slow = super::css(&WipeMeta { frames: 8, fps: 15.0, aspect: 0.8, duration_ms: Some(1500) }, "abc");
         assert!(slow.contains("1500ms") && !slow.contains("1000ms"));
         assert!(css.trim_start().starts_with("@media (prefers-reduced-motion: no-preference) {"));
