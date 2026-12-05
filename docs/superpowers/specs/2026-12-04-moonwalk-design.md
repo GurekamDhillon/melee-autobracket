@@ -40,7 +40,7 @@ Owner, 2026-12-04. The name "Moonwalk" is owner-approved. Every other piece of p
 - Committing real replays.
 
 ## Approach
-- **New crate `crates/moonwalk`:** pure Rust, built as a `cdylib` for `wasm32-unknown-unknown` with plain `extern "C"` exports (alloc, parse-head-tail, result JSON). It does not use wasm-bindgen; the JS glue is written by hand. It reuses `replay` for the parsing.
+- **New crate `crates/moonwalk`** (since folded into the stats engine, 2026-12-05: the code is `crates/stats_engine/src/year/` and `src/wasm_mw.rs`, built into the one `stats_engine.wasm`): pure Rust, built as a `cdylib` for `wasm32-unknown-unknown` with plain `extern "C"` exports (alloc, parse-head-tail, result JSON). It does not use wasm-bindgen; the JS glue is written by hand. It reuses `replay` for the parsing.
 - **The stats themselves are a host-testable Rust module.** It takes a list of per-game facts and returns the year summary, so the unit tests run natively.
 - **The page** (`moonwalk.html` and `moonwalk.js`) is served by the existing server's page pipeline, with the CSP hash-pinned. The wasm file is served as a static asset, and the CSP allows `wasm-unsafe-eval` on this page only.
 - **Built on top of the `ladder` branch** (it shares the replay crate and the recap styling) in its own `moonwalk` branch and worktree.
