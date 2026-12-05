@@ -1,0 +1,27 @@
+[package]
+name = "stats_engine"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# Synthetic weights and fixtures for other crates' tests. Never real weights.
+testkit = []
+
+[dependencies]
+replay.workspace = true
+sha2.workspace = true
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+# The unit tests use `testkit`; enabling it here means a plain `cargo test -p stats_engine`
+# builds them.
+stats_engine = { path = ".", features = ["testkit"] }
+replay = { workspace = true, features = ["testkit"] }

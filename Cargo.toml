@@ -13,6 +13,7 @@ rust-version = "1.94"
 bracket = { path = "crates/bracket" }
 replay = { path = "crates/replay" }
 winprob = { path = "crates/winprob" }
+stats_engine = { path = "crates/stats_engine" }
 proto = { path = "crates/proto" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

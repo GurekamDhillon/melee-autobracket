@@ -1,7 +1,7 @@
 use replay::FrameState;
 use serde::{Deserialize, Serialize};
 
-use crate::Series;
+use super::Series;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Moment {
@@ -21,6 +21,8 @@ pub fn decisive_moment(series: &Series, frames: &[FrameState], winner_port: u8) 
         .iter()
         .map(|&(f, p)| (f, if winner_is_lower { p } else { 1.0 - p }))
         .min_by(|a, b| a.1.total_cmp(&b.1))?;
+    // Written this way so a NaN low point also gives no moment.
+    #[allow(clippy::neg_cmp_op_on_partial_ord)]
     if !(p_winner < 0.35) {
         return None;
     }
@@ -33,7 +35,7 @@ pub fn decisive_moment(series: &Series, frames: &[FrameState], winner_port: u8) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::game;
+    use super::super::tests::game;
 
     fn series(lower_port: u8, ps: &[f32]) -> Series {
         Series { lower_port, points: ps.iter().enumerate().map(|(i, &p)| (i as i32 * 10 - 123, p)).collect() }

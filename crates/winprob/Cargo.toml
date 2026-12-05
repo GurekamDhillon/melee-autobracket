@@ -8,13 +8,7 @@ publish = false
 
 [features]
 # `synthetic_model_bytes`, for other crates' tests.
-testkit = []
+testkit = ["stats_engine/testkit"]
 
 [dependencies]
-replay.workspace = true
-serde.workspace = true
-sha2.workspace = true
-hex.workspace = true
-
-[dev-dependencies]
-serde_json.workspace = true
+stats_engine.workspace = true

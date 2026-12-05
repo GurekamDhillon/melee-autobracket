@@ -1,7 +1,7 @@
 use replay::FrameState;
 use serde::{Deserialize, Serialize};
 
-use crate::Series;
+use super::Series;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -100,10 +100,12 @@ pub fn swings(series: &Series, frames: &[FrameState], min_delta: f32) -> Vec<Swi
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::pf;
+    use super::super::tests::pf;
+
+    type Row = (i32, (u8, f32), (u8, f32));
 
     /// Frames at the given numbers; each entry is (frame, [stocks, percent] for p[0], same for p[1]).
-    fn fs(rows: &[(i32, (u8, f32), (u8, f32))]) -> Vec<FrameState> {
+    fn fs(rows: &[Row]) -> Vec<FrameState> {
         rows.iter()
             .map(|&(frame, a, b)| FrameState {
                 frame,

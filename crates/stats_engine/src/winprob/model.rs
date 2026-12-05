@@ -1,17 +1,17 @@
 //! The `GMEVAL01` MLP: feature encoding, mirroring and plain-f32 inference. Ported from the
 //! live eval bar so the numbers match its PyTorch golden.
 
+use replay::{FrameState, PlayerFrame};
+
+pub use crate::encoding::{ACT_VOCAB, CH_VOCAB, NNUM, PB, ST_VOCAB};
+use crate::encoding::encode_frame;
+
 pub const MAGIC: &[u8; 8] = b"GMEVAL01";
 pub const VERSION: u32 = 1;
-pub const PB: usize = 17;
-pub const NNUM: usize = 2 * PB + 1; // 35
 pub const MAX_NEXTRA: usize = 6;
 pub const MAX_NIN: usize = NNUM + MAX_NEXTRA; // 41
-pub const ACT_VOCAB: usize = 1024;
 pub const ACT_DIM: usize = 16;
-pub const CH_VOCAB: usize = 39;
 pub const CH_DIM: usize = 8;
-pub const ST_VOCAB: usize = 8;
 pub const ST_DIM: usize = 4;
 pub const H1: usize = 512;
 pub const H2: usize = 256;
@@ -51,32 +51,43 @@ pub struct FrameRaw {
     pub p2: PlayerRaw,
 }
 
-#[inline]
-fn clean_f32(x: f32) -> f32 {
-    if x.is_finite() { x } else { 0.0 }
-}
-
-#[inline]
-fn sign_f32(x: f32) -> f32 {
-    if x > 0.0 {
-        1.0
-    } else if x < 0.0 {
-        -1.0
-    } else {
-        0.0
+impl PlayerRaw {
+    /// The replay crate's view of this player. Values outside a field's range saturate, which
+    /// the encoding's clips map to the same features as the old per-field code did.
+    fn state(&self) -> PlayerFrame {
+        let u8_of = |v: i32| v.clamp(0, u8::MAX as i32) as u8;
+        PlayerFrame {
+            port: 0,
+            char_id: u8_of(self.char_id),
+            action: self.action.clamp(0, u16::MAX as i32) as u16,
+            x: self.x,
+            y: self.y,
+            facing: self.facing,
+            percent: self.percent,
+            shield: self.shield,
+            hitstun: self.hitstun,
+            hitlag: self.hitlag,
+            stocks: u8_of(self.stocks),
+            airborne: self.airborne > 0,
+            jumps: u8_of(self.jumps),
+            self_vx: self.svx,
+            self_vy: self.svy,
+            attack_vx: self.atkx,
+            attack_vy: self.atky,
+            ground_vx: self.grx,
+            state_frame: self.sframe,
+            combo: u8_of(self.combo),
+        }
     }
 }
 
-#[inline]
-pub fn stage_bucket(ext_stage: i32) -> usize {
-    match ext_stage {
-        2 => 0,  // Fountain of Dreams
-        3 => 1,  // Pokemon Stadium
-        8 => 2,  // Yoshi's Story
-        28 => 3, // Dream Land
-        31 => 4, // Battlefield
-        32 => 5, // Final Destination
-        _ => 6,
+impl FrameRaw {
+    fn state(&self) -> FrameState {
+        FrameState {
+            frame: self.frame,
+            stage: self.stage.clamp(0, u16::MAX as i32) as u16,
+            p: [self.p1.state(), self.p2.state()],
+        }
     }
 }
 
@@ -84,7 +95,8 @@ pub fn stage_bucket(ext_stage: i32) -> usize {
 /// Per player [`PB`] scaled and clamped numbers (position, facing, percent, shield, hitstun,
 /// hitlag, stocks, airborne, jumps, self and attack velocities, ground speed, state frame,
 /// combo count), then the frame number and any extra neutral features; `cat` holds both
-/// players' actions, both characters and the stage bucket.
+/// players' actions, both characters and the stage bucket. It goes through the engine's one
+/// encoder ([`encode_frame`] with P1 first).
 pub fn encode_features(
     f: &FrameRaw,
     nextra: usize,
@@ -92,43 +104,13 @@ pub fn encode_features(
     num: &mut [f32; MAX_NIN],
     cat: &mut [usize; 5],
 ) {
-    for (k, p) in [f.p1, f.p2].iter().enumerate() {
-        let b = k * PB;
-        num[b] = (p.x / 100.0).clamp(-3.0, 3.0);
-        num[b + 1] = (p.y / 100.0).clamp(-3.0, 3.0);
-        num[b + 2] = sign_f32(p.facing);
-        num[b + 3] = (p.percent / 100.0).clamp(0.0, 9.99);
-        num[b + 4] = (p.shield / 60.0).clamp(0.0, 1.2);
-        num[b + 5] = if p.hitstun.is_finite() && p.hitstun > 0.5 && p.hitstun < 300.0 {
-            p.hitstun / 50.0
-        } else {
-            0.0
-        };
-        num[b + 6] = if p.hitlag.is_finite() && p.hitlag > 0.0 && p.hitlag < 100.0 {
-            p.hitlag / 10.0
-        } else {
-            0.0
-        };
-        num[b + 7] = (p.stocks.clamp(0, 4) as f32) / 4.0;
-        num[b + 8] = if p.airborne > 0 { 1.0 } else { 0.0 };
-        num[b + 9] = (p.jumps.clamp(0, 6) as f32) / 6.0;
-        num[b + 10] = (clean_f32(p.svx) / 4.0).clamp(-3.0, 3.0);
-        num[b + 11] = (clean_f32(p.svy) / 4.0).clamp(-3.0, 3.0);
-        num[b + 12] = (clean_f32(p.atkx) / 4.0).clamp(-3.0, 3.0);
-        num[b + 13] = (clean_f32(p.atky) / 4.0).clamp(-3.0, 3.0);
-        num[b + 14] = (clean_f32(p.grx) / 4.0).clamp(-3.0, 3.0);
-        num[b + 15] = clean_f32(p.sframe).clamp(0.0, 120.0) / 60.0;
-        num[b + 16] = (p.combo.clamp(0, 10) as f32) / 10.0;
+    let e = encode_frame(&f.state(), 0);
+    num[..NNUM].copy_from_slice(&e.num);
+    let n = nextra.min(MAX_NEXTRA);
+    num[NNUM..NNUM + n].copy_from_slice(&neutral_extra[..n]);
+    for (c, &v) in cat.iter_mut().zip(&e.cat) {
+        *c = usize::from(v);
     }
-    num[2 * PB] = (f.frame as f32) / 28800.0;
-    for j in 0..nextra.min(MAX_NEXTRA) {
-        num[NNUM + j] = neutral_extra[j];
-    }
-    cat[0] = f.p1.action.clamp(0, (ACT_VOCAB - 1) as i32) as usize;
-    cat[1] = f.p2.action.clamp(0, (ACT_VOCAB - 1) as i32) as usize;
-    cat[2] = f.p1.char_id.clamp(0, (CH_VOCAB - 1) as i32) as usize;
-    cat[3] = f.p2.char_id.clamp(0, (CH_VOCAB - 1) as i32) as usize;
-    cat[4] = stage_bucket(f.stage);
 }
 
 /// Swap P1 and P2 in `(num, cat)`, the mirror the weights were trained with: each player's
@@ -190,8 +172,8 @@ impl EvalModel {
             let s = bytes.get(*pos..*pos + nb).ok_or("unexpected EOF in tensor payload")?;
             *pos += nb;
             let mut out = Vec::with_capacity(n);
-            for c in s.chunks_exact(4) {
-                out.push(f32::from_le_bytes([c[0], c[1], c[2], c[3]]));
+            for &c in s.as_chunks::<4>().0 {
+                out.push(f32::from_le_bytes(c));
             }
             Ok(out)
         };
