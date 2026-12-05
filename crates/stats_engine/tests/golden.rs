@@ -1,8 +1,12 @@
-//! Cross-checks the Rust encoding and MLP runtime against the Python exporter's golden files.
-//! The synthetic fixtures are committed; the private check runs on the owner's weights only.
+//! Cross-checks the Rust encoding and model runtime against the Python exporter's golden files.
+//! Each case goes through the layer-by-layer `Mlp` path (mlp files) and through the runtime the
+//! site calls (`DangerModel::at`, `PunishModel::predict`, any arch).
+//! The synthetic fixtures are committed; the private check runs on the owner's weights only
+//! (`SITE_MODEL` / `SITE_GOLDEN`), which are never committed.
 
 use replay::{FrameState, PlayerFrame};
 use serde_json::Value;
+use stats_engine::analyse::{DangerModel, PunishModel, DMG_MAX};
 use stats_engine::mlp::{embed, Mlp};
 use stats_engine::{encode_frame, move_category, Weights};
 use std::path::{Path, PathBuf};
@@ -12,7 +16,8 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 fn player(o: &Value) -> PlayerFrame {
-    let f = |k: &str| o[k].as_f64().unwrap() as f32;
+    // The exporter writes non-finite numbers as null.
+    let f = |k: &str| o[k].as_f64().map_or(f32::NAN, |v| v as f32);
     let u = |k: &str| o[k].as_u64().unwrap();
     PlayerFrame {
         port: u("port") as u8,
@@ -57,14 +62,38 @@ fn linear(w: &Weights, name: &str, x: &[f32]) -> f32 {
     wd.iter().zip(x).fold(bd[0], |a, (&w, &v)| a + w * v)
 }
 
-/// Run every golden case through the Rust encoding and model; returns the case count.
-fn check(weights: &Path, golden: &Path) -> usize {
-    let w = Weights::from_bytes(&std::fs::read(weights).unwrap()).expect("load weights");
+/// Largest |Rust - golden| seen, per output: `p` / `p_kill` as probabilities, `dmg` as the raw
+/// head (damage / dmg_scale), so all three sit on the exporter's 1e-4 scale.
+#[derive(Debug, Default)]
+struct Diffs {
+    cases: usize,
+    max: f32,
+    by_key: std::collections::BTreeMap<&'static str, f32>,
+}
+
+impl Diffs {
+    fn see(&mut self, n: usize, key: &'static str, got: f32, want: f32) {
+        let d = (got - want).abs();
+        assert!(d < 1e-4, "case {n} {key} = {got} want {want} (diff {d})");
+        self.max = self.max.max(d);
+        let e = self.by_key.entry(key).or_insert(0.0);
+        *e = e.max(d);
+    }
+}
+
+/// Run every golden case through the Rust encoding and model.
+fn check(weights: &Path, golden: &Path) -> Diffs {
+    let bytes = std::fs::read(weights).unwrap();
+    let w = Weights::from_bytes(&bytes).expect("load weights");
     let g: Value = serde_json::from_slice(&std::fs::read(golden).unwrap()).unwrap();
     assert_eq!(g["encoding"].as_u64().unwrap(), u64::from(stats_engine::ENCODING_VERSION));
     assert_eq!(g["model"].as_str().unwrap(), w.model);
     let punish = w.model == "punish";
-    let net = Mlp::from_weights(&w, if punish { "trunk" } else { "net" }).unwrap();
+    let mlp = w.arch == "mlp";
+    let net = mlp.then(|| Mlp::from_weights(&w, if punish { "trunk" } else { "net" }).unwrap());
+    let danger_rt = (!punish).then(|| DangerModel::from_bytes(&bytes).expect("runtime loads danger"));
+    let punish_rt = punish.then(|| PunishModel::from_bytes(&bytes).expect("runtime loads punish"));
+    let mut d = Diffs::default();
     let cases = g["cases"].as_array().unwrap();
     for (n, c) in cases.iter().enumerate() {
         let frames: Vec<FrameState> = c["frames"].as_array().unwrap().iter().map(frame_state).collect();
@@ -82,30 +111,39 @@ fn check(weights: &Path, golden: &Path) -> usize {
             // The exporter derives the move family from the first player's action.
             assert_eq!(u16::from(move_category(last.p[first].action)), e, "case {n} move_category");
         }
-        let x = embed(&w, &f, extra.map(|e| ("e.mv", e)));
-        // The punish trunk ends in a ReLU (`Mlp::forward_relu`), as the exporter's forward pass does.
-        let h = if punish { net.forward_relu(&x) } else { net.forward(&x) };
         let out = c["out"].as_object().unwrap();
-        let near = |key: &str, got: f32| {
-            let want = out[key].as_f64().unwrap() as f32;
-            let tol = 1e-4 * want.abs().max(1.0);
-            assert!((got - want).abs() < tol, "case {n} {key} = {got} want {want}");
-        };
-        if punish {
-            near("dmg", linear(&w, "dmg", &h) * w.dmg_scale);
-            near("p_kill", sigmoid(linear(&w, "kill", &h)));
-        } else {
-            near("p", sigmoid(h[0]));
+        let want = |key: &str| out[key].as_f64().unwrap() as f32;
+        if let Some(net) = &net {
+            let x = embed(&w, &f, extra.map(|e| ("e.mv", e)));
+            // The punish trunk ends in a ReLU (`Mlp::forward_relu`), as the exporter's forward pass does.
+            let h = if punish { net.forward_relu(&x) } else { net.forward(&x) };
+            if punish {
+                d.see(n, "dmg", linear(&w, "dmg", &h), want("dmg") / w.dmg_scale);
+                d.see(n, "p_kill", sigmoid(linear(&w, "kill", &h)), want("p_kill"));
+            } else {
+                d.see(n, "p", sigmoid(h[0]), want("p"));
+            }
+        }
+        // The runtime: a gru case's frames span its whole history window, newest last.
+        if let Some(rt) = &danger_rt {
+            d.see(n, "p", rt.at(&frames, first, frames.len() - 1), want("p"));
+        }
+        if let Some(rt) = &punish_rt {
+            let (dmg, pk) = rt.predict(last, first);
+            let clamped = want("dmg").clamp(0.0, DMG_MAX);
+            d.see(n, "dmg", dmg / w.dmg_scale, clamped / w.dmg_scale);
+            d.see(n, "p_kill", pk, want("p_kill"));
         }
     }
-    cases.len()
+    d.cases = cases.len();
+    d
 }
 
 #[test]
 fn synthetic_golden_matches_exporter() {
     for m in ["danger", "punish"] {
-        let n = check(&fixture(&format!("synthetic_{m}.bin")), &fixture(&format!("synthetic_{m}_golden.json")));
-        assert_eq!(n, 50, "{m} case count");
+        let d = check(&fixture(&format!("synthetic_{m}.bin")), &fixture(&format!("synthetic_{m}_golden.json")));
+        assert_eq!(d.cases, 50, "{m} case count");
     }
 }
 
@@ -116,5 +154,8 @@ fn golden_matches_exporter_private() {
         eprintln!("golden test skipped (SITE_MODEL / SITE_GOLDEN not set)");
         return;
     };
-    assert!(check(Path::new(&m), Path::new(&g)) > 0);
+    let d = check(Path::new(&m), Path::new(&g));
+    assert!(d.cases > 0);
+    let id = Weights::from_bytes(&std::fs::read(&m).unwrap()).unwrap().id;
+    eprintln!("golden: {} cases, id {id}, max diff {:e} {:?}", d.cases, d.max, d.by_key);
 }

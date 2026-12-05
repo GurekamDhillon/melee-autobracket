@@ -93,6 +93,12 @@ impl DangerModel {
         &self.w.id
     }
 
+    /// P(`side` loses a stock within 3 s) at `frames[i]`; a `gru` model reads the
+    /// [`crate::history`] window of `frames` ending at `i`.
+    pub fn at(&self, frames: &[FrameState], side: usize, i: usize) -> f32 {
+        self.series(frames, side, &[i])[0].1
+    }
+
     /// Danger for `side` at each of `points` (indices into `frames`).
     fn series(&self, frames: &[FrameState], side: usize, points: &[usize]) -> Vec<(i32, f32)> {
         let x = |i: usize| embed(&self.w, &encode_frame(&frames[i], side), None);
@@ -175,8 +181,9 @@ impl PunishModel {
         &self.w.id
     }
 
-    /// `(expected damage, P(kill))` for a conversion by `attacker` from `frame`.
-    fn predict(&self, frame: &FrameState, attacker: usize) -> (f32, f32) {
+    /// `(expected damage, P(kill))` for a conversion by `attacker` from `frame`; the damage is
+    /// clamped to `[0, DMG_MAX]`.
+    pub fn predict(&self, frame: &FrameState, attacker: usize) -> (f32, f32) {
         let mv = u16::from(move_category(frame.p[attacker].action));
         let x = embed(&self.w, &encode_frame(frame, attacker), Some(("e.mv", mv)));
         let h = self.trunk.forward_relu(&x);
