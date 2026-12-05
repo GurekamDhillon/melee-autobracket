@@ -12,7 +12,9 @@
 //                                job times out; that worker is then replaced. Without workers it
 //                                runs on the main thread. A Blob (File) arg is read where the job
 //                                runs, so a worker reads it off the main thread.
-//   Engine.close(pool)        -> its workers stopped; its queued and running jobs reject.
+//   Engine.close(pool)        -> its workers stopped; its queued and running jobs reject. A pool
+//                                is closable once Engine.pool has resolved; a page that may drop
+//                                one sooner closes it when it arrives (moonwalk.js: runGen).
 //   Engine.run(pool, jobs, onResult) -> Promise<[{ok, result|error}]>: every job through submit;
 //                                onResult(index, result, error) as each settles. It never rejects
 //                                and settles once every job has. Calls may overlap on one pool.
@@ -23,6 +25,10 @@
 //                                returned pointer read for <prefix>_result_len() bytes.
 const Engine = (() => {
   "use strict";
+
+  // The wasm's address. The server pins its current version here (`?v=` its hash) when it
+  // assembles an engine page, so a page never runs with an older cached wasm.
+  const WASM_URL = "/assets/stats_engine.wasm";
 
   // Calls export `fn` of `w`. Also the workers' copy (by its source text), so it uses nothing
   // from outside itself.
@@ -80,7 +86,7 @@ const Engine = (() => {
           const module = await WebAssembly.compile(bytes);
           return { wasm: (await WebAssembly.instantiate(module, {})).exports, module };
         }
-        const res = await fetch("/assets/stats_engine.wasm");
+        const res = await fetch(WASM_URL);
         if (!res.ok) throw new Error("wasm " + res.status);
         let m;
         try {

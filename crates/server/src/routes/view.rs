@@ -6,8 +6,8 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-use axum::extract::{Path, State};
-use axum::http::{header, StatusCode, Uri};
+use axum::extract::{Path, RawQuery, State};
+use axum::http::{header, HeaderMap, StatusCode, Uri};
 use axum::response::{Html, IntoResponse, Response};
 use sha2::{Digest, Sha256};
 
@@ -261,7 +261,7 @@ const IMG_SRC: &str = "img-src data:";
 fn assemble(name: &str, title: &str, body: &str, script: &str) -> Page {
     let engine = ENGINE_PAGES.contains(&name);
     let script = if engine {
-        format!("{SITE_JS}\n{ENGINE_JS}\n{script}")
+        format!("{SITE_JS}\n{}\n{script}", &*ENGINE_JS_PINNED)
     } else {
         format!("{SITE_JS}\n{script}")
     };
@@ -294,18 +294,61 @@ fn wasm_csp(base: &str) -> String {
 /// fails when its sources changed since). The recap's `sm_*` and Moonwalk's `mw_*` exports.
 pub(crate) const STATS_ENGINE_WASM: &[u8] = include_bytes!("../../assets/stats_engine/stats_engine.wasm");
 
+/// The wasm's version: the first 16 hex digits of its SHA-256 (the stamp's `wasm` line).
+pub(crate) static WASM_VERSION: LazyLock<String> =
+    LazyLock::new(|| hex::encode(Sha256::digest(STATS_ENGINE_WASM))[..16].to_owned());
+
+/// [`ENGINE_JS`] with its wasm address pinned to [`WASM_VERSION`].
+static ENGINE_JS_PINNED: LazyLock<String> = LazyLock::new(|| {
+    let bare = "const WASM_URL = \"/assets/stats_engine.wasm\";";
+    assert!(ENGINE_JS.contains(bare), "engine.js names its wasm address in one line");
+    let pinned = format!("const WASM_URL = \"/assets/stats_engine.wasm?v={}\";", *WASM_VERSION);
+    ENGINE_JS.replacen(bare, &pinned, 1)
+});
+
 /// `GET /assets/stats_engine.wasm`, and `GET /assets/moonwalk.wasm` (the same bytes, for tabs and
 /// cached pages from before Moonwalk ran on the engine).
-pub async fn stats_engine_wasm() -> Response {
-    (
-        [
-            (header::CONTENT_TYPE, "application/wasm"),
-            (header::CACHE_CONTROL, "public, max-age=3600"),
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-        ],
-        STATS_ENGINE_WASM,
-    )
-        .into_response()
+///
+/// The engine pages ask for `?v=<`[`WASM_VERSION`]`>`: that address never changes its bytes, so
+/// it is cached for good. Any other request (the bare addresses, a stale version) is `no-cache`
+/// with the version as its ETag, so an old page or tab revalidates and gets the current bytes.
+/// The router compresses these two routes (gzip, brotli) for a browser that asks.
+pub async fn stats_engine_wasm(RawQuery(query): RawQuery, headers: HeaderMap) -> Response {
+    let version = WASM_VERSION.as_str();
+    let pinned = query
+        .as_deref()
+        .is_some_and(|q| q.split('&').any(|kv| kv.strip_prefix("v=") == Some(version)));
+    let etag = format!("\"{version}\"");
+    if pinned {
+        return (
+            [
+                (header::CONTENT_TYPE, "application/wasm"),
+                (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                (header::ETAG, etag.as_str()),
+            ],
+            STATS_ENGINE_WASM,
+        )
+            .into_response();
+    }
+    // A compressing layer may weaken the tag (`W/"…"`); either form matches.
+    let matches = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            v.split(',')
+                .map(str::trim)
+                .any(|t| t == "*" || t.trim_start_matches("W/") == etag)
+        });
+    let head = [
+        (header::CACHE_CONTROL, "no-cache"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::ETAG, etag.as_str()),
+    ];
+    if matches {
+        return (StatusCode::NOT_MODIFIED, head).into_response();
+    }
+    (head, [(header::CONTENT_TYPE, "application/wasm")], STATS_ENGINE_WASM).into_response()
 }
 
 /// Pours a page into `shell` and pins its one inline script and style by hash.
@@ -767,12 +810,24 @@ mod tests {
         ] {
             assert!(!js.contains(needle), "moonwalk.js has {needle:?}");
             assert!(!html.contains(needle), "moonwalk.html has {needle:?}");
+            assert!(!super::ENGINE_JS.contains(needle), "engine.js has {needle:?}");
         }
-        // Its one request is the engine's wasm (`Engine.load`); it never asks the engine for the
-        // server's models, the only other request engine.js can make.
+        // Its one request is the engine's wasm (`Engine.load`). engine.js has exactly three
+        // fetches: the wasm in load(), and the model list and files in models(), which
+        // moonwalk.js never calls. So the page still makes exactly one request.
         assert!(!js.contains("fetch("), "moonwalk.js fetches nothing itself");
         assert!(js.contains("Engine.load()"));
         assert!(!js.contains("Engine.models"), "moonwalk.js asks for no models");
+        let engine = super::ENGINE_JS;
+        let fetches: Vec<usize> = engine.match_indices("fetch(").map(|(i, _)| i).collect();
+        assert_eq!(fetches.len(), 3, "engine.js fetches");
+        assert!(engine[fetches[0]..].starts_with("fetch(WASM_URL)"));
+        let load = engine.find("function load()").unwrap();
+        let models = engine.find("async function models()").unwrap();
+        assert!(load < fetches[0] && fetches[0] < models, "the wasm fetch is load()'s");
+        assert!(fetches[1] > models && fetches[2] > models, "the other two are models()'");
+        assert!(engine[fetches[1]..].starts_with("fetch(\"/ladder/api/models\")"));
+        assert!(engine[fetches[2]..].starts_with("fetch(\"/models/\""));
         // The page's words: labels only, never the word the owner ruled out.
         let page = &PAGES["moonwalk"].html;
         assert!(!page.to_lowercase().contains("wrapped"));

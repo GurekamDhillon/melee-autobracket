@@ -44,10 +44,10 @@ pub fn router() -> Router<AppState> {
         .route("/assets/fonts/{file}", get(view::font))
         .route("/moonwalk", get(view::moonwalk))
         // The same bytes as /assets/stats_engine.wasm, for tabs and pages cached before the fold.
-        .route("/assets/moonwalk.wasm", get(view::stats_engine_wasm))
+        .route("/assets/moonwalk.wasm", get(view::stats_engine_wasm).layer(wasm_compression()))
         .route("/l/", get(links::twin))
         .route("/l/{*rest}", get(links::twin))
-        .route("/assets/stats_engine.wasm", get(view::stats_engine_wasm))
+        .route("/assets/stats_engine.wasm", get(view::stats_engine_wasm).layer(wasm_compression()))
         .route("/v1/stream", get(stream::stream))
         .route("/v1/players", post(players::register))
         .route("/v1/players/slippi", post(players::set_slippi_code))
@@ -93,6 +93,11 @@ pub fn router() -> Router<AppState> {
         .merge(crate::ladder::routes::router())
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
+}
+
+/// gzip or brotli for the wasm routes alone, when the browser asks (the pages stay as they are).
+fn wasm_compression() -> tower_http::compression::CompressionLayer {
+    tower_http::compression::CompressionLayer::new()
 }
 
 async fn not_found() -> ApiError {

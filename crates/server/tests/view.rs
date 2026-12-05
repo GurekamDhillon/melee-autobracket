@@ -1172,3 +1172,84 @@ async fn stats_engine_wasm_served() {
     assert_eq!(&body[..], &file[..]);
     assert_eq!(&body[..4], b"\0asm");
 }
+
+/// The wasm's version: the first 16 hex digits of its SHA-256, as the committed stamp records it.
+fn wasm_version() -> String {
+    let stamp = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/stats_engine/stats_engine.wasm.stamp"),
+    )
+    .unwrap();
+    let sha = stamp.lines().find_map(|l| l.strip_prefix("wasm ")).expect("stamp has wasm");
+    sha.trim()[..16].to_owned()
+}
+
+/// The engine pages load the wasm at its versioned address (the current stamp's hash), so a
+/// deploy never pairs a new page with an old cached wasm: that address is cached for good, and
+/// the bare addresses (old pages, open tabs) revalidate every time.
+#[tokio::test]
+async fn engine_wasm_is_versioned_by_its_stamp() {
+    let (app, share) = recap_app().await;
+    let versioned = format!("/assets/stats_engine.wasm?v={}", wasm_version());
+    for path in ["/moonwalk".to_owned(), format!("/r/{share}")] {
+        let page = fetch(&app, &path).await.text().await.unwrap();
+        let script = inline_block(&page, "script");
+        assert!(script.contains(&format!("const WASM_URL = \"{versioned}\";")), "{path}");
+        assert!(!script.contains("\"/assets/stats_engine.wasm\""), "{path}: a bare wasm address");
+    }
+
+    let res = fetch(&app, &versioned).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()["cache-control"], "public, max-age=31536000, immutable");
+    assert_eq!(res.headers()["content-type"], "application/wasm");
+
+    let client = reqwest::Client::new();
+    for bare in ["/assets/stats_engine.wasm", "/assets/moonwalk.wasm", "/assets/stats_engine.wasm?v=0000000000000000"] {
+        let res = fetch(&app, bare).await;
+        assert_eq!(res.status(), StatusCode::OK, "{bare}");
+        assert_eq!(res.headers()["cache-control"], "no-cache", "{bare}");
+        let etag = res.headers()["etag"].to_str().unwrap().to_owned();
+        assert_eq!(etag, format!("\"{}\"", wasm_version()), "{bare}");
+        let again = client
+            .get(format!("{}{bare}", app.url))
+            .header("if-none-match", &etag)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(again.status(), StatusCode::NOT_MODIFIED, "{bare}");
+        assert!(again.bytes().await.unwrap().is_empty());
+    }
+}
+
+/// The wasm routes, and only they, answer gzip and brotli to a browser that asks.
+#[tokio::test]
+async fn engine_wasm_is_compressed_on_request() {
+    let app = TestApp::spawn(|_| {}).await;
+    let client = reqwest::Client::new();
+    let plain = fetch(&app, "/assets/stats_engine.wasm").await.bytes().await.unwrap();
+    for path in ["/assets/stats_engine.wasm", "/assets/moonwalk.wasm"] {
+        for (enc, magic) in [("gzip", Some(&[0x1f_u8, 0x8b][..])), ("br", None)] {
+            let res = client
+                .get(format!("{}{path}", app.url))
+                .header("accept-encoding", enc)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+            assert_eq!(res.headers()["content-encoding"], enc, "{path}");
+            let body = res.bytes().await.unwrap();
+            assert!(body.len() * 2 < plain.len(), "{path} {enc}: {} of {}", body.len(), plain.len());
+            if let Some(m) = magic {
+                assert_eq!(&body[..2], m);
+            }
+            println!("{path} {enc}: {} bytes (plain {})", body.len(), plain.len());
+        }
+    }
+    // A page is not compressed by this layer.
+    let res = client
+        .get(format!("{}/moonwalk", app.url))
+        .header("accept-encoding", "gzip, br")
+        .send()
+        .await
+        .unwrap();
+    assert!(res.headers().get("content-encoding").is_none());
+}
