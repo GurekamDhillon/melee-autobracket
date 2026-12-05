@@ -8,6 +8,7 @@ use sqlx::SqliteConnection;
 
 mod cards;
 pub mod image;
+pub mod image_cache;
 pub mod worker;
 
 pub use cards::Card;

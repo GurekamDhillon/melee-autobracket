@@ -25,6 +25,11 @@ const SANS: &str = "Autobracket Text";
 const DISPLAY_TTF: &[u8] = include_bytes!("../../assets/fonts/raster/bricolage-grotesque-800.ttf");
 const SANS_TTF: &[u8] = include_bytes!("../../assets/fonts/raster/autobracket-text-700.ttf");
 
+/// Display names longer than this are cut before layout (and then fitted with an ellipsis).
+const MAX_NAME: usize = 64;
+/// [`Font::fit`] never shrinks text below this size.
+const MIN_SIZE: f32 = 12.0;
+
 const CREDIT: &str = "Data from Lunar Melee (lunarmelee.com)";
 const DASH: &str = "\u{2013}";
 const MINUS: &str = "\u{2212}";
@@ -177,7 +182,7 @@ impl Font {
         if w <= max {
             size
         } else {
-            (size * max / w).floor()
+            (size * max / w).floor().max(MIN_SIZE)
         }
     }
 
@@ -496,11 +501,12 @@ fn pair<T: Copy>(xs: [Option<T>; 2], f: impl Fn(T) -> String) -> String {
 }
 
 impl ImageCtx<'_> {
+    /// A display name, cut to [`MAX_NAME`] characters before any layout sees it.
     fn name(&self, id: i64) -> String {
-        self.names
-            .get(&id)
-            .cloned()
-            .unwrap_or_else(|| format!("player {id}"))
+        match self.names.get(&id) {
+            Some(n) => n.chars().take(MAX_NAME).collect(),
+            None => format!("player {id}"),
+        }
     }
 
     fn where_(&self) -> String {

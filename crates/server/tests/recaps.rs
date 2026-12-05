@@ -753,6 +753,8 @@ async fn recap_page_has_og_tags() {
         format!(r#"<meta property="og:title" content="player {a} beat player {b} 2–1">"#),
         format!(r#"<meta property="og:image" content="https://melee.rs/r/{share}/0.png?size=unfurl&amp;v=1">"#),
         r#"<meta name="twitter:card" content="summary_large_image">"#.to_owned(),
+        r#"<meta property="og:image:width" content="1200">"#.to_owned(),
+        r#"<meta property="og:image:height" content="630">"#.to_owned(),
         format!(r#"<meta property="og:url" content="https://melee.rs/r/{share}">"#),
     ] {
         assert!(head.contains(&needle), "head has {needle}\n{head}");
@@ -1223,4 +1225,69 @@ fn render_shots() {
         }
     }
     println!("slowest: {} {:.1} ms", slowest.1, slowest.0);
+}
+
+#[tokio::test]
+async fn parallel_requests_render_once() {
+    use autobracket_server::recap::image_cache;
+    let app = app().await;
+    let (_, _, _, share) = shared_set(&app).await;
+    let mut tasks = Vec::new();
+    for _ in 0..8 {
+        let url = format!("{}/r/{share}/1.png?size=unfurl", app.url);
+        tasks.push(tokio::spawn(async move {
+            let res = reqwest::get(url).await.unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+            res.bytes().await.unwrap().to_vec()
+        }));
+    }
+    let mut bodies = Vec::new();
+    for t in tasks {
+        bodies.push(t.await.unwrap());
+    }
+    assert!(bodies.windows(2).all(|w| w[0] == w[1]), "one image for all");
+    assert_eq!(png_dims(&bodies[0]), (1200, 630));
+    let name = image_cache::file_name(&share, 1, 1, ImageSize::Unfurl);
+    assert_eq!(image_cache::render_count(&name), 1, "rendered once");
+    assert_eq!(cache_files(&app, &share), [name]);
+}
+
+#[test]
+fn huge_name_renders_quickly() {
+    let (cards, mut names) = image_fixture(true);
+    names.insert(2, "W".repeat(10_000));
+    names.insert(1, "\u{e9}".repeat(10_000));
+    let t = std::time::Instant::now();
+    for p in recap::panels(&cards) {
+        for size in [ImageSize::Story, ImageSize::Unfurl] {
+            let svg = image::panel_svg(&ctx(&cards, &names), &p, size);
+            assert!(!svg.contains(&"W".repeat(65)), "name cut before layout");
+            let png = image::render_png(&svg).unwrap();
+            assert_eq!(png_dims(&png), size.dims());
+        }
+    }
+    let took = t.elapsed();
+    assert!(took < std::time::Duration::from_secs(20), "{took:?}");
+}
+
+#[tokio::test]
+async fn stale_tmp_files_are_cleaned() {
+    let app = app().await;
+    let (_, _, _, share) = shared_set(&app).await;
+    let dir = app.dir.path().join("recap-img");
+    std::fs::create_dir_all(&dir).unwrap();
+    let old = dir.join(format!(".{share}-0000000000000000.tmp"));
+    let fresh = dir.join(format!(".{share}-1111111111111111.tmp"));
+    let other = dir.join(format!(".{}-0000000000000000.tmp", "f".repeat(32)));
+    for p in [&old, &fresh, &other] {
+        std::fs::write(p, b"x").unwrap();
+    }
+    let an_hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    for p in [&old, &other] {
+        std::fs::File::options().write(true).open(p).unwrap().set_modified(an_hour_ago).unwrap();
+    }
+    assert_eq!(get(&app, &format!("/r/{share}/0.png")).await.status(), StatusCode::OK);
+    assert!(!old.exists(), "a stale temporary file of this share goes");
+    assert!(fresh.exists(), "one that may be mid-write stays");
+    assert!(other.exists(), "another share's is left to its own writes");
 }

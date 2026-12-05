@@ -446,6 +446,8 @@ async fn recap_page(
         ("property", "og:title", &title),
         ("property", "og:url", &url),
         ("property", "og:image", &image),
+        ("property", "og:image:width", "1200"),
+        ("property", "og:image:height", "630"),
         ("name", "twitter:card", "summary_large_image"),
         ("name", "twitter:title", &title),
         ("name", "twitter:image", &image),
@@ -486,8 +488,7 @@ struct PngQuery {
 
 /// `GET /r/{share_id}/{idx}.png[?size=unfurl]`: panel `idx` (of `recap::panels`) as a PNG,
 /// 1080×1350 or, with `size=unfurl`, 1200×630. Rendered once per recap version and cached on
-/// disk as `{share_id}-{version}-{idx}-{size}.png`; writing a new version's file deletes the
-/// share's older versions. `v` in the query only busts caches. 404 for an unknown recap or a
+/// disk (`recap::image_cache`). `v` in the query only busts caches. 404 for an unknown recap or a
 /// bad index, 400 for an unknown size.
 async fn recap_png(
     State(state): State<AppState>,
@@ -515,25 +516,15 @@ async fn recap_png(
     let season = recap::set_info(&mut conn, &share_id).await?.and_then(|i| i.season);
     drop(conn);
 
-    let dir = state.cfg.recap_image_dir();
-    let path = dir.join(format!("{share_id}-{}-{idx}-{}.png", r.version, size.as_str()));
-    let png = match tokio::fs::read(&path).await {
-        Ok(bytes) => bytes,
-        Err(_) => {
-            let version = r.version;
-            tokio::task::spawn_blocking(move || -> Result<Vec<u8>, ApiError> {
-                let ctx = ImageCtx { cards: &r.cards, viewer: r.viewer, names: &names, season: season.as_deref() };
-                let svg = recap::image::panel_svg(&ctx, &panel, size);
-                let png = recap::image::render_png(&svg).map_err(ApiError::internal)?;
-                if let Err(e) = write_cached(&dir, &path, &share_id, version, &png) {
-                    tracing::warn!(error = %e, "recap image cache write failed");
-                }
-                Ok(png)
-            })
-            .await
-            .map_err(ApiError::internal)??
-        }
+    let version = r.version;
+    let render = move || {
+        let ctx = ImageCtx { cards: &r.cards, viewer: r.viewer, names: &names, season: season.as_deref() };
+        recap::image::render_png(&recap::image::panel_svg(&ctx, &panel, size))
     };
+    let dir = state.cfg.recap_image_dir();
+    let png = recap::image_cache::cached_png(dir, &share_id, version, idx, size, render)
+        .await
+        .map_err(ApiError::internal)?;
     Ok((
         [
             (axum::http::header::CONTENT_TYPE, "image/png"),
@@ -542,33 +533,6 @@ async fn recap_png(
         png,
     )
         .into_response())
-}
-
-/// Writes `png` to `path` (via a temporary file, so a reader never sees half a file) and
-/// deletes the files of `share_id`'s other versions.
-fn write_cached(
-    dir: &std::path::Path,
-    path: &std::path::Path,
-    share_id: &str,
-    version: i64,
-    png: &[u8],
-) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    let mut nonce = [0u8; 8];
-    rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut nonce);
-    let tmp = dir.join(format!(".{}.tmp", hex::encode(nonce)));
-    std::fs::write(&tmp, png)?;
-    std::fs::rename(&tmp, path)?;
-    let keep = format!("{share_id}-{version}-");
-    let prefix = format!("{share_id}-");
-    for entry in std::fs::read_dir(dir)? {
-        let name = entry?.file_name();
-        let name = name.to_string_lossy();
-        if name.starts_with(&prefix) && !name.starts_with(&keep) {
-            let _ = std::fs::remove_file(dir.join(&*name));
-        }
-    }
-    Ok(())
 }
 
 #[derive(Deserialize)]
