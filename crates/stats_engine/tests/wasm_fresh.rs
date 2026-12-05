@@ -25,10 +25,15 @@ fn files_under(dir: &Path, rel: &str, out: &mut Vec<String>) {
 }
 
 /// The inputs, as the build script lists them: repo-relative paths in byte order, each fed
-/// as `path\n`, its bytes with every `\r` removed, then `\n`.
+/// as `path\n`, its bytes with every `\r` removed, then `\n`. Beside the crates' sources: the
+/// root `Cargo.toml` (the release profile), `Cargo.lock` (the dependencies compiled in) and the
+/// build script itself (its flags and its pinned compiler, `WASM_RUSTC`).
 fn sources_hash() -> String {
     let root = root();
     let mut files = vec![
+        "Cargo.toml".to_string(),
+        "Cargo.lock".to_string(),
+        "scripts/build-stats-engine-wasm.sh".to_string(),
         "crates/stats_engine/Cargo.toml".to_string(),
         "crates/replay/Cargo.toml".to_string(),
         "crates/winprob/Cargo.toml".to_string(),
@@ -75,7 +80,21 @@ fn committed_wasm_matches_its_sources() {
     assert_eq!(
         field("sources "),
         sources_hash(),
-        "crates/stats_engine, crates/replay or crates/winprob changed since stats_engine.wasm was built: run \
-         scripts/build-stats-engine-wasm.sh and commit the wasm and its stamp"
+        "crates/stats_engine, crates/replay, crates/winprob, Cargo.toml, Cargo.lock or the build \
+         script changed since stats_engine.wasm was built: run scripts/build-stats-engine-wasm.sh \
+         and commit the wasm and its stamp"
+    );
+    // The compiler is part of the recipe too: the stamp names the one the script pins.
+    let script = std::fs::read_to_string(root().join("scripts/build-stats-engine-wasm.sh")).unwrap();
+    let pin = script
+        .lines()
+        .find_map(|l| l.strip_prefix("WASM_RUSTC="))
+        .map(|v| v.trim_matches('"').to_string())
+        .expect("the build script pins WASM_RUSTC");
+    assert!(
+        field("rustc ").starts_with(&pin),
+        "stats_engine.wasm was built by {:?}, the script pins {pin:?}: run \
+         scripts/build-stats-engine-wasm.sh",
+        field("rustc ")
     );
 }

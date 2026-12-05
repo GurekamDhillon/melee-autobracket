@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Builds the stats engine (crates/stats_engine) for the browser and stores it where the server
 # embeds it: crates/server/assets/stats_engine/stats_engine.wasm, plus stats_engine.wasm.stamp
-# (the SHA-256 of its sources in crates/stats_engine, crates/replay and the crates/winprob shim,
-# and of the wasm; crates/stats_engine/tests/wasm_fresh.rs checks both). It is the one wasm:
+# (the SHA-256 of its inputs: the sources in crates/stats_engine, crates/replay and the
+# crates/winprob shim, the root Cargo.toml and Cargo.lock, and this script with its pinned
+# compiler; and of the wasm; crates/stats_engine/tests/wasm_fresh.rs checks both). The one wasm:
 # the recap's `sm_*` exports and Moonwalk's `mw_*` (/assets/moonwalk.wasm serves the same bytes).
 #
 #   scripts/build-stats-engine-wasm.sh           build, then write the wasm and the stamp
@@ -14,11 +15,15 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 out=crates/server/assets/stats_engine
+# The compiler the committed wasm is built with; a build refuses any other (the stamp names it,
+# and wasm_fresh checks the stamp against this line).
+WASM_RUSTC="rustc 1.99.0"
 
 # Repo-relative paths in byte order; each as `path\n`, its bytes without `\r`, then `\n`.
 sources_hash() {
   {
-    printf '%s\n' crates/stats_engine/Cargo.toml crates/replay/Cargo.toml crates/winprob/Cargo.toml
+    printf '%s\n' Cargo.toml Cargo.lock scripts/build-stats-engine-wasm.sh \
+      crates/stats_engine/Cargo.toml crates/replay/Cargo.toml crates/winprob/Cargo.toml
     find crates/stats_engine/src crates/replay/src crates/winprob/src -type f -name '*.rs'
   } | LC_ALL=C sort | while IFS= read -r f; do
     printf '%s\n' "$f"
@@ -38,6 +43,11 @@ if [[ "${1:-}" == "--check" ]]; then
   exit 0
 fi
 
+have_rustc=$(rustc --version)
+[[ "$have_rustc" == "$WASM_RUSTC "* ]] || {
+  echo "this script builds with $WASM_RUSTC, not $have_rustc (change WASM_RUSTC to move on)" >&2
+  exit 1
+}
 target=${CARGO_TARGET_DIR:-$root/target}
 # Remap local paths so the wasm does not carry this machine's directories. The encoded form
 # (flags split on 0x1f) keeps a path with spaces in one flag.
