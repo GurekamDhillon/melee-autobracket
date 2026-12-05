@@ -7,6 +7,9 @@
 //! the server binary never does. Everything lives in a temporary directory that goes when the
 //! process ends. Tags, codes and hosts are made up.
 //!
+//! `ART_DIR=<art pack>` shows character art from a private art pack (`[art] dir`); never one
+//! in the repo.
+//!
 //! - `/demo/as/<id>` signs in as test account `<id>` (a cookie). A middleware turns that cookie
 //!   into the headers the real auth proxy adds (`X-Auth-Request-User`, a signed `X-Id-Token`,
 //!   `X-Autobracket-Proxy`), so the identity layer runs exactly as in production.
@@ -42,6 +45,9 @@ const ACCOUNTS: [(i64, &str, Option<&str>); 4] = [
     (3, "Arbour", Some("ARBR#3")),
     (4, "Map1e", Some("MAPL#4")),
 ];
+/// Each test account's character (external id) and costume, so pages with an art pack show
+/// art: Fox, Marth, Falco, Sheik. The tags stay invented.
+const MAINS: [(i64, u8, u8); 4] = [(1, 2, 1), (2, 9, 3), (3, 20, 2), (4, 19, 0)];
 const COOKIE: &str = "demo_as";
 const STAGE_BF: u16 = 31;
 
@@ -51,6 +57,10 @@ fn sub(id: i64) -> String {
 
 fn uid(id: i64) -> String {
     format!("demo-uid-{id}")
+}
+
+fn main_of(id: i64) -> (u8, u8) {
+    MAINS.iter().find(|m| m.0 == id).map_or((2, 0), |m| (m.1, m.2))
 }
 
 fn tag(id: i64) -> &'static str {
@@ -246,10 +256,13 @@ fn game(sides: [(i64, &str); 2], match_id: &str, n: u32, a_wins: bool) -> Vec<u8
         140.0 * (f - start) as f32 / (next - start).max(1) as f32
     };
     let (la, lb): (&[i32], &[i32]) = if a_wins { (winner, &loser) } else { (&loser, winner) };
+    let ((ca, cos_a), (cb, cos_b)) = (main_of(sides[0].0), main_of(sides[1].0));
     let mut g = SlpBuilder::new()
         .stage(STAGE_BF)
-        .player(1, 20, PlayerKind::Human)
-        .player(2, 9, PlayerKind::Human)
+        .player(1, ca, PlayerKind::Human)
+        .player(2, cb, PlayerKind::Human)
+        .costume(1, cos_a)
+        .costume(2, cos_b)
         .online(1, tag(sides[0].0), sides[0].1, &uid(sides[0].0))
         .online(2, tag(sides[1].0), sides[1].1, &uid(sides[1].0))
         .match_id(match_id, n)
@@ -474,6 +487,8 @@ async fn main() {
                 idle_secs: 7 * 86_400,
                 ..LadderConfig::default()
             });
+            cfg.art = std::env::var_os("ART_DIR")
+                .map(|dir| autobracket_server::art::ArtConfig { dir: dir.into() });
         },
         move |router, state, signer| {
             let demo = Demo { state: state.clone(), signer, origin };
