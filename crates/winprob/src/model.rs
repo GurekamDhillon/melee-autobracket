@@ -80,7 +80,11 @@ pub fn stage_bucket(ext_stage: i32) -> usize {
     }
 }
 
-/// Encode raw 1v1 state into `(num, cat)` matching the training-side encoder.
+/// Encode raw 1v1 state into `(num, cat)`: the feature layout the weights were trained on.
+/// Per player [`PB`] scaled and clamped numbers (position, facing, percent, shield, hitstun,
+/// hitlag, stocks, airborne, jumps, self and attack velocities, ground speed, state frame,
+/// combo count), then the frame number and any extra neutral features; `cat` holds both
+/// players' actions, both characters and the stage bucket.
 pub fn encode_features(
     f: &FrameRaw,
     nextra: usize,
@@ -127,7 +131,9 @@ pub fn encode_features(
     cat[4] = stage_bucket(f.stage);
 }
 
-/// Swap P1 and P2 in `(num, cat)` matching the training-side mirror.
+/// Swap P1 and P2 in `(num, cat)`, the mirror the weights were trained with: each player's
+/// block of numbers, each pair of extra features, and their action and character ids trade
+/// places; the frame number and the stage stay.
 pub fn mirror_features(
     num: &[f32; MAX_NIN],
     cat: &[usize; 5],

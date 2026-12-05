@@ -36,7 +36,7 @@ pub struct WinProb {
 
 fn player(p: &PlayerFrame) -> PlayerRaw {
     PlayerRaw {
-        // The coach model takes the INTERNAL character id, which is what Slippi's Post-Frame
+        // The model takes the INTERNAL character id, which is what Slippi's Post-Frame
         // Update carries, so no mapping is needed.
         char_id: p.char_id as i32,
         action: p.action as i32,
@@ -202,9 +202,10 @@ mod tests {
         assert_eq!(serde_json::from_str::<Series>(&j).unwrap(), s);
     }
 
-    /// Needs the owner's weights and golden file, which are never committed.
+    /// Needs the owner's weights and golden file (frames with the training pipeline's own
+    /// outputs), which are never committed.
     #[test]
-    fn golden_matches_coach() {
+    fn golden_matches_training_outputs() {
         let (Some(m), Some(g)) = (std::env::var_os("WINPROB_MODEL"), std::env::var_os("WINPROB_GOLDEN"))
         else {
             eprintln!("golden test skipped (WINPROB_MODEL / WINPROB_GOLDEN not set)");
