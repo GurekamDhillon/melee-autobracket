@@ -105,3 +105,9 @@ Success: a player finishes a set and the first thing they see is who won and how
 - The owner decided that coach code may go into the autobracket repo. The win% model and moment detection come from the coach (private source) and move into this repo under AGPL-3.0-or-later, with our engine running each recorded game headless.
 - Only the parts the recaps need move: the model, moment detection and their engine glue. The live in-game coach features stay where they are unless the owner says otherwise.
 - The repo is public, so review the moved code before the first push (no player data, keys or private paths).
+
+## Added 2026-12-04 (owner)
+
+- **Win% added per player** is in release 1. Every swing in a game's win% line is credited to the player whose action caused it (a hit, a stock taken), so moment cards can say "your edgeguard: +31%". It uses the same model; no new training.
+- **Model choice:** ship whichever of the two weight files scores better (log loss and calibration) on held-out games. The models were trained on Lunar Melee data, which the owner confirmed the terms allow; every page and image that shows win% carries the credit "Data from Lunar Melee (lunarmelee.com)".
+- **Later projects, not release 1:** a danger meter (chance of losing the current stock soon), decision quality (compare a player's choice with what strong players do in that state), and the what-if engine.
