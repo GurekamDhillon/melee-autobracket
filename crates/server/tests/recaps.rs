@@ -860,6 +860,16 @@ async fn unknown_share_and_bad_index_404() {
 }
 
 #[tokio::test]
+async fn recap_page_has_no_empty_clip_slot() {
+    // No recap carries a clip yet: the viewer shows no "Clip" placeholder box at all.
+    let app = app().await;
+    let (_, _, _, share) = shared_set(&app).await;
+    let page = get(&app, &format!("/r/{share}")).await.text().await.unwrap();
+    assert!(!page.contains("rd-clip"), "no clip slot markup or style");
+    assert!(!page.contains("\"Clip\""), "no clip label");
+}
+
+#[tokio::test]
 async fn recap_page_csp_still_hash_pinned() {
     use base64::Engine;
     use sha2::{Digest, Sha256};

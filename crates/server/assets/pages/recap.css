@@ -238,16 +238,6 @@
 .rd-foot { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 28px; margin-top: 22px; }
 .rd-foot-num { display: flex; align-items: baseline; gap: 14px; margin-top: 8px; }
 .rd-foot-num .rc-chips { margin-top: 0; }
-.rd-clip {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  height: 64px;
-  margin-top: 12px;
-  border-radius: 10px;
-  background: repeating-linear-gradient(135deg, #171c23 0 9px, #13171d 9px 18px);
-}
-.rd-foot .rd-clip { margin-top: 0; }
 .rd-swing + .rd-swing { border-top: 1px solid var(--c-rule); margin-top: 22px; padding-top: 22px; }
 .rd-swing:first-of-type { margin-top: 18px; }
 .rd-swing .rd-chart { margin-top: 10px; }

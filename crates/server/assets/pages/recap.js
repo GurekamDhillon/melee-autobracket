@@ -191,10 +191,9 @@
     return t;
   }
 
-  // The point the Set chart marks: the turning point, or else the viewer's lowest charted win%.
+  // The viewer's lowest charted win% across the set: the point the Set chart marks and the
+  // "low" the title row shows, so the two always agree.
   function lowPoint() {
-    const t = turning();
-    if (t && charted(gameOf(t.game_no))) return { game_no: t.game_no, frame: t.frame, p: t.p_winner };
     let best = null;
     for (const g of games()) {
       if (!charted(g)) continue;
@@ -292,12 +291,6 @@
     return [panelHead((isMe() ? "" : name(R.viewer) + " · ") + "Win% · all games", "← →"), s, row];
   }
 
-  function clipSlot() {
-    const d = el("div", "rd-clip rc-label", "Clip");
-    d.setAttribute("aria-disabled", "true");
-    return d;
-  }
-
   function turningChips(c) {
     const chips = el("div", "rc-chips rd-chips");
     if (c.stocks_behind > 0) chips.append(chip(minus + c.stocks_behind + (c.stocks_behind === 1 ? " stock" : " stocks")));
@@ -305,7 +298,7 @@
     return chips;
   }
 
-  // Turning point: that game's line, large, with the moment marked; the low, chips and the clip.
+  // Turning point: that game's line, large, with the moment marked; the low and chips.
   function turningTab() {
     const c = turning();
     const g = gameOf(c.game_no);
@@ -314,7 +307,7 @@
     const foot = el("div", "rd-foot");
     const big = el("div", "rd-foot-num");
     big.append(display(pct(c.p_winner), "rd-n56 rc-acc"), turningChips(c));
-    foot.append(big, clipSlot());
+    foot.append(big);
     out.push(foot);
     return out;
   }
@@ -453,7 +446,7 @@
       const line = el("div", "rd-foot-num");
       line.append(display(pct(t.p_winner), "rd-n56 rc-acc"));
       if (t.stocks_behind > 0) line.append(chip(minus + t.stocks_behind + (t.stocks_behind === 1 ? " stock" : " stocks")));
-      b.append(label("Turning point · " + gameNo(t.game_no) + " " + clock(t.frame)), line, clipSlot());
+      b.append(label("Turning point · " + gameNo(t.game_no) + " " + clock(t.frame)), line);
       side.append(b);
     }
     const sw = R.cards.filter((c) => c.type === "swing");
@@ -484,7 +477,9 @@
     $("rd-vs").textContent = "vs " + name(r.opponent);
     const stats = [["Rating", String(Math.round(r.rating_after))],
       ["Change", signed(Math.round(r.rating_after - r.rating_before)), true]];
-    if (r.set_series && r.set_series.length) stats.push([lowLabel(), pct(Math.min(...r.set_series))]);
+    const low = lowPoint();
+    if (low) stats.push([lowLabel(), pct(low.p)]);
+    else if (r.set_series && r.set_series.length) stats.push([lowLabel(), pct(Math.min(...r.set_series))]);
     const dl = statList(stats, "rd-stats");
     dl.id = "rd-stats";
     $("rd-stats").replaceWith(dl);
