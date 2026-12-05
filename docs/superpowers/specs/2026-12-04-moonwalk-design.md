@@ -52,3 +52,5 @@ The panels show a character's CSS portrait and stock icon (for the costume playe
 - **The owner produces the pack** from their own copy of the game with their own tools. Agents don't extract or render character art. The pack is never committed to the public repo; the server serves it from a configured path.
 - **Format:** `art/<internal char id>/<costume index>/{css.png,stock.png}` plus `art/manifest.json` (`{"version":1,"chars":{"<id>":{"name":"…","costumes":[…]}}}`). Sizes are free; the page scales them. If a costume is missing, the page uses costume 0.
 - This goes into v1.1, after v1 lands.
+
+**Approved copy (owner, 2026-12-04):** "Character renders and stock icons: Melee CSProject", linked to https://github.com/AeonSSB/Melee-CSProject, shown wherever art appears.
