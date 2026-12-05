@@ -297,6 +297,13 @@
 .rc-mpanel .rd-mgame + .rd-mgame { padding-top: 12px; }
 .rc-mpanel .rd-habits { grid-template-columns: minmax(0, 1fr); gap: 0; }
 .rc-mpanel .rd-table { margin-top: 10px; }
+/* the phone's habits: narrower option and n columns leave Population room, clear of the edge */
+.rc-mpanel .rd-hgroup .rd-table { min-width: 340px; }
+.rc-mpanel .rd-hgroup .rd-table th:nth-child(1) { width: 36%; }
+.rc-mpanel .rd-hgroup .rd-table th:nth-child(2) { width: 18%; }
+.rc-mpanel .rd-hgroup .rd-table th:nth-child(3) { width: 14%; }
+.rc-mpanel .rd-hgroup .rd-table th:nth-child(4) { width: 32%; }
+.rc-mpanel .rc-table th:last-child, .rc-mpanel .rc-table td:last-child { padding-right: 10px; }
 /* a long openings table scrolls in place, its header kept */
 .rd-tall { max-height: 520px; overflow-y: auto; }
 .rc-mpanel .rd-tall { max-height: 420px; }

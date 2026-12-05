@@ -628,7 +628,9 @@
   function fillOpenings(t) {
     t.textContent = "";
     const thead = el("thead");
-    thead.append(row(["Time", "Damage", "Expected", "Kill", "Mark"], "th"));
+    thead.append(row(["Time", "Damage", "Expected", "Kill", ""], "th"));
+    // The chips' column: no visible heading, named for screen readers by its two chips.
+    thead.firstChild.lastChild.setAttribute("aria-label", "Best · Worst");
     const tbody = el("tbody");
     for (const r of RecapModels.openings(M).rows) {
       let mark = el("span");
