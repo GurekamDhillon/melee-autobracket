@@ -21,6 +21,7 @@ async fn all_pages(app: &TestApp) -> Vec<String> {
     vec![
         "/".to_owned(),
         "/stream".to_owned(),
+        "/live/1/1".to_owned(),
         "/schedule".to_owned(),
         "/history".to_owned(),
         "/players".to_owned(),
@@ -35,19 +36,19 @@ async fn schedule_and_history_pages_fetch_their_data() {
     let schedule = fetch(&app, "/schedule").await.text().await.unwrap();
     for needle in [
         "/v1/events",
-        "Happening now",
-        "Coming up",
-        "time to be announced",
+        ">Schedule<",
+        "\"Next\"",
         "autobracket-client register",
+        "nextUp(events)",
     ] {
         assert!(schedule.contains(needle), "/schedule has {needle:?}");
     }
     let history = fetch(&app, "/history").await.text().await.unwrap();
     for needle in [
         "/v1/history",
-        "No completed events yet",
-        "and ",
-        "AB.ordinal(",
+        ">History<",
+        ">Champion<",
+        "\"Titles\"",
     ] {
         assert!(history.contains(needle), "/history has {needle:?}");
     }
@@ -98,11 +99,11 @@ async fn players_pages_fetch_their_data() {
     let body = fetch(&app, "/players").await.text().await.unwrap();
     assert!(body.contains("/v1/players"));
     assert!(body.contains(r#"type="search""#));
-    assert!(body.contains("No players yet"));
+    assert!(body.contains(">Players<"));
     let body = fetch(&app, "/players/Maple").await.text().await.unwrap();
     assert!(body.contains("/v1/players/"));
     assert!(body.contains("Head to head"));
-    assert!(body.contains("playing since"));
+    assert!(body.contains("\"Player · since \""));
     // The tag comes from the path, decoded.
     assert!(body.contains("decodeURIComponent(location.pathname"));
 }
@@ -117,9 +118,9 @@ async fn event_page_is_the_bracket_viewer() {
     // Sets decided without play are labelled rather than shown as 0-0.
     assert!(body.contains("decided_by"));
     assert!(body.contains("Awarded"));
-    // Games counted while the verifier was unavailable are mentioned under the header.
+    // Games counted while the verifier was unavailable are counted under the title row.
     assert!(body.contains("view.unverified_games"));
-    assert!(body.contains("counted without engine verification"));
+    assert!(body.contains("\"Unverified games · \""));
     // The event id comes from the path, not a hash.
     assert!(body.contains("location.pathname"));
 }
@@ -138,7 +139,7 @@ async fn bracket_page_has_a_vertical_layout() {
         r#"[data-layout="vertical"]"#,
         ">Horizontal<",
         ">Vertical<",
-        ">Jump to live<",
+        ">Live set ▸<",
         "aria-pressed",
         r#"try { return localStorage.getItem(LAYOUT_KEY); } catch"#,
         r#"try { localStorage.setItem(LAYOUT_KEY, value); } catch"#,
@@ -289,13 +290,14 @@ async fn stream_page_without_a_stream() {
     let body = res.text().await.unwrap();
     for needle in [
         "/v1/stream",
-        "No stream is configured",
+        "\"No stream\"",
         "Now playing",
+        "Up next",
         r#"allow="autoplay; fullscreen""#,
         r#"referrerpolicy="no-referrer""#,
-        r#"title="Live stream""#,
+        r#"title="Stream""#,
         r#"rel="noopener""#,
-        "Nothing is being played right now.",
+        ">Off air<",
     ] {
         assert!(body.contains(needle), "{needle:?} in the stream page");
     }
@@ -381,25 +383,32 @@ async fn event_page_unknown_or_bad_id_is_json() {
     }
 }
 
-/// The landing page sends `#N` bookmarks to `/events/N`, and has its three sections, the
-/// how-to-enter commands, the stream link and the empty-server notice.
+/// The landing page sends `#N` bookmarks to `/events/N`; signed out it is the pitch (the three
+/// things the site does, the latest set, QUEUE and three tiles), signed in the hub (your last
+/// set, live sets, the top five, the brackets). No empty-state sentence: a label and a dash.
 #[tokio::test]
 async fn home_page_has_its_sections() {
     let app = TestApp::spawn(|_| {}).await;
     let body = fetch(&app, "/").await.text().await.unwrap();
     for needle in [
         r#"location.replace("/events/" +"#,
-        "/v1/history",
-        "/v1/stream",
-        "Live now",
-        "Next up",
-        "Latest results",
-        "No events yet",
-        "autobracket-client register",
-        "Watch the stream",
+        r#"id="home-out""#,
+        r#"id="home-in""#,
+        "/ladder/api/me",
+        "/ladder/api/leaderboard",
+        "\"Last set\"",
+        "\"Live now\"",
+        "\"Ladder · top 5\"",
+        "\"Next bracket\"",
+        ">Ladder<",
+        ">Brackets<",
+        ">Recaps<",
+        "\"QUEUE\"",
+        "\"Recap ▸\"",
     ] {
         assert!(body.contains(needle), "the landing page has {needle:?}");
     }
+    assert!(!body.contains("No events yet"), "no empty-state sentence");
 }
 
 /// The "A vs B · round · score" line comes from one shared helper: both pages that list live
@@ -437,7 +446,7 @@ async fn reduced_motion_removes_every_hover_lift() {
     for selector in [
         ".set:hover",
         ".nav a:hover",
-        "a.card:hover",
+        "a.ld-tile:hover",
         ".layout button:hover",
         ".jump:hover",
         "option:hover",
@@ -488,27 +497,23 @@ async fn zero_start_time_is_unknown_everywhere() {
     }
 }
 
-/// Wide screens: the landing puts its hero and the champion side by side over the run of
-/// events, every page sits in one centred column, and row lists fill it.
+/// Wide screens: every page sits on the recap's 90rem column with its own title row; a wide panel
+/// beside a 380 px side column (320 px from 1024 to 1279 px), one column under 1024 px.
 #[tokio::test]
 async fn wide_layouts_use_the_width() {
     let app = TestApp::spawn(|_| {}).await;
     let css = fetch(&app, "/").await.text().await.unwrap();
-    let wide = css.split("@media (min-width: 75rem)").nth(1).unwrap();
-    assert!(wide.contains(
-        r#".home { grid-template-columns: minmax(0, 1fr) 20rem; grid-template-areas: "lead side" "tally side" "run side"; }"#
-    ));
-    // With no tally to show its row goes, leaving the main column over the side column.
-    assert!(wide.contains(
-        r#".home:has(> .tally-ribbon[hidden]) { grid-template-areas: "lead side" "run side"; grid-template-rows: auto 1fr; }"#
-    ));
-    assert!(css.contains(".wrap { width: 100%; max-width: 76rem; margin-inline: auto;"));
-    assert!(css.contains(".rows { display: grid; gap: var(--sp-2); max-width: 100%;"));
+    assert!(css.contains(".page { flex: 1; max-width: 90rem; padding-block: 1.75rem 1rem; }"));
+    assert!(css.contains(".ld-stage { display: grid; grid-template-columns: minmax(0, 1fr) 380px;"));
+    let mid = css.split("@media (min-width: 1024px) and (max-width: 1279px)").nth(1).unwrap();
+    assert!(mid.contains(".ld-stage { grid-template-columns: minmax(0, 1fr) 320px;"));
+    let narrow = css.split("@media (max-width: 1023px)").nth(1).unwrap();
+    assert!(narrow.contains(".ld-stage { grid-template-columns: minmax(0, 1fr);"));
 }
 
-/// A description that ends in a full stop is not followed by a second one before "Champion".
+/// The bracket's facts are title-row labels, never a sentence built from parts.
 #[tokio::test]
-async fn event_meta_joins_sentences_once() {
+async fn event_facts_are_labels() {
     let app = TestApp::spawn(|_| {}).await;
     let event = app.create_event(Format::SingleElim).await;
     let body = fetch(&app, &format!("/events/{event}"))
@@ -516,36 +521,32 @@ async fn event_meta_joins_sentences_once() {
         .text()
         .await
         .unwrap();
-    assert!(body.contains("if (sum.description) text += \". \" + sum.description;"));
-    assert!(body.contains("meta.append((/[.!?]$/.test(text) ? \" \" : \". \") + \"Champion: \");"));
-    assert!(!body.contains("meta.append(\". Champion: \")"));
+    for label in ["stat(\"Entrants\"", "stat(\"Best of\"", "stat(\"Stocks\"", "stat(\"Timer\"", "stat(\"Champion\""] {
+        assert!(body.contains(label), "{label}");
+    }
+    assert!(!body.contains("\"Champion: \""));
+    assert!(!body.contains("text += \". \""));
 }
 
-/// Players read plain words; the client commands sit in a collapsed block for testers.
+/// How to enter is the client's two commands, as labelled code beside the schedule: no
+/// sentences, and none on the landing.
 #[tokio::test]
-async fn how_to_enter_is_plain_with_commands_for_testers() {
+async fn how_to_enter_is_two_labelled_commands() {
     let app = TestApp::spawn(|_| {}).await;
+    let body = fetch(&app, "/schedule").await.text().await.unwrap();
+    for needle in [
+        "\"Client\"",
+        "\"Register\"",
+        "\"Sign up\"",
+        "autobracket-client register --server \" + location.origin + \" --tag YOURTAG",
+        "autobracket-client signup \" + next.id",
+    ] {
+        assert!(body.contains(needle), "/schedule has {needle:?}");
+    }
     for path in ["/", "/schedule"] {
         let body = fetch(&app, path).await.text().await.unwrap();
-        for needle in [
-            "Sign-ups are open. Joining from inside the game is coming soon.",
-            r#"el("details")"#,
-            r#"el("summary", null, "For testers: join from the command line")"#,
-            "Ask an organiser for it",
-            "autobracket-client register --server \" + location.origin + \" --tag YOURTAG",
-            "autobracket-client signup \" + eventId",
-        ] {
-            assert!(body.contains(needle), "{path} has {needle:?}");
-        }
-        // The commands are appended to the details element, not the sticker itself.
-        let howto = body.split("function howToEnter").nth(1).unwrap();
-        let howto = howto.split("return box;").next().unwrap();
-        assert_eq!(
-            howto.matches("testers.append(el(\"code\"").count(),
-            2,
-            "{path}"
-        );
-        assert!(!howto.contains("box.append(el(\"code\""), "{path}");
+        assert!(!body.contains("howToEnter"), "{path}");
+        assert!(!body.contains("For testers"), "{path}");
     }
 }
 
@@ -662,7 +663,7 @@ async fn shell_is_the_signal_top_bar_and_footer() {
         let footer = page.split("<footer class=\"site\">").nth(1).unwrap();
         let footer = footer.split("</footer>").next().unwrap();
         assert!(footer.contains(r#"MELEE<span class="wm-dot">.</span>RS"#), "{path}: footer wordmark");
-        assert!(!footer.contains("#i-mark"), "{path}: the footer is the wordmark alone");
+        assert!(footer.contains("#i-mark"), "{path}: the footer is the lockup too");
         assert!(footer.contains("Data from Lunar Melee (lunarmelee.com)"), "{path}: credit");
         assert!(!footer.contains("<p class=\"foot-line\""), "{path}: no prose");
         for gone in ["Autobracket", "run themselves", "i-burst\" x=", "#FFD84A", "rotate"] {
@@ -707,7 +708,7 @@ async fn shared_sparkline_helper() {
     let app = TestApp::spawn(|_| {}).await;
     let page = fetch(&app, "/").await.text().await.unwrap();
     assert_eq!(page.matches("function spark(points, opts)").count(), 1);
-    assert!(page.contains("poll, markNav, howToEnter, spark,"));
+    assert!(page.contains("poll, markNav, spark,"));
 }
 
 /// Assets stay LF in every checkout, so the CSP hashes computed from them cannot change.
@@ -862,18 +863,18 @@ async fn final_review_page_fixes() {
     let app = TestApp::spawn(|_| {}).await;
     let event = app.create_event(Format::SingleElim).await;
 
-    // The landing keeps the shell's title and asks for one history entry; its live set lines
-    // link to the bracket as the stream page's do.
+    // The landing keeps the shell's title; its live set cards link to the set on the bracket
+    // (or to the live view when the game is streamed).
     let home = fetch(&app, "/").await.text().await.unwrap();
     assert!(home.contains("<title>melee.rs</title>"));
     assert!(
         !home.contains("document.title"),
         "the landing keeps the shell's title"
     );
-    assert!(home.contains(r#"getJson("/v1/history?limit=1")"#));
     let live_card = home.split("function liveCard").nth(1).unwrap();
-    let live_card = live_card.split("function renderLive").next().unwrap();
-    assert!(live_card.contains("a.href = eventHref(ev.id);"));
+    let live_card = live_card.split("function liveCount").next().unwrap();
+    assert!(live_card.contains(r##"eventHref(ev.id) + "#set-" + line.id"##));
+    assert!(live_card.contains(r#""/live/" + key"#));
 
     // The Players nav item is current on a profile page.
     assert!(home.contains(
@@ -893,7 +894,7 @@ async fn final_review_page_fixes() {
     assert_eq!(
         bracket.matches("tagLink(").count(),
         5,
-        "defined once; set rows, entrants, champion banner, hero champion"
+        "defined once; set rows, entrants, champion box, title-row champion"
     );
     assert!(bracket.contains(r#"/^\/events\/(\d+)$/.exec(location.pathname)"#));
 
@@ -901,8 +902,75 @@ async fn final_review_page_fixes() {
     let stream = fetch(&app, "/stream").await.text().await.unwrap();
     assert!(stream.contains("if (err && err.status === 404) return null;"));
 
-    // "and N more" counts the placings not shown, not entrants minus eight.
+    // A tie lists every player at that place.
     let history = fetch(&app, "/history").await.text().await.unwrap();
-    assert!(history.contains("const hidden = result.placings.length - rows.childElementCount;"));
-    assert!(!history.contains("ev.entrants - PLACES_SHOWN"));
+    assert!(history.contains("placings.filter((p) => p.place === place"));
+}
+
+/// Classes Task 8 took out of the stylesheet (the sticker tilts, the old footer lines, the
+/// violet scene, the old wordmark): no page may still ask for them.
+const REMOVED_CLASSES: &[&str] = &["foot-id", "foot-line", "scene", "tl1", "tl2", "tr1", "tr2", "word"];
+
+/// The class names a page asks for: its `class="…"` attributes and every whitespace-separated
+/// token of its script's string literals (where `el(tag, "a b")` and `classList.add` put them).
+fn class_tokens(page: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for attr in page.split("class=\"").skip(1) {
+        let v = attr.split('"').next().unwrap_or("");
+        out.extend(v.split_whitespace().map(str::to_owned));
+    }
+    let script = page.split("<script>").nth(1).and_then(|s| s.split("</script>").next()).unwrap_or("");
+    for lit in script.split('"').skip(1).step_by(2) {
+        out.extend(lit.split_whitespace().map(str::to_owned));
+    }
+    out
+}
+
+/// Every page assembles, and asks for no class Task 8 removed. The served pages draw the
+/// shared Signal layout: a title row (`ld-head`; the recap's own `rd-head`) on the 90rem column.
+#[tokio::test]
+async fn every_page_assembles_and_uses_new_tokens() {
+    let pages = autobracket_server::routes::assembled_pages();
+    assert_eq!(pages.len(), 17, "{:?}", pages.iter().map(|p| p.0).collect::<Vec<_>>());
+    for (name, page) in &pages {
+        assert!(!page.contains("{{"), "{name}: a placeholder is left");
+        let tokens = class_tokens(page);
+        for gone in REMOVED_CLASSES {
+            assert!(!tokens.iter().any(|t| t == gone), "{name}: asks for the removed class {gone:?}");
+        }
+        if ["account", "admin", "privacy", "terms"].contains(name) {
+            continue; // placeholders, unrouted: an empty <main>
+        }
+        let head = if *name == "recap" { "rd-head" } else { "ld-head" };
+        assert!(page.contains(head), "{name}: the Signal title row");
+        // The calm pages are built from the shared ld-* pieces in site.css, not page sheets.
+        assert!(page.contains(".ld-stage {"), "{name}: the shared layout");
+    }
+    // The bracket keeps its tree.
+    let event = &pages.iter().find(|p| p.0 == "event").unwrap().1;
+    for kept in ["function renderBracket", "sideRounds(", "\"set-\" + set.id", "data-layout"] {
+        assert!(event.contains(kept), "the bracket keeps {kept:?}");
+    }
+}
+
+/// Melee's ids (characters, stages) are defined once, in site.js, and every page that names
+/// them goes through `AB.charName` / `AB.stageName`.
+#[test]
+fn melee_ids_live_in_site_js_only() {
+    for (name, page) in autobracket_server::routes::assembled_pages() {
+        assert_eq!(page.matches("const CHARS = [").count(), 1, "{name}: one character table");
+        assert_eq!(page.matches("const STAGES = {").count(), 1, "{name}: one stage table");
+    }
+}
+
+/// The lockup's gap is 0.53 of the wordmark's cap height (the brand kit's GAP_CAPS): about
+/// 5.5 px beside the 24 px wordmark, in the top bar and in the footer.
+#[test]
+fn lockup_gap_matches_the_brand_kit() {
+    let (_, home) = autobracket_server::routes::assembled_pages().into_iter().find(|p| p.0 == "home").unwrap();
+    let brand = home.split("\n.brand {").nth(1).unwrap().split('}').next().unwrap();
+    assert!(brand.contains("gap: 5.5px;"), "{brand}");
+    let footer = home.split("<footer class=\"site\">").nth(1).unwrap().split("</footer>").next().unwrap();
+    assert!(footer.contains("class=\"brand foot-brand\""), "the footer is a lockup: {footer}");
+    assert!(footer.contains(r##"<use href="#i-mark"/>"##), "{footer}");
 }

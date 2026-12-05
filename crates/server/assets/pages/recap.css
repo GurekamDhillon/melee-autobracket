@@ -167,7 +167,6 @@
 .rc-scroll { overflow-x: auto; }
 .rc-narrow { display: none; }
 .rc-credit { margin: 24px 0 0; font: 500 10px var(--f-mono); letter-spacing: 0.06em; color: var(--c-muted); }
-.rc-credit-story { display: none; }
 
 /* ---- narrow: the card fills the screen; Story/Table switch ---- */
 @media (max-width: 1023px) {
@@ -182,7 +181,6 @@
   .rc-narrow { display: inline; }
   .rc[data-view="table"] .rc-card { display: none; }
   .rc[data-view="table"] .rc-side { display: block; }
-  .rc[data-view="story"] .rc-credit-story:not([hidden]) { display: block; text-align: center; }
 }
 
 /* ---- wide (≥ 1024 px): the recap as a page. Title row, tabs, a wide panel beside a side
@@ -191,7 +189,7 @@
 @media (min-width: 1024px) {
   [data-page="recap"] .page, [data-page="recap"] header.site .wrap, [data-page="recap"] footer.site .wrap { padding-inline: 48px; }
   .rd { display: block; }
-  .rc-stage, .rc-credit-story { display: none; }
+  .rc-stage { display: none; }
 }
 .rd-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; }
 .rd-result { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 22px; margin-top: 8px; }

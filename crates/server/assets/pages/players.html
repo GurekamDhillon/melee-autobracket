@@ -1,5 +1,25 @@
-<input type="search" class="filter" id="filter" aria-label="Filter players" placeholder="Filter players" autocomplete="off" hidden>
 <p class="notice" id="status" role="status" hidden></p>
-<main id="main">
-  <ol class="rows board-list" aria-busy="true"><li class="skeleton"></li><li class="skeleton"></li><li class="skeleton"></li><li class="skeleton"></li></ol>
+<main id="main" class="ld" aria-busy="true">
+  <div class="ld-head">
+    <div class="ld-title">
+      <div class="t-label">Brackets</div>
+      <div class="ld-name"><span class="ld-num ld-big">Players</span></div>
+    </div>
+    <dl class="ld-stats" id="ld-stats"></dl>
+  </div>
+  <div class="ld-stage" id="ld-stage">
+    <section class="ld-panel" aria-labelledby="list-label">
+      <div class="ld-panel-head">
+        <span class="t-label" id="list-label">Players</span>
+        <div class="ld-field ld-search"><input type="search" id="filter" aria-label="Filter" placeholder="Filter" autocomplete="off"></div>
+      </div>
+      <div class="ld-scroll">
+        <table class="ld-table">
+          <thead><tr><th class="ld-rank">#</th><th>Player</th><th class="r">Events</th><th class="r">Titles</th><th class="r">Sets</th><th class="r wide">Won</th><th class="wide">Form</th></tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+    </section>
+    <aside class="ld-side" id="ld-side" aria-label="Top"></aside>
+  </div>
 </main>

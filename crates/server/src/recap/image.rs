@@ -472,7 +472,7 @@ fn stage_short(id: i64) -> String {
 fn fact_short(label: &str) -> &str {
     match label {
         "Longest game" => "Longest",
-        "Most damage taken in a win" => "Dmg taken \u{b7} win",
+        "Damage taken \u{b7} win" => "Dmg taken \u{b7} win",
         l => l,
     }
 }

@@ -30,7 +30,7 @@ const AB = (function () {
     return res.json();
   }
 
-  // A notice sticker shows `text`, or is hidden when there is none.
+  // A notice shows `text`, or is hidden when there is none.
   function setNotice(id, text) {
     const s = $(id);
     s.textContent = text;
@@ -40,7 +40,6 @@ const AB = (function () {
   // ---- words ------------------------------------------------------------------------------
 
   const STATE_LABEL = { signup: "Sign-ups open", running: "In progress", complete: "Complete" };
-  const FORMAT_LABEL = { SingleElim: "single elimination", DoubleElim: "double elimination" };
 
   // Round names (docs/api.md, "Round names"): each list counts back from the side's last round.
   const ROUND_NAMES = {
@@ -136,66 +135,13 @@ const AB = (function () {
     return lines;
   }
 
-  // One live set as a scoreboard row linking to its sticker on the bracket:
-  // [P1] Maple  1 – 0  Zest [P2]   Winners semis
-  function scoreboard(line, eventId) {
-    const a = el("a", "board-row");
-    a.href = eventHref(eventId) + "#set-" + line.id;
-    a.setAttribute("aria-label", line.words);
-    const face = el("span", "board-face");
-    face.setAttribute("aria-hidden", "true");
-    const lead = line.score[0] === line.score[1] ? -1 : line.score[0] > line.score[1] ? 0 : 1;
-    const side = (i) => {
-      const s = el("span", "board-side s" + i);
-      s.append(el("span", "port p" + (i + 1), "P" + (i + 1)), el("span", "board-tag", i ? line.b : line.a));
-      return s;
-    };
-    const nums = el("span", "board-score");
-    nums.append(
-      el("span", lead === 1 ? "trail" : "", line.score[0]),
-      el("span", "dash", "–"),
-      el("span", lead === 0 ? "trail" : "", line.score[1]),
-    );
-    face.append(side(0), nums, side(1), el("span", "chip round", line.round));
-    a.append(face);
-    return a;
-  }
-
   // ---- small parts shared by the pages ------------------------------------------------------
-
-  // A pill link; `cls` adds "sunny" for the one main action.
-  function pill(text, href, cls) {
-    const a = el("a", cls ? "pill " + cls : "pill", text);
-    a.href = href;
-    return a;
-  }
-
-  // A flat label on a sticker: a date, a count, a format.
-  function chip(text, cls) {
-    return el("span", cls ? "chip " + cls : "chip", text);
-  }
 
   // Where an event stands, in the site's three words: live, sign-ups open, done.
   const STATUS_WORD = { running: "Live", signup: "Sign-ups open", complete: "Done" };
   function statusTag(state) {
     const t = el("span", "status " + (state || "unknown"), STATUS_WORD[state] || state);
     return t;
-  }
-
-  // An initial disc for a player, its face picked from the tag so it never changes.
-  const DISC_FACES = 5;
-  function avatar(tag, big) {
-    const text = String(tag);
-    let h = 0;
-    for (const ch of text.toLowerCase()) h = (h * 31 + ch.codePointAt(0)) >>> 0;
-    const d = el("span", "disc f" + (h % DISC_FACES) + (big ? " big" : ""), [...text][0] || "?");
-    d.setAttribute("aria-hidden", "true");
-    return d;
-  }
-
-  // "n entrants", or "1 entrant".
-  function entrantsText(n) {
-    return n + (n === 1 ? " entrant" : " entrants");
   }
 
   // The sign-up event that comes first: by start time (unannounced last), then by id.
@@ -314,6 +260,30 @@ const AB = (function () {
   const charName = (id) => CHARS[id] || "Character " + id;
   const stageName = (id) => STAGES[id] || "Stage " + id;
 
+  // ---- the Signal pieces every page draws with ---------------------------------------------
+
+  // A signed whole number: +12, −7, ±0.
+  function signed(n) {
+    return (n > 0 ? "+" : n < 0 ? "−" : "±") + Math.abs(n);
+  }
+
+  // One labelled number for a title row or a box: the label above, the number in display type.
+  function stat(label, value, cls) {
+    const box = el("div");
+    box.append(el("dt", "t-label", label), el("dd", "ld-num" + (cls ? " " + cls : ""), value));
+    return box;
+  }
+
+  // A failed request as a label: "Error 404", or "Error –" when the server was not reached.
+  function errorLabel(err) {
+    return "Error " + (err && err.status ? err.status : "–");
+  }
+
+  // A start time, short and local: "Fri, Dec 4, 8:00 PM".
+  function shortWhen(unix) {
+    return new Date(unix * 1000).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  }
+
   // ---- the shell's pieces -----------------------------------------------------------------
 
   // Marks the nav link for this page ("page"), or for the section a page belongs to ("true":
@@ -388,28 +358,14 @@ const AB = (function () {
     return svg;
   }
 
-  // How to enter `eventId`, on a sticker: plain words for players, and the two client commands
-  // for testers in a collapsed block.
-  function howToEnter(eventId) {
-    const box = el("div", "howto");
-    box.append(el("h2", null, "How to enter"));
-    box.append(el("p", null, "Sign-ups are open. Joining from inside the game is coming soon."));
-    const testers = el("details");
-    testers.append(el("summary", null, "For testers: join from the command line"));
-    testers.append(el("p", null, "The tester build is not public yet. Ask an organiser for it, then run:"));
-    testers.append(el("code", null, "autobracket-client register --server " + location.origin + " --tag YOURTAG"));
-    testers.append(el("code", null, "autobracket-client signup " + eventId));
-    box.append(testers);
-    return box;
-  }
-
   return {
     el, icon, getJson, setNotice,
-    STATE_LABEL, FORMAT_LABEL, ROUND_NAMES, roundName, ordinal,
-    slotEntrant, doneWinner, isHidden, sideRounds, liveSetLines, scoreboard,
-    pill, chip, statusTag, avatar, entrantsText, nextUp,
+    STATE_LABEL, ROUND_NAMES, roundName, ordinal,
+    slotEntrant, doneWinner, isHidden, sideRounds, liveSetLines,
+    statusTag, nextUp,
     fmtWhen, fmtDate, knownTime, eventDate, eventHref, playerHref,
-    poll, markNav, howToEnter, spark, showQueue, charName, stageName,
+    poll, markNav, spark, showQueue, charName, stageName, CHARS, STAGES,
+    signed, stat, errorLabel, shortWhen,
   };
 })();
 AB.markNav();

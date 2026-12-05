@@ -8,24 +8,18 @@
   const NS = "http://www.w3.org/2000/svg";
   const share = location.pathname.split("/").filter(Boolean).pop();
 
-  // External character ids as Game Start records them.
-  const CHARS = ["Captain Falcon", "Donkey Kong", "Fox", "Mr. Game & Watch", "Kirby", "Bowser", "Link",
-    "Luigi", "Mario", "Marth", "Mewtwo", "Ness", "Peach", "Pikachu", "Ice Climbers", "Jigglypuff", "Samus",
-    "Yoshi", "Zelda", "Sheik", "Falco", "Young Link", "Dr. Mario", "Roy", "Pichu", "Ganondorf"];
-  const STAGES = { 2: "Fountain of Dreams", 3: "Pokémon Stadium", 8: "Yoshi's Story", 28: "Dream Land",
-    31: "Battlefield", 32: "Final Destination" };
   const STAGE_SHORT = { 2: "FoD", 3: "PS", 8: "YS", 28: "DL", 31: "BF", 32: "FD" };
   const KIND = { hit: "Hit", stock: "Stock" };
   // The facts' labels as the summary grid shows them (the cards keep the long ones).
-  const FACT_SHORT = { "Longest game": "Longest", "Most damage taken in a win": "Dmg taken · win" };
+  const FACT_SHORT = { "Longest game": "Longest" };
   const C = { rule: "#1b1f24", grid: "#22272e", chart: "#3a4250", text: "#e9edf5", text2: "#8a93a6",
     muted: "#6b7480", divider: "#1f242b", accent: "#ff5a36" };
 
   const dash = "–";
   const minus = "−";
-  const stage = (id) => STAGES[id] || "Stage " + id;
+  const stage = AB.stageName;
   const stageShort = (id) => STAGE_SHORT[id] || String(id);
-  const char = (id) => CHARS[id] || "Character " + id;
+  const char = AB.charName;
   const pct = (p) => Math.round(p * 100) + "%";
   const signed = (n, unit) => (n > 0 ? "+" : n < 0 ? minus : "") + Math.abs(n) + (unit || "");
   const clock = (frame) => {
@@ -407,9 +401,7 @@
       }
       st.append(h2, b2);
     }
-    const credit = hasWinProb();
-    $("rc-credit").hidden = !credit;
-    $("rc-credit-story").hidden = !credit;
+    $("rc-credit").hidden = !hasWinProb();
   }
 
   // ---- the wide view (≥ 1024 px): title row, tabs, a wide panel, the side column, the table ----
@@ -418,8 +410,6 @@
   let tabs = []; // [{ key, label }], empty when no game has a chart
   let tab = null; // the shown tab's key
   const W = 900; // the wide charts' width in viewBox units
-  // The facts' labels as the side column shows them.
-  const FACT_SIDE = { "Most damage taken in a win": "Dmg taken · win" };
 
   const charted = (g) => !!(g && g.series && g.series.length);
   const isMe = () => me !== null && me === R.viewer;
@@ -546,7 +536,7 @@
         el("span", "rc-label", stage(g.stage) + " · " + pair(g.stocks, String)));
       row.append(d);
     });
-    return [panelHead((isMe() ? "Your" : name(R.viewer)) + " win probability · all games", "← → to step"), s, row];
+    return [panelHead((isMe() ? "" : name(R.viewer) + " · ") + "Win% · all games", "← →"), s, row];
   }
 
   function clipSlot() {
@@ -566,7 +556,7 @@
   function turningTab() {
     const c = turning();
     const g = gameOf(c.game_no);
-    const out = [panelHead("Turning point · G" + c.game_no + " " + clock(c.frame), "← → to step")];
+    const out = [panelHead("Turning point · G" + c.game_no + " " + clock(c.frame), "← →")];
     if (charted(g)) out.push(gameChart(g, 300, { moment: { frame: c.frame, p: c.p_winner } }));
     const foot = el("div", "rd-foot");
     const big = el("div", "rd-foot-num");
@@ -578,7 +568,7 @@
 
   // Swings: both, each with its game's line and the stretch highlighted.
   function swingsTab() {
-    const out = [panelHead("Biggest swings", "← → to step")];
+    const out = [panelHead("Biggest swings", "← →")];
     R.cards.filter((c) => c.type === "swing").forEach((c) => {
       const box = el("div", "rd-swing");
       const head = el("div", "rd-row");
@@ -615,7 +605,7 @@
   function gameTab(no) {
     const g = gameOf(no);
     const i = games().indexOf(g);
-    const out = [panelHead("Game " + no + " · " + stage(g.stage), "← → to step")];
+    const out = [panelHead("Game " + no + " · " + stage(g.stage), "← →")];
     const t = turning();
     const sw = viewerSwing();
     if (charted(g)) {
@@ -674,10 +664,6 @@
     }
   }
 
-  function credit() {
-    return el("p", "rc-credit", "Data from Lunar Melee (lunarmelee.com)");
-  }
-
   // Table: the full table, widened, with the rating and the swings.
   function tableTab() {
     const out = [panelHead("Table")];
@@ -701,7 +687,6 @@
       w2.append(st);
       out.push(w2);
     }
-    if (hasWinProb()) out.push(credit());
     return out;
   }
 
@@ -733,7 +718,7 @@
     const facts = R.cards.filter((c) => c.type === "fact");
     if (facts.length) {
       const b = el("div", "rd-box");
-      b.append(statList(facts.map((f) => [FACT_SIDE[f.label] || f.label, f.value]), "rd-facts"));
+      b.append(statList(facts.map((f) => [f.label, f.value]), "rd-facts"));
       side.append(b);
     }
     side.hidden = !side.firstChild;

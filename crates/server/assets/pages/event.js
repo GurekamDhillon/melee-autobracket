@@ -1,7 +1,7 @@
 // The bracket viewer: /events/{id}.
 (function () {
   const POLL_MS = 10000;
-  const { el, icon, getJson, setNotice, STATE_LABEL, FORMAT_LABEL, slotEntrant, doneWinner, isHidden, sideRounds } = AB;
+  const { el, icon, getJson, setNotice, STATE_LABEL, slotEntrant, doneWinner, isHidden, sideRounds, stat, errorLabel } = AB;
 
   const $ = (id) => document.getElementById(id);
   const eventId = Number(/^\/events\/(\d+)$/.exec(location.pathname)[1]);
@@ -12,12 +12,8 @@
   let polling = null;
   let scrolledToHash = false;
 
-  // The picker, the layout toggle, "Jump to live" and when the page last heard from the server
-  // sit together as one toolbar, one row under the facts: every control the same height, the
-  // "Updated" stamp a small pill at the end of the same row.
-  const toolbar = el("div", "toolbar");
-  toolbar.append($("pick-label"), $("lay-h").parentNode, $("jump-live"), $("fresh"));
-  $("head-side").append(toolbar);
+  // The picker, the layout toggle, the jump to the live set and when the page last heard from
+  // the server sit together as one toolbar under the title row (event.html).
 
   // ---- layout: rounds side by side, or stacked for portrait screens -------------
 
@@ -61,7 +57,7 @@
       board.setAttribute("aria-label", "Bracket");
     } else {
       board.tabIndex = 0;
-      board.setAttribute("aria-label", "Bracket, scrolls sideways");
+      board.setAttribute("aria-label", "Bracket");
     }
   }
 
@@ -107,14 +103,6 @@
 
   // ---- bracket drawing ---------------------------------------------------
 
-  // Idle tilt of the j-th sticker of a column: the sign alternates down the column, the
-  // amount comes from the set's id, so a refresh never changes it.
-  function tiltClass(j, id) {
-    const big = id % 2 === 0;
-    if (j % 2 === 0) return big ? "tl1" : "tl2";
-    return big ? "tr2" : "tr1";
-  }
-
   // A tag, linking to the player's profile as every other page does.
   function tagLink(tag) {
     const a = el("a", "tag", tag);
@@ -158,26 +146,26 @@
     return row;
   }
 
-  // The set in words, for a screen reader: "maple 2, zest 0, maple won".
+  // The set as labels, for a screen reader: "maple 2 · zest 0 · Winner maple".
   function setWords(set, score, decided, tagOf) {
     const names = set.slots.map((s) => (slotEntrant(s) === null ? null : tagOf(slotEntrant(s))));
-    if (names[0] === null && names[1] === null) return "Waiting for both players";
+    if (names[0] === null && names[1] === null) return "Waiting";
     const parts = names.map((n, i) => {
-      if (n === null) return "waiting for an opponent";
+      if (n === null) return "Waiting";
       const sc = scoreText(i, set, score, decided);
       return sc === "" || sc === "W" ? n : n + " " + sc;
     });
     const winner = doneWinner(set.state);
-    if (winner !== null && names[winner] !== null) parts.push(names[winner] + " won");
+    if (winner !== null && names[winner] !== null) parts.push("Winner " + names[winner]);
     if (decided) parts.push(DECIDED_LABEL[decided] || decided);
-    if (set.state === "Ready") parts.push("live");
-    return parts.join(", ");
+    if (set.state === "Ready") parts.push("Live");
+    return parts.join(" · ");
   }
 
   // Sets whose host is streaming the current game to the live relay (GET /v1/live).
   let streamed = new Set();
 
-  function setCard(set, j, scores, decidedBy, tagOf) {
+  function setCard(set, scores, decidedBy, tagOf) {
     if (isHidden(set)) {
       const gap = el("li", "set spacer");
       gap.setAttribute("aria-hidden", "true");
@@ -197,7 +185,7 @@
     // Both players known, nothing played or decided yet: the set is still to come.
     const upcoming = !live && decided === undefined && doneWinner(set.state) === null &&
       set.slots.every((s) => slotEntrant(s) !== null);
-    const card = el("li", live ? "set live" : "set " + tiltClass(j, set.id) + (upcoming ? " upcoming" : ""));
+    const card = el("li", live ? "set live" : upcoming ? "set upcoming" : "set");
     // Other pages link straight to a set: /events/N#set-M.
     card.id = "set-" + set.id;
     const face = el("div");
@@ -208,7 +196,7 @@
     face.append(slotRow(set.slots[1], 1, set, score, decided, tagOf));
     card.append(words, face);
     if (live && streamed.has(set.id)) {
-      const watch = el("a", "watch", "Watch live");
+      const watch = el("a", "watch", "Watch ▸");
       watch.href = "/live/" + encodeURIComponent(eventId) + "/" + encodeURIComponent(set.id);
       card.append(watch);
     }
@@ -226,23 +214,13 @@
     return null;
   }
 
-  function championBurst(tag) {
-    const box = el("p", "champ");
-    // A dashed orbit, the burst, and four sparks around it: all drawn by the shell's symbols or CSS.
-    box.append(el("span", "champ-orbit"), icon("burst"));
-    for (const k of ["s1", "s2", "s3", "s4"]) {
-      const spark = el("span", "champ-spark " + k);
-      spark.append(icon("star"));
-      spark.setAttribute("aria-hidden", "true");
-      box.append(spark);
-    }
-    const text = el("span", "champ-text");
-    text.append(el("span", "champ-label", "Champion"));
-    text.append(el("span", "sr", ": "));
+  // The champion at the end of the grand final: a calm box, the name in display type.
+  function championBox(tag) {
+    const box = el("div", "ld-box ld-champ");
+    box.append(el("div", "t-label", "Champion"));
     const name = tagLink(tag);
-    name.className = tag.length > 9 ? "champ-tag long" : "champ-tag";
-    text.append(name);
-    box.append(text);
+    name.className = "tag ld-num ld-champ-name";
+    box.append(name);
     return box;
   }
 
@@ -288,11 +266,7 @@
         col.dataset.round = cls + "-" + n;
         col.append(roundHead(round, n));
         const list = el("ol", "sets");
-        let j = 0;
-        for (const s of round.sets) {
-          list.append(setCard(s, j, scores, decidedBy, tagOf));
-          if (!isHidden(s)) j++;
-        }
+        for (const s of round.sets) list.append(setCard(s, scores, decidedBy, tagOf));
         col.append(list);
         row.append(col);
       });
@@ -306,7 +280,7 @@
         finalRow = el("div", "side final");
         grid.append(finalRow);
       }
-      finalRow.append(championBurst(tagOf(champ)));
+      finalRow.append(championBox(tagOf(champ)));
     }
     return grid;
   }
@@ -315,7 +289,7 @@
   // jumps to its round below. A round is done, now (a set is in play), next (the first still to
   // come on its side) or later; the legend under the count says so. On a phone the strip sticks
   // to the top of the screen while the bracket scrolls under it.
-  const STATE_HOP = { done: "done", now: "in play", next: "up next", todo: "to come" };
+  const STATE_HOP = { done: "Done", now: "Live", next: "Next", todo: "Later" };
   // Whether the Key tooltip is open; kept across redraws so a poll does not close it.
   let keyOpen = false;
 
@@ -345,7 +319,7 @@
         const hop = el("button", "hop " + (r.star ? "star " : "disc ") + state);
         hop.type = "button";
         hop.dataset.round = cls + "-" + n;
-        hop.setAttribute("aria-label", r.name + ", " + STATE_HOP[state]);
+        hop.setAttribute("aria-label", r.name + " · " + STATE_HOP[state]);
         // Each disc scrolls to its round column; the title says which one on hover.
         hop.title = r.name;
         if (r.star) hop.append(icon("star"));
@@ -357,15 +331,12 @@
       const done = rounds.filter((r) => r.status === "done").length;
       total += rounds.length;
       doneTotal += done;
-      let words = name + ": " + done + " of " + rounds.length + (rounds.length === 1 ? " round" : " rounds") + " done";
-      const now = rounds.filter((r) => r.status === "now").map((r) => r.name);
-      if (now.length) words += ", " + now.join(" and ") + " in play";
-      said.push(words);
+      said.push(name + " " + done + "/" + rounds.length);
     }
     // One slim line: the count, a bar, the stamp when complete, and a Key button whose tooltip
     // holds the legend. The count and bar are decoration; the Progress words above speak for them.
     const note = el("div", "strip-note");
-    const count = el("span", "strip-count", doneTotal + " of " + total + (total === 1 ? " round" : " rounds") + " done");
+    const count = el("span", "strip-count", "Rounds " + doneTotal + "/" + total);
     count.setAttribute("aria-hidden", "true");
     const bar = el("progress", "strip-bar");
     bar.max = Math.max(total, 1);
@@ -400,110 +371,62 @@
       if (target) target.scrollIntoView({ block: "start", behavior: CALM.matches ? "auto" : "smooth" });
     });
     strip.append(note, row, legend);
-    strip.prepend(el("span", "sr", "Progress. " + said.join(". ") + (complete ? ". The event is complete." : ".")));
+    strip.prepend(el("span", "sr", "Rounds · " + said.join(" · ") + (complete ? " · Complete" : "")));
     return strip;
   }
 
+  // Before the bracket: the entrants as a table, seed order.
   function renderSignup(tags) {
-    const box = el("div", "signup");
-    const n = tags.length;
-    box.append(el("h2", null, n === 0 ? "Nobody has entered yet" : n + " entered so far"));
-    if (n) {
-      const list = el("ol", n <= 8 ? "entrants few" : "entrants");
-      tags.forEach((t, i) => {
-        const li = el("li", "entrant " + (i % 2 ? "tr1" : "tl2") + " c" + Math.min(i, 12));
-        li.append(tagLink(t));
-        const seed = el("span", "seed");
-        seed.append(el("span", "sr", ", "), "Seed " + (i + 1));
-        li.append(seed);
-        list.append(li);
-      });
-      box.append(list);
+    const box = el("div", "ld-signup");
+    box.append(el("div", "t-label", "Entrants · " + tags.length));
+    const t = el("table", "ld-table");
+    t.append(el("thead"));
+    t.tHead.append(el("tr"));
+    t.tHead.rows[0].append(el("th", "ld-rank", "Seed"), el("th", null, "Player"));
+    const body = el("tbody");
+    tags.forEach((tag, i) => {
+      const tr = el("tr", "c" + Math.min(i, 12));
+      const who = el("td", "ld-who");
+      who.append(tagLink(tag));
+      tr.append(el("td", "n ld-rank", String(i + 1)), who);
+      body.append(tr);
+    });
+    if (!tags.length) {
+      const tr = el("tr");
+      tr.append(el("td", "n ld-rank", "–"), el("td", "q", "–"));
+      body.append(tr);
     }
-    box.append(el("p", "notice", "The bracket appears here when the event starts."));
+    t.append(body);
+    box.append(t);
     return box;
   }
 
-  function rulesBits(r, format) {
-    if (!r) return [];
-    const parts = ["best of " + r.best_of];
-    // best_of_finals applies to grand final sets, which only double elimination has.
-    if (format === "DoubleElim" && r.best_of_finals !== r.best_of) {
-      parts.push("grand final best of " + r.best_of_finals);
-    }
-    parts.push(r.stocks + (r.stocks === 1 ? " stock" : " stocks"));
-    const m = Math.floor(r.timer_secs / 60), s = r.timer_secs % 60;
-    parts.push(s === 0 ? m + (m === 1 ? " minute" : " minutes") : m + ":" + String(s).padStart(2, "0"));
-    return parts;
+  // The format and the rules as title-row facts.
+  const FORMAT = { SingleElim: "Single", DoubleElim: "Double" };
+  function clockText(secs) {
+    return Math.floor(secs / 60) + ":" + String(secs % 60).padStart(2, "0");
   }
 
-  // ---- the hero: where the event stands, its date, its facts as labels, and the champion ----
-
-  // Built once and filled on each drawing; the shell's title sits between them.
-  const heroKicker = el("div", "ev-kicker");
-  const heroState = el("span", "status");
-  const heroDate = el("span", "ev-date");
-  heroKicker.append(heroState, heroDate);
-  const heroFacts = el("div", "chips ev-facts");
-  heroFacts.setAttribute("aria-hidden", "true");
-  const heroChamp = el("p", "hero-champ");
-  heroChamp.hidden = true;
-  const heroDesc = el("p", "ev-desc");
-  heroDesc.hidden = true;
-  const topText = $("title").parentNode;
-  topText.insertBefore(heroKicker, $("title"));
-  $("title").after(heroFacts, heroChamp, heroDesc);
-
-  const STATES = ["signup", "running", "complete"];
-
-  // The champion's sets won and lost across the bracket, counted from the sets that were played.
-  function champRecord(bracket, who) {
-    let won = 0;
-    let lost = 0;
-    for (const s of bracket.sets) {
-      const w = doneWinner(s.state);
-      if (w === null) continue;
-      const idx = s.slots.findIndex((slot) => slotEntrant(slot) === who);
-      if (idx < 0) continue;
-      if (idx === w) won++;
-      else lost++;
+  function renderHead(view, tagOf) {
+    const sum = view.summary;
+    const format = view.bracket ? view.bracket.format : null;
+    const when = AB.knownTime(sum.starts_at) ? AB.shortWhen(sum.starts_at) : null;
+    $("ld-where").textContent = (STATE_LABEL[sum.state] || sum.state) + (when ? " · " + when : "");
+    $("ld-name").textContent = sum.name;
+    const r = view.ruleset;
+    const stats = [stat("Entrants", String(sum.entrants || 0))];
+    if (FORMAT[format]) stats.push(stat("Format", FORMAT[format]));
+    if (r) {
+      stats.push(stat("Best of", format === "DoubleElim" && r.best_of_finals !== r.best_of ? r.best_of + "/" + r.best_of_finals : String(r.best_of)));
+      stats.push(stat("Stocks", String(r.stocks)), stat("Timer", clockText(r.timer_secs)));
     }
-    return [won, lost];
-  }
-
-  function renderHero(sum, stateLabel, facts, when, champ, tagOf, view) {
-    heroState.className = STATES.includes(sum.state) ? "status " + sum.state : "status";
-    heroState.textContent = stateLabel;
-    heroDate.textContent = when;
-    heroDate.hidden = when === "";
-    heroFacts.replaceChildren(...facts.map((f, i) => el("span", i === 0 && f.hot ? "chip hot" : "chip", f.text)));
-    heroDesc.textContent = sum.description || "";
-    heroDesc.hidden = !sum.description;
-    if (champ === null) {
-      heroChamp.hidden = true;
-      heroChamp.replaceChildren();
-      return;
+    const champ = view.bracket ? champion(view.bracket) : null;
+    if (champ !== null) {
+      const box = stat("Champion", "", "ld-acc");
+      box.lastChild.append(tagLink(tagOf(champ)));
+      stats.push(box);
     }
-    const name = tagLink(tagOf(champ));
-    name.className = "tag hc-name";
-    // The profile link carries a chevron, so it reads as a way somewhere.
-    const nameRow = el("span", "hc-name-row");
-    const [won, lost] = champRecord(view.bracket, champ);
-    const record = el("span", "hc-record", won + "-" + lost + (won + lost === 1 ? " set" : " sets"));
-    const badge = el("span", "hc-badge");
-    const burst = icon("burst");
-    burst.classList.add("hc-burst");
-    const star = icon("star");
-    star.classList.add("hc-star");
-    badge.append(burst, star);
-    badge.setAttribute("aria-hidden", "true");
-    const text = el("span", "hc-text");
-    const chev = icon("chev");
-    chev.classList.add("hc-chev");
-    nameRow.append(name, chev);
-    text.append(el("span", "hc-label", "Champion"), nameRow, record);
-    heroChamp.replaceChildren(badge, text);
-    heroChamp.hidden = false;
+    $("ld-stats").replaceChildren(...stats);
   }
 
   function renderView(view) {
@@ -511,33 +434,11 @@
     const tags = view.tags || [];
     const tagOf = (n) => (typeof tags[n] === "string" ? tags[n] : "Entrant " + (n + 1));
     $("title").textContent = sum.name;
-    document.title = sum.name + " · Bracket";
-
-    const format = view.bracket ? view.bracket.format : null;
-    const stateLabel = STATE_LABEL[sum.state] || sum.state;
-    const facts = [];
-    if (FORMAT_LABEL[format]) facts.push({ text: FORMAT_LABEL[format], hot: true });
-    facts.push({ text: sum.entrants + (sum.entrants === 1 ? " entrant" : " entrants") });
-    for (const bit of rulesBits(view.ruleset, format)) facts.push({ text: bit });
-    const when = AB.knownTime(sum.starts_at) ? AB.fmtWhen(sum.starts_at).abs : "";
-    const bits = [stateLabel, ...facts.map((f) => f.text)];
-    if (when) bits.push(when);
-    let text = bits.join(", ");
-    if (sum.description) text += ". " + sum.description;
-    const meta = $("meta");
-    meta.replaceChildren(text);
-    const champ = view.bracket ? champion(view.bracket) : null;
-    if (champ !== null) {
-      // A description that already ends a sentence is not given a second full stop.
-      meta.append((/[.!?]$/.test(text) ? " " : ". ") + "Champion: ");
-      meta.append(el("span", "champion", tagOf(champ)));
-    }
-    renderHero(sum, stateLabel, facts, when, champ, tagOf, view);
+    document.title = sum.name + " · melee.rs";
+    renderHead(view, tagOf);
 
     const unverified = view.unverified_games || 0;
-    setNotice("unverified", unverified > 0
-      ? unverified + (unverified === 1 ? " game was" : " games were") + " counted without engine verification"
-      : "");
+    setNotice("unverified", unverified > 0 ? "Unverified games · " + unverified : "");
 
     // Nothing new since the last drawing: leave the page exactly as it is.
     const key = JSON.stringify([view, [...streamed]]);
@@ -592,10 +493,10 @@
       if (err && err.status === 404) {
         // The event was deleted under us: say so once and stop asking.
         if (polling) polling.stop();
-        setNotice("status", "This event no longer exists");
+        setNotice("status", "Error 404");
         return;
       }
-      setNotice("status", "Couldn’t reach the server just now. Showing the last update; trying again in a few seconds.");
+      setNotice("status", errorLabel(err));
     }
   }
 

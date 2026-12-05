@@ -1,8 +1,31 @@
 <p class="notice" id="status" role="status" hidden></p>
-<main id="main" hidden>
-  <ul class="stats" id="stats"></ul>
-  <h2 class="section-title">Events</h2>
-  <ol class="rows cols-5" id="events"></ol>
-  <h2 class="section-title">Head to head</h2>
-  <ol class="rows cols-2" id="h2h"></ol>
+<main id="main" class="ld" aria-busy="true">
+  <div class="ld-head">
+    <div class="ld-title">
+      <div class="t-label" id="ld-where">Player</div>
+      <div class="ld-name"><span class="ld-num ld-big" id="ld-name"></span></div>
+    </div>
+    <dl class="ld-stats" id="ld-stats"></dl>
+  </div>
+  <div class="ld-stage" id="ld-stage">
+    <section class="ld-panel" aria-labelledby="events-label">
+      <div class="ld-panel-head"><span class="t-label" id="events-label">Events</span></div>
+      <div class="ld-scroll">
+        <table class="ld-table">
+          <thead><tr><th>Event</th><th class="wide">Date</th><th class="r wide">Seed</th><th>Place</th><th class="r">Sets</th><th class="r">Games</th></tr></thead>
+          <tbody id="events"></tbody>
+        </table>
+      </div>
+    </section>
+    <aside class="ld-side" id="ld-side" aria-label="Form"></aside>
+  </div>
+  <section class="ld-box ld-below" aria-labelledby="h2h-label">
+    <div class="t-label" id="h2h-label">Head to head</div>
+    <div class="ld-scroll">
+      <table class="ld-table">
+        <thead><tr><th>Opponent</th><th class="r">Sets</th><th class="r">Games</th><th></th></tr></thead>
+        <tbody id="h2h"></tbody>
+      </table>
+    </div>
+  </section>
 </main>

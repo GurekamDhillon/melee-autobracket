@@ -130,16 +130,10 @@ const SOURCES: &[(&str, &str, &str, &str)] = &[
 
 /// Pages with styles of their own, appended to the shared stylesheet in the page's one
 /// `<style>` block (so its hash pins both).
-const PAGE_CSS: &[(&str, &str)] = &[
-    ("recap", include_str!("../../assets/pages/recap.css")),
-    ("ladder", LADDER_CSS),
-    ("ladder-player", LADDER_CSS),
-    ("ladder-set", LADDER_CSS),
-    ("ladder-queue", LADDER_CSS),
-];
-
-/// The four ladder pages share one page stylesheet.
-const LADDER_CSS: &str = include_str!("../../assets/pages/ladder.css");
+const PAGE_CSS: &[(&str, &str)] = &[(
+    "recap",
+    include_str!("../../assets/pages/recap.css"),
+)];
 
 /// A finished page and the policy that pins its inline blocks.
 struct Page {
@@ -198,6 +192,14 @@ fn assemble(name: &str, title: &str, body: &str, script: &str) -> Page {
         inline_hash(&html, "style"),
     );
     Page { html, csp }
+}
+
+/// Every page as it is served (before any per-request head tags), sorted by name: for the
+/// copy and class checks in the tests, which look at the pages no route serves yet too.
+pub fn assembled_pages() -> Vec<(&'static str, String)> {
+    let mut out: Vec<_> = PAGES.iter().map(|(name, p)| (*name, p.html.clone())).collect();
+    out.sort_by_key(|(name, _)| *name);
+    out
 }
 
 /// The assembled page `name` (a key of [`SOURCES`]) with its headers.

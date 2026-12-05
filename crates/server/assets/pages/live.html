@@ -1,8 +1,16 @@
-<main id="main">
 <p class="notice" id="status" role="status" hidden></p>
-<div class="live-wrap">
-<canvas id="stage" class="live-stage" width="960" height="540" aria-label="Live view: the fighters' positions"></canvas>
-<ol class="live-hud" id="hud"></ol>
-</div>
-<p class="live-note">Live view, display only: positions and damage from the host's game as it is played. Results come only from the uploaded replays.</p>
+<main id="main" class="ld">
+  <div class="ld-head">
+    <div class="ld-title">
+      <div class="t-label" id="ld-where">Live</div>
+      <div class="ld-name"><span class="ld-num ld-big" id="ld-name">Live</span></div>
+    </div>
+    <dl class="ld-stats" id="ld-stats"></dl>
+  </div>
+  <div class="ld-stage">
+    <section class="ld-panel ld-canvas-panel" aria-label="Stage">
+      <canvas id="stage" class="ld-canvas" width="960" height="540" aria-label="Positions"></canvas>
+    </section>
+    <aside class="ld-side" aria-label="Players"><ol class="ld-hud" id="hud"></ol></aside>
+  </div>
 </main>

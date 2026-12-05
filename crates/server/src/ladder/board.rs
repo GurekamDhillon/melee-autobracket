@@ -1,6 +1,8 @@
 //! The season's leaderboard in two queries, however many players it has: every rated player's
 //! rating row and name (ranked here), then the last ten rated sets of the players shown.
 
+use std::sync::LazyLock;
+
 use serde::Serialize;
 use sqlx::SqliteConnection;
 
@@ -83,7 +85,45 @@ async fn ranked(
     Ok(rows)
 }
 
-/// `account`'s place on the season's board, if rated.
+/// Newton steps for the square root in [`RANK_SQL`] (SQLite here is built without `sqrt`).
+/// From `max(x, 1)`, which is never below the root, twelve steps reach full precision for
+/// every `x` an idle rating can produce (about 0.003 to well past 1000).
+const NEWTON_STEPS: usize = 12;
+
+/// [`rank`]'s query. `c0` puts each rating's idle variance `x = φ² + periods·σ²` beside its row
+/// (`glicko::idle`, in the same order of operations); `c1..` refine `y` to `√x`; the last step
+/// gives the conservative value `v = rating − 2·rd'`, where `rd' = min(√x·SCALE, max_rd)` for
+/// an idle rating and the stored `rd` otherwise. Then it counts the players ahead.
+/// Binds: provisional sets, now, SCALE, seconds per period, max_rd, season, account.
+static RANK_SQL: LazyLock<String> = LazyLock::new(|| {
+    let mut sql = String::from(
+        "WITH c0 AS (
+             SELECT account_id, sets < ?1 AS p, rating, rd, ?2 - rated_at > 0 AS idle,
+                    (rd / ?3) * (rd / ?3) + (CAST(?2 - rated_at AS REAL) / ?4) * vol * vol AS x,
+                    max((rd / ?3) * (rd / ?3) + (CAST(?2 - rated_at AS REAL) / ?4) * vol * vol, 1.0) AS y
+             FROM ladder_ratings WHERE season_id = ?6)",
+    );
+    for i in 1..=NEWTON_STEPS {
+        sql.push_str(&format!(
+            ", c{i} AS (SELECT account_id, p, rating, rd, idle, x, (y + x / y) / 2.0 AS y FROM c{})",
+            i - 1
+        ));
+    }
+    sql.push_str(&format!(
+        ", c AS (SELECT account_id, p,
+                 rating - 2.0 * (CASE WHEN idle THEN min(y * ?3, ?5) ELSE rd END) AS v FROM c{NEWTON_STEPS})
+         SELECT 1 + (SELECT COUNT(*) FROM c o
+                     WHERE o.p < m.p
+                        OR (o.p = m.p AND (o.v > m.v OR (o.v = m.v AND o.account_id < m.account_id))))
+         FROM c m WHERE m.account_id = ?7"
+    ));
+    sql
+});
+
+/// `account`'s place on the season's board, if rated: one query that counts the players ahead
+/// in SQLite, no rows loaded. It orders as [`ranked`] does: established before provisional,
+/// then conservative rating (`rating − 2·rd`, idle periods applied) descending, then account
+/// id. Players with the same rating row tie exactly, as on the board.
 pub async fn rank(
     conn: &mut SqliteConnection,
     cfg: &LadderConfig,
@@ -91,7 +131,17 @@ pub async fn rank(
     now: i64,
     account: i64,
 ) -> Result<Option<usize>, sqlx::Error> {
-    Ok(ranked(conn, cfg, season, now).await?.iter().find(|r| r.account_id == account).map(|r| r.rank))
+    let rank: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(RANK_SQL.as_str()))
+        .bind(cfg.provisional_sets)
+        .bind(now)
+        .bind(bracket::glicko::SCALE)
+        .bind(cfg.period_days * 86_400.0)
+        .bind(cfg.glicko().max_rd)
+        .bind(season)
+        .bind(account)
+        .fetch_optional(&mut *conn)
+        .await?;
+    Ok(rank.map(|r| r as usize))
 }
 
 /// The top [`PAGE`] players of `season`, plus `me`'s row when it ranks lower, each with their

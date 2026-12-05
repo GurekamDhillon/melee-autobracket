@@ -1,53 +1,35 @@
-<main id="main" class="stream">
-<section class="tv-col">
-<div class="tv">
-  <div class="tv-lip">
-    <span class="status off" id="air">Off air</span>
-    <p id="open" hidden><a id="open-link" class="pill small" rel="noopener" target="_blank">Open the stream in a new tab</a></p>
-  </div>
-  <div class="tv-screen">
-    <iframe id="player" class="player" title="Live stream" allow="autoplay; fullscreen" referrerpolicy="no-referrer" hidden></iframe>
-    <div class="tv-cover" id="cover" hidden>
-      <svg class="cover-mark" viewBox="0 0 112 112" aria-hidden="true" focusable="false"><use href="#i-mark"/></svg>
-      <p class="cover-text"><span class="live-dot" aria-hidden="true"></span>Connecting to the stream</p>
+<p class="notice" id="status" role="status" hidden></p>
+<main id="main" class="ld stream">
+  <div class="ld-head">
+    <div class="ld-title">
+      <div class="t-label" id="ld-where">Stream</div>
+      <div class="ld-name"><span class="ld-num ld-big" id="air">Off air</span></div>
     </div>
-    <div class="offair" id="offair">
-      <svg class="offair-scene" viewBox="0 0 160 90" preserveAspectRatio="xMidYMax slice" aria-hidden="true" focusable="false">
-        <circle class="sun" cx="134" cy="24" r="11"/>
-        <ellipse class="hill-far" cx="40" cy="98" rx="78" ry="40"/>
-        <ellipse class="hill-near" cx="130" cy="104" rx="70" ry="34"/>
-      </svg>
-      <svg class="offair-mark" viewBox="0 0 112 112" aria-hidden="true" focusable="false"><use href="#i-mark"/></svg>
-      <div class="offair-text">
-        <p class="offair-kicker"><span class="live-dot" aria-hidden="true"></span>Waiting for the stream</p>
-        <h2 class="offair-title">Nothing on air right now</h2>
-        <p class="notice" id="no-stream" hidden></p>
-        <p class="offair-next" id="offair-next" hidden></p>
-        <p class="actions"><button type="button" class="pill sunny" id="try" hidden>Try the stream anyway</button></p>
+    <dl class="ld-stats" id="ld-stats"></dl>
+  </div>
+  <div class="ld-stage">
+    <section class="ld-panel ld-frame-panel" aria-label="Stream">
+      <div class="ld-frame">
+        <iframe id="player" class="ld-player" title="Stream" allow="autoplay; fullscreen" referrerpolicy="no-referrer" hidden></iframe>
+        <div class="ld-cover" id="cover" hidden><span class="t-label">Connecting</span></div>
+        <div class="ld-offair" id="offair">
+          <svg class="ld-offair-mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false"><use href="#i-mark"/></svg>
+          <span class="ld-num ld-offair-word">Off air</span>
+          <span class="t-label" id="no-stream" hidden></span>
+          <button type="button" class="btn" id="try" hidden>Load ▸</button>
+        </div>
       </div>
-    </div>
+      <div class="ld-actions"><a id="open-link" class="btn" rel="noopener" target="_blank" hidden>Open ▸</a><a class="btn" id="bracket-link" hidden>Bracket ▸</a></div>
+    </section>
+    <aside class="ld-side" aria-label="Sets">
+      <div class="ld-box">
+        <div class="t-label">Now playing</div>
+        <table class="ld-table"><tbody id="now"></tbody></table>
+      </div>
+      <div class="ld-box">
+        <div class="t-label">Up next</div>
+        <table class="ld-table"><tbody id="queue"></tbody></table>
+      </div>
+    </aside>
   </div>
-</div>
-<div class="tv-caption" id="caption" hidden></div>
-</section>
-<section class="now-col" id="side" data-tab="now">
-<div class="side-tabs" role="tablist" aria-label="Playing now or up next" id="side-tabs">
-  <button type="button" role="tab" class="side-tab" id="tab-now" aria-controls="panel-now" aria-selected="true">Now playing</button>
-  <button type="button" role="tab" class="side-tab" id="tab-next" aria-controls="panel-next" aria-selected="false" tabindex="-1">Up next</button>
-</div>
-<div class="side-panel" id="panel-now" role="tabpanel" aria-labelledby="tab-now">
-  <h2 class="section-title">Now playing</h2>
-  <div id="now" class="now-panel"></div>
-</div>
-<div class="side-panel" id="panel-next" role="tabpanel" aria-labelledby="tab-next">
-  <h2 class="section-title">Up next</h2>
-  <div class="now-panel up-next" id="up-next" hidden>
-    <ol class="boards queue" id="queue"></ol>
-  </div>
-  <p class="notice" id="queue-empty" hidden></p>
-</div>
-<div class="side-foot">
-  <a class="pill sunny bracket-link" id="bracket-link" hidden>Open bracket</a>
-</div>
-</section>
 </main>

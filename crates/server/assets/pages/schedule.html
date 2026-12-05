@@ -1,20 +1,25 @@
 <p class="notice" id="status" role="status" hidden></p>
-<main id="schedule" class="schedule">
-  <div class="sched-list">
-    <ol class="sched" id="loading" aria-busy="true"><li class="skeleton"></li><li class="skeleton"></li></ol>
-    <p class="notice" id="none" hidden>Nothing matches this filter yet.</p>
-    <section id="now" hidden>
-      <h2 class="section-title">Happening now</h2>
-      <ol class="sched" id="now-list"></ol>
-    </section>
-    <section id="soon" hidden>
-      <h2 class="section-title">Coming up</h2>
-      <ol class="sched" id="soon-list"></ol>
-    </section>
-    <section id="past" hidden>
-      <h2 class="section-title">Done</h2>
-      <ol class="sched" id="past-list"></ol>
-    </section>
+<main id="main" class="ld" aria-busy="true">
+  <div class="ld-head">
+    <div class="ld-title">
+      <div class="t-label">Brackets</div>
+      <div class="ld-name"><span class="ld-num ld-big">Schedule</span></div>
+    </div>
+    <dl class="ld-stats" id="ld-stats"></dl>
   </div>
-  <div id="howto" class="sched-side"></div>
+  <div class="ld-stage" id="ld-stage">
+    <section class="ld-panel" aria-labelledby="list-label">
+      <div class="ld-panel-head">
+        <span class="t-label" id="list-label">Events</span>
+        <div class="ld-filter" id="filter" role="group" aria-label="Status"></div>
+      </div>
+      <div class="ld-scroll">
+        <table class="ld-table">
+          <thead><tr><th>Date</th><th>Event</th><th>Status</th><th class="r">Entrants</th><th class="wide">Start</th><th></th></tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+    </section>
+    <aside class="ld-side" id="ld-side" aria-label="Next"></aside>
+  </div>
 </main>

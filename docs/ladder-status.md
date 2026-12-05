@@ -23,6 +23,13 @@ Design and operations: [ladder.md](ladder.md).
    history, new-season route, `bracket::seed_by_rating`.
 6. **Surfaces.** Leaderboard, queue, player and set pages with their JSON, and Discord webhook
    posts.
+7. **Recaps** (Dec 4). Every rated set gets a recap for each player: cards grouped into five
+   panels, a desktop viewer at `/r/{share_id}`, share images, and game reports for organisers.
+   See [ladder.md](ladder.md#recaps).
+8. **Site redesign** (Dec 4). Every page now uses the Signal layout: a title row with the big
+   numbers, a wide panel beside a side column, and tables below. Desktop comes first.
+   - The home page is the pitch when signed out and the hub when signed in.
+   - Pages carry labels and numbers only, and `every_page_carries_no_prose` guards that.
 
 Tests: 589 pass, 0 fail, 12 ignored, in the whole workspace (the server builds in WSL; it is
 Unix-only). New in this branch: 14 ladder server tests including the end-to-end test,

@@ -148,11 +148,32 @@ account's Spectator ID. Its **Spectate Remote Control** feature (Launcher settin
 | GET | `/ladder/api/me` | signed in | membership, code, proven, Spectator ID, queue status |
 | POST | `/ladder/api/link` `{"code"}` | signed-in member | 204; refusals carry `code`: 400 `bad_code`; 403 `not_member`; 409 `code_in_use` or `in_set` (+`set_id`) |
 | GET/POST/DELETE | `/ladder/api/queue` | signed in | status / join (204; refusals carry `code`: 403 `not_member`, 409 `no_code`, `in_set` (+`set_id`), `cooldown` (+`until`)) / leave |
+| GET | `/r/{share_id}`, `/r/{share_id}/{panel}.png`, `/ladder/api/recaps/{share_id}` | anyone with the link | a recap (see [Recaps](#recaps)) |
+| POST | `/ladder/api/recap/{share_id}/report` `{"game_id"}` | the set's two players | 204 |
+| GET | `/ladder/api/admin/reports` | organiser | the open game reports |
 | POST | `/ladder/api/admin/sets/{id}/resolve` `{"outcome": "a"\|"b"\|"void"}` | organiser | 204 |
 | POST | `/ladder/api/admin/seasons` `{"name"}` | organiser | `{"id"}` |
 | POST | `/hooks/zitadel/idp-intent`, `/hooks/zitadel/token` | Zitadel (signed) | spec section 4 |
 
 Every ladder route is 404 when `[ladder]` is not configured.
+
+### Refusal codes
+
+A refused link or queue request answers with the status above and a JSON body
+`{"error": "<message>", "code": "<code>"}`. The pages show a label for each code and never the
+message:
+
+| `code` | Status | From | Page label |
+|---|---|---|---|
+| `bad_code` | 400 | link | Code invalid |
+| `not_member` | 403 | link, join | Members only |
+| `code_in_use` | 409 | link | Code taken |
+| `in_set` (+`set_id`) | 409 | link, join | In set #N |
+| `no_code` | 409 | join | No code |
+| `cooldown` (+`until`, unix seconds) | 409 | join | Locked · until HH:MM |
+
+Any other failure shows as `Error <status>`, and a request that never reached the server as
+`Error –`.
 
 ## Discord posts
 
@@ -202,7 +223,8 @@ bot_token_file = "/etc/autobracket/discord-bot-token"
 sync_secs = 600
 ```
 
-Win% on recaps is computed from a weights file, which is not in the repository:
+Win% on recaps is computed from a weights file, which is not in the repository (see
+[Recaps](#recaps)):
 
 ```toml
 [recaps]
@@ -216,6 +238,58 @@ A recap's share images (`/r/{share_id}/{panel}.png`, 1080×1350; `?size=unfurl` 
 `{share_id}-{version}-{panel}-{size}.png`. A rebuilt recap has a new version, so it gets new
 files, and the old version's files are deleted when the first new one is written. The cache
 can be emptied at any time.
+
+## Recaps
+
+A recap is one player's look back at one rated set. When a set is rated, the server builds two
+recaps, one for each player. Each recap is a list of cards stored in the `recaps` table: Result,
+Turning point, one Swing per side, one card per Game, Summary and Facts. The cards are
+viewer-first: pairs are `[viewer, opponent]`, and `winner_side` 0 means the viewer won.
+`recap::panels` groups the cards into five panels: Result, Turning, Swings, Games and Summary.
+The page, the table and the share images all use this grouping. A recap is rebuilt (with a new
+`version`) when its set is re-rated.
+
+- **Win%.** Win% comes from the weights file at `[recaps] model_path`. Without the file,
+  recaps are built with no win% line, turning point or swings. Wherever win% shows (the recap's
+  table, the site footer, small on the share images), the page carries the credit "Data from
+  Lunar Melee (lunarmelee.com)". The file is not in the repository and must not be committed.
+- **Config keys (`[recaps]`):**
+  - `model_path`: the weights file. If it is absent, recaps have no win%.
+  - `every_frames`: the frames between win% samples (default 10).
+  - `image_cache_dir`: where rendered PNGs go. If it is absent, `recap-img` beside the database.
+- **Share ids.** Each recap has an unguessable `share_id`. The link `/r/{share_id}` is the only
+  way to a recap that its player has not shared.
+  - The player and set APIs give a `share_id` only to its own player, signed in. An anonymous
+    request, or one from any other account, gets `null`.
+  - The pages show "Recap ▸" only where a `share_id` came back.
+  - Anyone holding the link can open the recap: the links are meant to be shared.
+
+Routes:
+
+- `GET /r/{share_id}`: the recap viewer page. Its `<head>` carries link-unfurl tags: the title
+  ("A beat B 2–1"), the first panel's 1200×630 image (versioned) and a large card. 404 for an
+  unknown share id.
+- `GET /r/{share_id}/{panel}.png`: panel `panel` (0 to 4, an index of `recap::panels`) as a
+  1080×1350 PNG. `?size=unfurl` gives 1200×630 instead, and `?size=story` is the default.
+  Rendered once per recap version, cached (see `image_cache_dir`), and served with
+  `Cache-Control: public, max-age=300`. 404 for an unknown recap or panel, 400 for an unknown
+  size.
+- `GET /ladder/api/recaps/{share_id}`: the recap as JSON.
+  - `share_id`, `version`, `viewer` (account id), `names` (account id → name), `season`.
+  - `players`: the set's two accounts.
+  - `game_ids` and `game_frames`: one per Game card, in card order.
+  - `panels`: card indexes, grouped.
+  - `cards`: as stored.
+- `POST /ladder/api/recap/{share_id}/report` `{"game_id"}`: one of the set's two players flags
+  one of its games for an organiser.
+  - It records the report and changes nothing else. Reporting the same game again while the
+    first report is open does nothing.
+  - Answers: 204; 401 when signed out; 403 for anyone not in the set; 404 for an unknown recap
+    or a game outside its set. Needs `x-ab-csrf: 1` and the site's own `Origin`, like every
+    signed-in write.
+- `GET /ladder/api/admin/reports` (organiser): the open reports, oldest first, as
+  `{"reports": [{id, game_id, account_id, name, created_at, set_id, game_no, game_state}]}`.
+  There is no admin page for them yet.
 
 ## Operating the Launcher
 

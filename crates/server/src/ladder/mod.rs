@@ -15,7 +15,7 @@
 /// use it.
 macro_rules! name_sql {
     () => {
-        "COALESCE((SELECT tag FROM players WHERE account_id = a.id), \r
+        "COALESCE((SELECT tag FROM players WHERE account_id = a.id), \
          (SELECT COALESCE(global_name, username) FROM discord_profiles WHERE discord_id = a.discord_id))"
     };
 }

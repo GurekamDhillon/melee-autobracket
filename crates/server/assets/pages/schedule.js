@@ -1,9 +1,10 @@
-// The schedule: every event as a date block, filtered by status (All, Live, Open, Done). Each row
-// shows its day, its status, its entrants (the first few as a stack of discs) and its action. How
-// to enter sits beside the list as three numbered steps. Loads once.
+// The brackets: /schedule. Every event in one table (live first, then open by start, then done,
+// newest first), filtered by status; the next bracket and the client's two commands beside it.
+// Loads once.
 (function () {
-  const { el, icon, getJson, setNotice, knownTime, chip, pill, statusTag, entrantsText, avatar } = AB;
+  const { el, getJson, setNotice, knownTime, statusTag, nextUp, stat, errorLabel, shortWhen, fmtWhen, eventHref } = AB;
   const $ = (id) => document.getElementById(id);
+  const dash = "–";
 
   // The filters: a label, and the event states each one shows.
   const FILTERS = [
@@ -12,160 +13,65 @@
     { key: "open", label: "Open", states: ["signup"] },
     { key: "done", label: "Done", states: ["complete"] },
   ];
-  // The list section each state lives in.
-  const SECTION_OF = { running: "now", signup: "soon", complete: "past" };
-  const STACK = 5;
+  const ORDER = { running: 0, signup: 1, complete: 2 };
 
   let events = [];
   let filter = "all";
-  const tagsById = new Map();
 
-  // Unknown start times last, then by start, then by id.
-  function byStart(a, b) {
-    const ta = knownTime(a.starts_at) ? a.starts_at : Infinity;
-    const tb = knownTime(b.starts_at) ? b.starts_at : Infinity;
-    return ta === tb ? a.id - b.id : ta - tb;
+  const startOf = (e) => (knownTime(e.starts_at) ? e.starts_at : null);
+
+  // Live and open by start (unannounced last), then done, newest first.
+  function byRun(a, b) {
+    const o = (ORDER[a.state] ?? 3) - (ORDER[b.state] ?? 3);
+    if (o) return o;
+    const ta = startOf(a), tb = startOf(b);
+    if (a.state === "complete") return (tb || 0) - (ta || 0) || b.id - a.id;
+    return (ta ?? Infinity) - (tb ?? Infinity) || a.id - b.id;
   }
 
-  // Most recent first; unknown last.
-  function byRecent(a, b) {
-    const ta = knownTime(a.starts_at) ? a.starts_at : 0;
-    const tb = knownTime(b.starts_at) ? b.starts_at : 0;
-    return tb - ta || a.id - b.id;
+  function link(text, href, cls) {
+    const a = el("a", cls || null, text);
+    a.href = href;
+    return a;
   }
 
-  // A tile with no date yet: the status as an icon in the status colour (bolt live, door open, trophy done).
-  const STATUS_ICON = { running: "bolt", signup: "door", complete: "trophy" };
-  function statusTile(state) {
-    const tile = el("div", "sched-date sd-status s-" + (STATUS_ICON[state] ? state : "unknown"));
-    tile.setAttribute("aria-hidden", "true");
-    if (STATUS_ICON[state]) tile.append(icon(STATUS_ICON[state]));
-    return tile;
-  }
-
-  // The day as a block: the month, the big day of the month, the weekday. Unannounced: a status tile.
-  function dateTile(ev) {
-    const tile = el("div", "sched-date");
-    tile.setAttribute("aria-hidden", "true");
-    if (!knownTime(ev.starts_at)) return statusTile(ev.state);
-    const d = new Date(ev.starts_at * 1000);
-    tile.append(
-      el("span", "sd-month", d.toLocaleDateString(undefined, { month: "short" })),
-      el("span", "sd-day", String(d.getDate())),
-      el("span", "sd-wk", d.toLocaleDateString(undefined, { weekday: "short" })),
-    );
-    return tile;
-  }
-
-  // The start: the clock time, and a relative phrase that knows the event's state.
-  function when(ev) {
-    const box = el("div", "sched-time");
-    if (!knownTime(ev.starts_at)) {
-      box.append(el("span", "seat-chip", "time to be announced"));
-      return box;
+  function row(ev) {
+    const tr = el("tr", ev.state === "running" ? "ld-live-row" : null);
+    const t = startOf(ev);
+    tr.append(el("td", "n q", t ? new Date(t * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : dash));
+    const name = el("td", "ld-who");
+    name.append(link(ev.name, eventHref(ev.id)));
+    const st = el("td");
+    st.append(statusTag(ev.state));
+    const start = el("td", "n q wide");
+    if (t) {
+      const time = el("time", null, new Date(t * 1000).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }));
+      time.dateTime = fmtWhen(t).iso;
+      time.title = fmtWhen(t).abs;
+      start.append(time, el("span", "ld-sub", fmtWhen(t).rel));
+    } else {
+      start.textContent = dash;
     }
-    const w = AB.fmtWhen(ev.starts_at);
-    const t = el("time", "when-t", new Date(ev.starts_at * 1000).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }));
-    t.dateTime = w.iso;
-    t.title = w.abs;
-    const past = ev.starts_at * 1000 < Date.now();
-    let rel = w.rel;
-    if (past && ev.state === "signup") rel = "was due " + w.rel;
-    else if (past && ev.state === "running") rel = "started " + w.rel;
-    box.append(t, el("span", "rel", rel));
-    return box;
-  }
-
-  // The first few entrants as overlapping discs, and "+n" for the rest; none until tags arrive.
-  function stack(ev) {
-    const tags = tagsById.get(ev.id) || [];
-    if (!tags.length) return null;
-    const wrap = el("span", "stack");
-    wrap.setAttribute("aria-hidden", "true");
-    const shown = tags.slice(0, STACK);
-    for (const t of shown) wrap.append(avatar(t));
-    const more = (ev.entrants || 0) - shown.length;
-    if (more > 0) wrap.append(el("span", "disc more", "+" + more));
-    return wrap;
-  }
-
-  function row(ev, i) {
-    const extra = ev.state === "running" ? " live" : ev.state === "complete" ? " is-done" : "";
-    const li = el("li", "sched-row " + (i % 2 ? "tr1" : "tl2") + extra);
-    const body = el("div", "sched-body");
-    const h = el("h3");
-    const a = el("a", null, ev.name);
-    a.href = AB.eventHref(ev.id);
-    h.append(a);
-    const chips = el("p", "chips");
-    chips.append(statusTag(ev.state), chip(entrantsText(ev.entrants)));
-    const foot = el("div", "sched-foot");
-    foot.append(when(ev));
-    const s = stack(ev);
-    if (s) foot.append(s);
-    body.append(h, chips, foot);
-    if (ev.description) body.append(el("p", "sched-desc", ev.description));
-    const go = el("p", "sched-go");
-    go.append(pill(ev.state === "signup" ? "Who’s in" : "Bracket", AB.eventHref(ev.id), ev.state === "running" ? "sunny" : ""));
-    li.append(dateTile(ev), body, go);
-    return li;
-  }
-
-  // How to enter, as three numbered steps. The commands for testers sit in a terminal-style
-  // disclosure under the last step.
-  function steps(eventId) {
-    const card = el("section", "how");
-    card.append(el("h2", null, "How to enter"));
-    const list = el("ol", "how-steps");
-    const item = (title, text) => {
-      const li = el("li");
-      li.append(el("p", "how-t", title), el("p", "how-d", text));
-      return li;
-    };
-    list.append(
-      item("Pick an event", "Choose one that says Sign-ups open. Joining from inside the game is coming soon."),
-      item("Get the tester build", "The tester build is not public yet. Ask an organiser for it."),
-    );
-    const last = item("Run two commands", "Once you have the build, run these in a terminal.");
-    const testers = el("details");
-    testers.append(el("summary", null, "For testers: join from the command line"));
-    const snip = el("div", "snip");
-    snip.append(
-      el("code", null, "autobracket-client register --server " + location.origin + " --tag YOURTAG"),
-      el("code", null, "autobracket-client signup " + eventId),
-    );
-    testers.append(snip);
-    last.append(testers);
-    list.append(last);
-    card.append(list);
-    return card;
+    const go = el("td", "r");
+    go.append(link(ev.state === "complete" ? "Results ▸" : "Bracket ▸", eventHref(ev.id), "ld-go"));
+    tr.append(name, st, el("td", "n r", String(ev.entrants || 0)), start, go);
+    return tr;
   }
 
   function render() {
-    const running = events.filter((e) => e.state === "running").sort(byStart);
-    const signup = events.filter((e) => e.state === "signup").sort(byStart);
-    const done = events.filter((e) => e.state === "complete").sort(byRecent);
-    const current = FILTERS.find((f) => f.key === filter).states;
-    const lists = { now: [running, "now-list"], soon: [signup, "soon-list"], past: [done, "past-list"] };
-    let visible = 0;
-    $("loading").remove();
-    for (const sec of Object.keys(lists)) {
-      const [list, listId] = lists[sec];
-      const state = Object.keys(SECTION_OF).find((k) => SECTION_OF[k] === sec);
-      const on = current.includes(state);
-      $(listId).replaceChildren(...list.map(row));
-      $(sec).hidden = !on || !list.length;
-      if (on) visible += list.length;
+    const shown = FILTERS.find((f) => f.key === filter).states;
+    const list = events.filter((e) => shown.includes(e.state)).sort(byRun);
+    const rows = list.map(row);
+    if (!rows.length) {
+      const tr = el("tr");
+      tr.append(el("td", "n q", dash), el("td", "q", dash));
+      rows.push(tr);
     }
-    $("none").hidden = visible > 0 || !events.length;
-    $("howto").replaceChildren(...(signup.length ? [steps(signup[0].id)] : []));
+    $("rows").replaceChildren(...rows);
   }
 
-  // The status filter, beside the heading.
   function buildFilter() {
-    const group = el("div", "sched-filter");
-    group.setAttribute("role", "group");
-    group.setAttribute("aria-label", "Show events by status");
+    const group = $("filter");
     for (const f of FILTERS) {
       const b = el("button", null, f.label);
       b.type = "button";
@@ -177,38 +83,60 @@
       });
       group.append(b);
     }
-    return group;
+  }
+
+  function nextBox(next) {
+    const b = el("div", "ld-box");
+    b.append(el("div", "t-label", "Next"));
+    if (!next) {
+      b.append(el("div", "ld-num ld-n52", dash));
+      return b;
+    }
+    const name = el("div", "ld-box-name");
+    name.append(link(next.name, eventHref(next.id)));
+    b.append(name, el("div", "ld-num ld-n52", startOf(next) ? shortWhen(next.starts_at) : dash));
+    const facts = el("dl", "ld-facts");
+    facts.append(stat("Entrants", String(next.entrants || 0)), stat("In", startOf(next) ? fmtWhen(next.starts_at).rel : dash));
+    b.append(facts);
+    const go = el("div", "ld-actions");
+    go.append(link("Bracket ▸", eventHref(next.id), "btn btn-accent"));
+    b.append(go);
+    return b;
+  }
+
+  // The client's two commands for the next open bracket: labels and code, nothing else.
+  function clientBox(next) {
+    const b = el("div", "ld-box");
+    b.append(el("div", "t-label", "Client"));
+    const register = el("code", "ld-cmd", "autobracket-client register --server " + location.origin + " --tag YOURTAG");
+    const signup = el("code", "ld-cmd", "autobracket-client signup " + next.id);
+    b.append(el("div", "t-label ld-cmd-label", "Register"), register, el("div", "t-label ld-cmd-label", "Sign up"), signup);
+    return b;
+  }
+
+  function historyBox(done) {
+    const b = el("div", "ld-box");
+    const head = el("div", "ld-panel-head");
+    head.append(el("span", "t-label", "History"), link("All ▸", "/history", "ld-go"));
+    b.append(head, el("div", "ld-num ld-n52", String(done)));
+    return b;
   }
 
   getJson("/v1/events").then(
-    async (list) => {
+    (list) => {
       events = Array.isArray(list) ? list : [];
-      // Each event's entrants, for the stack of discs; a failed one just shows its count.
-      await Promise.all(
-        events.map((ev) =>
-          getJson("/v1/events/" + ev.id).then(
-            (view) => { if (view && Array.isArray(view.tags)) tagsById.set(ev.id, view.tags.filter((t) => typeof t === "string")); },
-            () => {},
-          ),
-        ),
-      );
-      if (events.length) {
-        $("head-side").append(buildFilter());
-        setNotice("status", "");
-      } else {
-        const box = el("div", "empty");
-        box.append(el("h3", null, "Nothing is scheduled."));
-        box.append(el("p", null, "New events show up here as soon as an organiser creates them."));
-        const p = el("p", "actions");
-        p.append(pill("Past results", "/history", "sunny"));
-        box.append(p);
-        $("now").before(box);
-      }
+      const count = (s) => events.filter((e) => e.state === s).length;
+      $("ld-stats").append(stat("Live", String(count("running")), count("running") ? "ld-acc" : null),
+        stat("Open", String(count("signup"))), stat("Done", String(count("complete"))));
+      buildFilter();
       render();
+      const next = nextUp(events);
+      const side = [nextBox(next)];
+      if (next) side.push(clientBox(next));
+      side.push(historyBox(count("complete")));
+      $("ld-side").replaceChildren(...side);
+      $("main").removeAttribute("aria-busy");
     },
-    () => {
-      $("loading").remove();
-      setNotice("status", "Couldn’t reach the server just now; reload to try again.");
-    },
+    (err) => setNotice("status", errorLabel(err)),
   );
 })();

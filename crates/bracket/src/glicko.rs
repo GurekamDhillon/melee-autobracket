@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Glicko scale to Glicko-2 scale.
-const SCALE: f64 = 173.7178;
+pub const SCALE: f64 = 173.7178;
 /// Convergence tolerance of the volatility iteration (the paper's epsilon).
 const EPSILON: f64 = 0.000_001;
 

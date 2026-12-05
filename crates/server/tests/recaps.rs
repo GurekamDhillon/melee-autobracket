@@ -1049,7 +1049,7 @@ fn image_fixture(won: bool) -> (Vec<Card>, HashMap<i64, String>) {
         game_card(3, w3, if won { Some(g3) } else { None }),
         Card::Summary { won, score, rating_after: after, delta: after - before },
         Card::Fact { label: "Longest game".into(), value: "3:02".into() },
-        Card::Fact { label: "Most damage taken in a win".into(), value: "121%".into() },
+        Card::Fact { label: "Damage taken · win".into(), value: "121%".into() },
     ];
     if !won {
         cards.retain(|c| !matches!(c, Card::Turning { .. }));

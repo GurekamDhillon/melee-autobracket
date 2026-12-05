@@ -1,7 +1,22 @@
 <p class="notice" id="status" role="status" hidden></p>
-<main id="history">
-  <dl class="hist-stats" id="stats" hidden></dl>
-  <ol class="hist" id="results" aria-busy="true">
-    <li class="skeleton"></li><li class="skeleton"></li><li class="skeleton"></li>
-  </ol>
+<main id="main" class="ld" aria-busy="true">
+  <div class="ld-head">
+    <div class="ld-title">
+      <div class="t-label" id="ld-where">Brackets</div>
+      <div class="ld-name"><span class="ld-num ld-big">History</span></div>
+    </div>
+    <dl class="ld-stats" id="ld-stats"></dl>
+  </div>
+  <div class="ld-stage" id="ld-stage">
+    <section class="ld-panel" aria-labelledby="results-label">
+      <div class="ld-panel-head"><span class="t-label" id="results-label">Results</span></div>
+      <div class="ld-scroll">
+        <table class="ld-table">
+          <thead><tr><th>Date</th><th>Event</th><th class="r">Entrants</th><th>Champion</th><th class="wide">2nd</th><th class="wide">3rd</th><th></th></tr></thead>
+          <tbody id="results"></tbody>
+        </table>
+      </div>
+    </section>
+    <aside class="ld-side" id="ld-side" aria-label="Titles"></aside>
+  </div>
 </main>

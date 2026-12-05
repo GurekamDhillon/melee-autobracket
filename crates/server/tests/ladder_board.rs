@@ -91,6 +91,7 @@ fn board_statements_do_not_grow_with_players() {
     });
     // In the same test: a second one would run beside it and add to the count.
     page_caps_at_its_size_and_keeps_the_viewer(&rt);
+    rank_matches_the_board(&rt);
 }
 
 /// More players than a page: the top [`board::PAGE`], plus the viewer's own row below them.
@@ -110,5 +111,50 @@ fn page_caps_at_its_size_and_keeps_the_viewer(rt: &tokio::runtime::Runtime) {
         assert_eq!(me.rows.len(), board::PAGE + 1);
         let last = me.rows.last().unwrap();
         assert_eq!((last.account_id, last.rank), (1, n as usize));
+    });
+}
+
+/// `board::rank` (counted in SQL) agrees with the board's own order for every player: an
+/// established player ahead of a provisional one, idle periods widening the deviation (one up
+/// to the cap), a rating dated after `now`, and exact ties broken by account id.
+fn rank_matches_the_board(rt: &tokio::runtime::Runtime) {
+    rt.block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let db = autobracket_server::db::open(&dir.path().join("rank.sqlite")).await.unwrap();
+        exec(&db, "INSERT OR IGNORE INTO ladder_seasons (id, name, started_at) VALUES (1, 'S1', 1)".into()).await;
+        let cfg = LadderConfig::default();
+        let now = 400 * 86_400;
+        // (id, rating, rd, vol, sets, rated_at)
+        let rows: &[(i64, f64, f64, f64, i64, i64)] = &[
+            (1, 1700.0, 80.0, 0.06, 20, now),
+            (2, 1700.0, 80.0, 0.06, 20, now),
+            (3, 1650.0, 60.0, 0.06, 20, now - 30 * 86_400),
+            (4, 1900.0, 90.0, 0.5, 20, 1), // idle long enough to reach max_rd
+            (5, 2100.0, 200.0, 0.06, 1, now),
+            (6, 1500.0, 50.0, 0.06, 20, now + 86_400),
+            (7, 1700.0, 80.0, 0.06, 20, now),
+            (8, 1400.0, 300.0, 0.06, 0, now - 5 * 86_400),
+            (9, 1640.0, 61.0, 0.06, 20, now - 7 * 86_400),
+        ];
+        for (id, r, rd, vol, sets, at) in rows {
+            exec(
+                &db,
+                format!(
+                    "INSERT INTO ladder_ratings (account_id, season_id, rating, rd, vol, sets, wins, losses, rated_at)
+                     VALUES ({id}, 1, {r}, {rd}, {vol}, {sets}, {sets}, 0, {at})"
+                ),
+            )
+            .await;
+        }
+        let mut conn = db.acquire().await.unwrap();
+        let page = board::page(&mut conn, &cfg, 1, now, None).await.unwrap();
+        assert_eq!(page.rows.len(), rows.len());
+        for row in &page.rows {
+            let rank = board::rank(&mut conn, &cfg, 1, now, row.account_id).await.unwrap();
+            assert_eq!(rank, Some(row.rank), "account {}: {page:?}", row.account_id);
+        }
+        let ties: Vec<i64> = page.rows.iter().filter(|r| r.rating == 1700.0).map(|r| r.account_id).collect();
+        assert_eq!(ties, [1, 2, 7], "exact ties by account id");
+        assert_eq!(board::rank(&mut conn, &cfg, 1, now, 99).await.unwrap(), None);
     });
 }

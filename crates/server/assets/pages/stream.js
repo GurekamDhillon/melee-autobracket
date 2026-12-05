@@ -1,57 +1,29 @@
 // The stream page: the organiser's stream in a frame (its origin alone is allowed by this
 // page's CSP; the URL arrives as JSON, never in the HTML), and what is being played right now.
-// While no set is live the frame stays empty behind an off-air card, so a stream server's own
-// "not found" page never shows; "Try the stream anyway" loads it regardless.
+// While no set is live the frame stays empty behind the Off air panel, so a stream server's own
+// "not found" page never shows; Load ▸ loads it regardless.
 (function () {
   const POLL_MS = 10000;
-  const { el, getJson, setNotice, liveSetLines, scoreboard, knownTime, fmtWhen } = AB;
+  const { el, getJson, liveSetLines, knownTime, fmtWhen, stat, errorLabel, eventHref } = AB;
   const $ = (id) => document.getElementById(id);
-  const now = $("now");
+  const dash = "–";
   const player = $("player");
   const cover = $("cover");
-  const caption = $("caption");
   let drawnKey = "";
-
-  // The branded cover sits over the frame until the stream page has loaded inside it.
-  player.addEventListener("load", () => {
-    if (player.hasAttribute("src")) cover.hidden = true;
-  });
   let streamUrl = null;
   let onAir = false;
   let forced = false;
-  let queueIds = [];
-  let queueDrawn = false;
-  let liveTop = null;    // the first live set: its event, its line, and how many sets are live
-  let queueFirst = null; // the first event in the queue, named while off air
-  const side = $("side");
-  const tabs = { now: $("tab-now"), next: $("tab-next") };
 
-  // ---- the sidebar tabs: on a phone one panel at a time; on a wide screen both show -----------
-
-  function selectTab(name, focus) {
-    side.dataset.tab = name;
-    for (const key of Object.keys(tabs)) {
-      const on = key === name;
-      tabs[key].setAttribute("aria-selected", on ? "true" : "false");
-      tabs[key].tabIndex = on ? 0 : -1;
-      if (on && focus) tabs[key].focus();
-    }
-  }
-
-  tabs.now.addEventListener("click", () => selectTab("now", false));
-  tabs.next.addEventListener("click", () => selectTab("next", false));
-  $("side-tabs").addEventListener("keydown", (ev) => {
-    const order = ["now", "next"];
-    const cur = order.indexOf(side.dataset.tab);
-    let to = null;
-    if (ev.key === "ArrowRight") to = order[(cur + 1) % order.length];
-    else if (ev.key === "ArrowLeft") to = order[(cur + order.length - 1) % order.length];
-    else if (ev.key === "Home") to = order[0];
-    else if (ev.key === "End") to = order[order.length - 1];
-    if (to === null) return;
-    ev.preventDefault();
-    selectTab(to, true);
+  // The cover sits over the frame until the stream page has loaded inside it.
+  player.addEventListener("load", () => {
+    if (player.hasAttribute("src")) cover.hidden = true;
   });
+
+  function link(text, href, cls) {
+    const a = el("a", cls || null, text);
+    a.href = href;
+    return a;
+  }
 
   // ---- the frame: shown while a set is live or when asked for -----------------------------
 
@@ -69,20 +41,24 @@
     $("offair").hidden = show;
     $("try").hidden = streamUrl === null || show;
     const air = $("air");
-    air.textContent = onAir ? "On air" : "Off air";
-    air.className = onAir ? "status running" : "status off";
+    // On air only when a set is live and there is a stream to show it on.
+    const live = onAir && streamUrl !== null;
+    air.textContent = live ? "On air" : "Off air";
+    air.classList.toggle("ld-acc", live);
   }
 
   function showStream(info) {
     const url = info && typeof info.url === "string" ? info.url : null;
     if (!url) {
-      setNotice("no-stream", "No stream is configured on this server.");
+      const none = $("no-stream");
+      none.textContent = "No stream";
+      none.hidden = false;
       showFrame();
       return;
     }
     streamUrl = url;
     $("open-link").href = url;
-    $("open").hidden = false;
+    $("open-link").hidden = false;
     showFrame();
   }
 
@@ -92,17 +68,13 @@
     player.focus();
   });
 
-  getJson("/v1/stream").then(showStream, () => {
-    setNotice("no-stream", "Couldn’t reach the server just now; reload to try again.");
+  getJson("/v1/stream").then(showStream, (err) => {
+    const none = $("no-stream");
+    none.textContent = errorLabel(err);
+    none.hidden = false;
   });
 
-  // ---- off air: what comes next --------------------------------------------------------------
-
-  function nextLink(ev) {
-    const a = el("a", null, ev.name);
-    a.href = AB.eventHref(ev.id);
-    return a;
-  }
+  // ---- the side column: the live sets, then the open brackets in run order ------------------
 
   // The sign-up events in the order they will run: by start time (unannounced last), then id.
   function queueOf(events) {
@@ -115,144 +87,58 @@
     return open;
   }
 
-  // "in ~25 min" for the next two hours, then the usual relative phrase; "Time to be announced"
-  // when no start time is set.
-  function etaText(unix) {
-    if (!knownTime(unix)) return "Time to be announced";
-    const mins = Math.round((unix - Date.now() / 1000) / 60);
-    if (mins <= 0) return "starting now";
-    if (mins < 120) return "in ~" + mins + " min";
-    return fmtWhen(unix).rel;
+  function emptyRow() {
+    const tr = el("tr");
+    tr.append(el("td", "q", dash));
+    return tr;
+  }
+
+  // One live set: both names (the leader in full text), the games won, the round.
+  function nowRow(ev, line) {
+    const tr = el("tr");
+    const lead = line.score[0] === line.score[1] ? -1 : line.score[0] > line.score[1] ? 0 : 1;
+    const a = el("td", lead === 1 ? "ld-lose" : "ld-win");
+    a.append(link(line.a, eventHref(ev.id) + "#set-" + line.id));
+    const b = el("td", lead === 0 ? "ld-lose" : "ld-win");
+    b.append(link(line.b, eventHref(ev.id) + "#set-" + line.id));
+    tr.setAttribute("aria-label", line.words);
+    tr.append(a, el("td", "n r", line.score[0] + "–" + line.score[1]), b, el("td", "t-label r wide", line.round));
+    return tr;
   }
 
   function queueRow(ev, n) {
-    const a = el("a", "board-row queue-row");
-    a.href = AB.eventHref(ev.id);
-    const eta = etaText(ev.starts_at);
-    a.setAttribute("aria-label", "Number " + n + " in line: " + ev.name + ", " + eta + ", " + AB.entrantsText(ev.entrants || 0));
-    const face = el("span", "queue-face");
-    face.setAttribute("aria-hidden", "true");
-    face.append(el("span", n === 1 ? "queue-no first" : "queue-no", String(n)));
-    face.append(el("span", "queue-name", ev.name));
-    const sub = el("span", "queue-sub");
-    sub.append(el("span", "queue-eta", eta));
-    sub.append(el("span", "queue-meta", AB.entrantsText(ev.entrants || 0) + (knownTime(ev.starts_at) ? " · " + AB.fmtDate(ev.starts_at) : "")));
-    face.append(sub);
-    a.append(face);
-    return a;
+    const tr = el("tr");
+    const name = el("td", "ld-who");
+    name.append(link(ev.name, eventHref(ev.id)));
+    tr.append(el("td", "n ld-rank", String(n)), name,
+      el("td", "n r q", knownTime(ev.starts_at) ? fmtWhen(ev.starts_at).rel : dash), el("td", "n r", String(ev.entrants || 0)));
+    return tr;
   }
 
-  // The queue: every sign-up event in run order, numbered; the off-air card names the first.
-  function renderNext(queue) {
-    const p = $("offair-next");
-    const first = queue[0] || null;
-    p.hidden = !first;
-    if (first) p.replaceChildren("Next up: ", nextLink(first), knownTime(first.starts_at) ? ", " + fmtWhen(first.starts_at).rel + "." : ", time to be announced.");
-    const box = $("up-next");
-    const empty = $("queue-empty");
-    box.hidden = !queue.length;
-    empty.hidden = queue.length > 0;
-    queueIds = queue.map((ev) => ev.id);
-    queueFirst = queue[0] || null;
-    queueDrawn = true;
-    if (!queue.length) {
-      empty.textContent = "No event is open for sign-ups right now.";
-      $("queue").replaceChildren();
-      return;
-    }
-    $("queue").replaceChildren(...queue.map((ev, i) => {
-      const li = el("li");
-      li.append(queueRow(ev, i + 1));
-      return li;
-    }));
-  }
-
-  // The pinned link at the foot of the sidebar: the first event on the air, else the next one.
-  function renderBracketLink(liveId) {
-    const id = liveId !== null ? liveId : queueIds.length ? queueIds[0] : null;
-    const link = $("bracket-link");
-    link.hidden = id === null;
-    if (id !== null) link.href = AB.eventHref(id);
-  }
-
-  // ---- now playing: the ready sets of every running event, as scoreboards --------------------
-
-  function render(events) {
-    const key = JSON.stringify(events);
+  function render(shown, queue) {
+    const key = JSON.stringify([shown, queue.map((e) => [e.id, e.name, e.starts_at, e.entrants])]);
     if (key === drawnKey) return;
     drawnKey = key;
-    const shown = events.filter((ev) => ev.sets.length);
-    onAir = shown.length > 0;
+    const rows = [];
+    for (const ev of shown) for (const line of ev.sets) rows.push(nowRow(ev, line));
+    onAir = rows.length > 0;
     showFrame();
-    if (!shown.length) {
-      now.replaceChildren(el("p", "notice", "Nothing is being played right now."));
-      return;
-    }
-    const parts = [];
-    for (const ev of shown) {
-      const h = el("h3");
-      const link = el("a", null, ev.name);
-      link.href = AB.eventHref(ev.id);
-      h.append(link);
-      parts.push(h);
-      const list = el("ol", "boards");
-      for (const line of ev.sets) {
-        const li = el("li");
-        li.append(scoreboard(line, ev.id));
-        list.append(li);
-      }
-      parts.push(list);
-    }
-    now.replaceChildren(...parts);
-  }
-
-  // ---- the caption under the frame: the live match, or the next event while off air ----------
-
-  // The live set as a sticker: P1 and P2 chips beside the names, the score between them.
-  function matchFace(line, eventId) {
-    const a = el("a", "cap-match");
-    a.href = AB.eventHref(eventId) + "#set-" + line.id;
-    a.setAttribute("aria-label", line.words);
-    const side = (i) => {
-      const s = el("span", "cap-side s" + i);
-      s.append(el("span", "port p" + (i + 1), "P" + (i + 1)), el("span", "cap-tag", i ? line.b : line.a));
-      return s;
-    };
-    const lead = line.score[0] === line.score[1] ? -1 : line.score[0] > line.score[1] ? 0 : 1;
-    const score = el("span", "cap-score");
-    score.append(
-      el("span", lead === 1 ? "trail" : "", line.score[0]),
-      el("span", "dash", "–"),
-      el("span", lead === 0 ? "trail" : "", line.score[1]),
-    );
-    a.append(side(0), score, side(1));
-    return a;
-  }
-
-  function drawCaption() {
-    if (!liveTop && !queueFirst) {
-      caption.hidden = true;
-      return;
-    }
-    const ev = liveTop || queueFirst;
-    const head = el("div", "cap-head");
-    head.append(el("span", "cap-event", ev.name), el("span", "cap-round", liveTop ? liveTop.line.round : "Up next"));
-    if (liveTop && liveTop.count > 1) head.append(el("span", "cap-more", "+" + (liveTop.count - 1) + " more"));
-    const body = liveTop
-      ? matchFace(liveTop.line, liveTop.id)
-      : el("p", "cap-wait", etaText(queueFirst.starts_at) + " · " + AB.entrantsText(queueFirst.entrants || 0));
-    const foot = el("div", "cap-foot");
-    foot.append(AB.pill("Open bracket", AB.eventHref(ev.id), "sunny"));
-    if (liveTop && queueFirst) foot.append(el("span", "cap-next", "Up next: " + queueFirst.name));
-    caption.replaceChildren(head, body, foot);
-    caption.hidden = false;
+    $("now").replaceChildren(...(rows.length ? rows : [emptyRow()]));
+    $("queue").replaceChildren(...(queue.length ? queue.map((ev, i) => queueRow(ev, i + 1)) : [emptyRow()]));
+    const sets = rows.length;
+    $("ld-stats").replaceChildren(stat("Live sets", String(sets), sets ? "ld-acc" : null), stat("Up next", String(queue.length)));
+    const first = shown.find((ev) => ev.sets.length) || null;
+    const target = first ? first.id : queue.length ? queue[0].id : null;
+    const bracket = $("bracket-link");
+    bracket.hidden = target === null;
+    if (target !== null) bracket.href = eventHref(target);
+    $("ld-where").textContent = first ? "Stream · " + first.name : "Stream";
   }
 
   async function refresh() {
     try {
       const list = await getJson("/v1/events");
       const all = Array.isArray(list) ? list : [];
-      renderNext(queueOf(all));
       const running = all.filter((ev) => ev.state === "running");
       // An event gone between the two requests (404) is no longer live; the rest still show.
       const views = await Promise.all(running.map((ev) =>
@@ -264,22 +150,9 @@
       running.forEach((ev, i) => {
         if (views[i]) shown.push({ id: ev.id, name: ev.name, sets: liveSetLines(views[i]) });
       });
-      render(shown);
-      renderBracketLink(shown.length ? shown[0].id : null);
-      const top = shown[0] || null;
-      liveTop = top ? {
-        id: top.id,
-        name: top.name,
-        line: top.sets[0],
-        count: shown.reduce((n, ev) => n + ev.sets.length, 0),
-      } : null;
-      drawCaption();
+      render(shown, queueOf(all));
     } catch (err) {
-      if (!drawnKey) now.replaceChildren(el("p", "notice", "Couldn’t reach the server just now; trying again in a few seconds."));
-      if (!queueDrawn) {
-        $("up-next").hidden = true;
-        setNotice("queue-empty", "Couldn’t reach the server just now; trying again in a few seconds.");
-      }
+      if (!drawnKey) AB.setNotice("status", errorLabel(err));
     }
   }
 

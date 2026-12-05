@@ -24,13 +24,13 @@
   function refusal(e) {
     const b = e.body || {};
     if (b.code === "bad_code") return "Code invalid";
-    if (b.code === "code_in_use") return "Code in use";
-    if (b.code === "no_code") return "Code not linked";
+    if (b.code === "code_in_use") return "Code taken";
+    if (b.code === "no_code") return "No code";
     if (b.code === "not_member") return "Members only";
     if (b.code === "in_set") return "In set #" + b.set_id;
     if (b.code === "cooldown") {
       const t = new Date(b.until * 1000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
-      return "Queue locked · until " + t;
+      return "Locked · until " + t;
     }
     return "Error " + (e.status || "–");
   }

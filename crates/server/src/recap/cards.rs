@@ -271,7 +271,7 @@ pub(super) async fn set_cards(
             .max_by(f64::total_cmp)
         {
             cards.push(Card::Fact {
-                label: "Most damage taken in a win".into(),
+                label: "Damage taken · win".into(),
                 value: format!("{d:.0}%"),
             });
         }

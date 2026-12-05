@@ -1,7 +1,44 @@
 <p class="notice" id="status" role="status" hidden></p>
-<main class="home">
-  <section id="lead" class="lead" aria-label="What’s on"></section>
-  <dl id="tally" class="tally-ribbon" aria-label="By the numbers" hidden></dl>
-  <div id="side" class="side-col"></div>
-  <section id="run" class="run" hidden></section>
+<main id="main" class="ld home" aria-busy="true">
+  <div id="home-out" class="home-out" hidden>
+    <section class="ld-hero" aria-labelledby="hero-big">
+      <div class="ld-hero-text">
+        <div class="t-label" id="hero-where">melee.rs</div>
+        <h2 class="ld-num ld-hero-big" id="hero-big"><span>Ladder</span><span>Brackets</span><span>Recaps</span></h2>
+        <div class="ld-actions" id="hero-actions"></div>
+      </div>
+      <div class="ld-box ld-hero-card" id="hero-card"></div>
+    </section>
+    <ol class="ld-steps" aria-label="Steps">
+      <li><span class="t-label">1</span><span class="ld-num">Queue</span></li>
+      <li><span class="t-label">2</span><span class="ld-num">Slippi</span></li>
+      <li><span class="t-label">3</span><span class="ld-num">Rating · Recap</span></li>
+    </ol>
+    <nav class="ld-tiles" id="tiles" aria-label="Now"></nav>
+  </div>
+  <div id="home-in" class="home-in" hidden>
+    <div class="ld-strip" id="last-set" hidden></div>
+    <div class="ld-head">
+      <div class="ld-title">
+        <div class="t-label">Live now</div>
+        <div class="ld-name"><span class="ld-num ld-big" id="live-count">–</span><span class="ld-num ld-vs" id="live-unit">Sets</span></div>
+      </div>
+      <dl class="ld-stats" id="hub-stats"></dl>
+    </div>
+    <div class="ld-stage" id="hub-stage">
+      <section class="ld-panel" aria-label="Live now">
+        <div class="ld-live-grid" id="live-grid"></div>
+      </section>
+      <aside class="ld-side" id="hub-side" aria-label="Summary"></aside>
+    </div>
+    <section class="ld-box ld-below" aria-labelledby="brackets-label">
+      <div class="ld-panel-head"><span class="t-label" id="brackets-label">Brackets</span><a class="ld-go" href="/schedule">All ▸</a></div>
+      <div class="ld-scroll">
+        <table class="ld-table">
+          <thead><tr><th>Event</th><th>Status</th><th class="r">Entrants</th><th class="wide">Start</th><th></th></tr></thead>
+          <tbody id="brackets"></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
 </main>

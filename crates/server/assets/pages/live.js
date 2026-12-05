@@ -1,13 +1,13 @@
 // The live view: one set's current game, from the server's live relay (/v1/live/{event}/{set}).
 // The messages carry the game's Slippi event bytes (base64); this reads the Event Payloads,
 // Game Start and Post-Frame events and draws each fighter as a disc with its damage and stocks.
-// Display only: nothing here is a result.
+// Display only: nothing here is a result. The title row says where the game stands.
 (function () {
-  const { el, getJson, setNotice } = AB;
+  const { el, getJson, setNotice, stat, charName } = AB;
   const $ = (id) => document.getElementById(id);
   const m = location.pathname.match(/^\/live\/(\d+)\/(\d+)$/);
   if (!m) {
-    setNotice("status", "This address names no set.");
+    setNotice("status", "Error 404");
     return;
   }
   const eventId = Number(m[1]);
@@ -16,10 +16,6 @@
   const ctx = canvas.getContext("2d");
   const hud = $("hud");
 
-  // External character ids as Game Start records them.
-  const CHARS = ["Captain Falcon", "Donkey Kong", "Fox", "Mr. Game & Watch", "Kirby", "Bowser", "Link",
-    "Luigi", "Mario", "Marth", "Mewtwo", "Ness", "Peach", "Pikachu", "Ice Climbers", "Jigglypuff", "Samus",
-    "Yoshi", "Zelda", "Sheik", "Falco", "Young Link", "Dr. Mario", "Roy", "Pichu", "Ganondorf"];
   const PORT_COLOURS = ["--p1", "--p2", "--accent", "--on-surface-quiet"];
 
   let tags = ["", ""];
@@ -86,10 +82,6 @@
     return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || "#888";
   }
 
-  function plural(n) {
-    return n === 1 ? "1 stock" : n + " stocks";
-  }
-
   function draw() {
     requestAnimationFrame(draw);
     if (!dirty) return;
@@ -118,25 +110,28 @@
       ctx.stroke();
     });
     hud.replaceChildren(...shown.map(([port, pl], i) => {
-      const li = el("li", "live-card p" + (port + 1));
-      li.append(el("span", "live-tag", tags[i] || "P" + (port + 1)));
-      li.append(el("span", "live-pct", Math.round(pl.percent) + "%"));
-      li.append(el("span", "live-char", CHARS[pl.char] || "Fighter"));
-      li.append(el("span", "live-stocks", plural(pl.stocks)));
+      const li = el("li", "ld-box ld-hud-card p" + (port + 1));
+      const head = el("div", "ld-row");
+      head.append(el("span", "ld-who", tags[i] || "P" + (port + 1)), el("span", "t-label", "P" + (port + 1)));
+      const facts = el("dl", "ld-facts");
+      facts.append(stat("Damage", Math.round(pl.percent) + "%"), stat("Stocks", String(pl.stocks)));
+      li.append(head, el("div", "t-label", charName(pl.char)), facts);
       return li;
     }));
   }
 
   function clock() {
-    if (frame <= 0) return "";
+    if (frame <= 0) return "–";
     const secs = Math.floor(frame / 60);
-    return " · " + Math.floor(secs / 60) + ":" + String(secs % 60).padStart(2, "0");
+    return Math.floor(secs / 60) + ":" + String(secs % 60).padStart(2, "0");
   }
 
+  // Where the game stands, as the title row's facts: the game, its state and its clock.
+  let link = "Connecting";
   function status() {
-    if (gameNo === null) setNotice("status", "Waiting for the host's game to start…");
-    else if (ended) setNotice("status", "Game " + gameNo + " is over. The next game shows here when it starts.");
-    else setNotice("status", "Game " + gameNo + " · live" + clock());
+    const state = gameNo === null ? "Waiting" : ended ? "Ended" : "Live";
+    $("ld-stats").replaceChildren(stat("Game", gameNo === null ? "–" : String(gameNo)),
+      stat("State", link === "Open" ? state : link, state === "Live" && link === "Open" ? "ld-acc" : null), stat("Clock", clock()));
   }
 
   let backoff = 1000;
@@ -145,6 +140,8 @@
     const ws = new WebSocket(proto + "//" + location.host + "/v1/live/" + eventId + "/" + setId);
     ws.onopen = () => {
       backoff = 1000;
+      link = "Open";
+      status();
     };
     ws.onmessage = (e) => {
       let msg;
@@ -166,7 +163,8 @@
       status();
     };
     ws.onclose = () => {
-      setNotice("status", gameNo === null ? "This set is not live right now; trying again…" : "Connection lost; reconnecting…");
+      link = gameNo === null ? "Offline" : "Reconnecting";
+      status();
       setTimeout(dial, backoff);
       backoff = Math.min(backoff * 2, 15000);
     };
@@ -181,7 +179,10 @@
           const n = AB.slotEntrant(s);
           return n === null ? "" : view.tags[n] || "";
         });
-        $("meta").textContent = view.summary.name + " · " + tags.filter(Boolean).join(" vs ");
+        $("ld-where").textContent = "Live · " + view.summary.name;
+        const named = tags.filter(Boolean);
+        $("ld-name").textContent = named.length === 2 ? named[0] + " vs " + named[1] : named[0] || "Live";
+        $("title").textContent = $("ld-name").textContent;
       }
       dirty = true;
     } catch (err) {

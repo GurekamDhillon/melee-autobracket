@@ -28,6 +28,8 @@ mod stream;
 mod verify_jobs;
 pub(crate) mod view;
 
+pub use view::assembled_pages;
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/", get(view::home))
