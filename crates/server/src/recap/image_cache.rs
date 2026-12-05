@@ -1,4 +1,4 @@
-//! The on-disk cache of share images. One render per `(share, version, panel, size)` at a
+//! The on-disk cache of share images. One render per `(share, edition, panel, size)` at a
 //! time (later requests for the same image wait for it and read the file), and at most
 //! [`MAX_RENDERS`] renders at once across the process.
 
@@ -29,9 +29,10 @@ fn slots() -> &'static Semaphore {
     &S
 }
 
-/// The cache file name of an image.
-pub fn file_name(share_id: &str, version: i64, idx: usize, size: ImageSize) -> String {
-    format!("{share_id}-{version}-{idx}-{}.png", size.as_str())
+/// The cache file name of an image. `edition` is [`super::edition`]: the recap's version and
+/// the names it shows, so a rebuild, a rename or an anonymised player each get a new image.
+pub fn file_name(share_id: &str, edition: &str, idx: usize, size: ImageSize) -> String {
+    format!("{share_id}-{edition}-{idx}-{}.png", size.as_str())
 }
 
 /// Takes the key's entry out of the in-flight map when the holder is done (or dropped), unless
@@ -56,12 +57,12 @@ impl Drop for Leave<'_> {
 pub async fn cached_png(
     dir: PathBuf,
     share_id: &str,
-    version: i64,
+    edition: &str,
     idx: usize,
     size: ImageSize,
     render: impl FnOnce() -> Result<Vec<u8>, String> + Send + 'static,
 ) -> Result<Vec<u8>, String> {
-    let name = file_name(share_id, version, idx, size);
+    let name = file_name(share_id, edition, idx, size);
     let path = dir.join(&name);
     if let Ok(bytes) = tokio::fs::read(&path).await {
         return Ok(bytes);
@@ -85,9 +86,10 @@ pub async fn cached_png(
     #[cfg(feature = "testkit")]
     count_render(&name);
     let share_id = share_id.to_owned();
+    let edition = edition.to_owned();
     tokio::task::spawn_blocking(move || {
         let png = render()?;
-        if let Err(e) = write(&dir, &path, &share_id, version, &png) {
+        if let Err(e) = write(&dir, &path, &share_id, &edition, &png) {
             tracing::warn!(error = %e, "recap image cache write failed");
         }
         Ok(png)
@@ -97,8 +99,8 @@ pub async fn cached_png(
 }
 
 /// Writes `png` to `path` through a temporary file (a reader never sees half a file), then
-/// deletes `share_id`'s files of other versions and its temporary files left from failed writes.
-fn write(dir: &Path, path: &Path, share_id: &str, version: i64, png: &[u8]) -> std::io::Result<()> {
+/// deletes `share_id`'s files of other editions and its temporary files left from failed writes.
+fn write(dir: &Path, path: &Path, share_id: &str, edition: &str, png: &[u8]) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     let mut nonce = [0u8; 8];
     rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut nonce);
@@ -108,7 +110,7 @@ fn write(dir: &Path, path: &Path, share_id: &str, version: i64, png: &[u8]) -> s
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
-    let keep = format!("{share_id}-{version}-");
+    let keep = format!("{share_id}-{edition}-");
     let prefix = format!("{share_id}-");
     let tmp_prefix = format!(".{share_id}-");
     let now = SystemTime::now();

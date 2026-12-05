@@ -601,8 +601,8 @@ async fn load_recap(
 }
 
 /// `GET /r/{share_id}`: the recap viewer, with link-unfurl tags: the title ("A 2–1 B"),
-/// the first panel's 1200×630 image (versioned, so a rebuilt recap unfurls afresh) and a
-/// large card.
+/// the first panel's 1200×630 image (by [`recap::edition`], so a rebuilt recap or a renamed
+/// player unfurls afresh) and a large card.
 async fn recap_page(
     State(state): State<AppState>,
     Path(share_id): Path<String>,
@@ -613,7 +613,7 @@ async fn recap_page(
     let site = cfg.site.trim_end_matches('/');
     let host = site.split_once("://").map_or(site, |(_, h)| h);
     let url = format!("{site}/r/{share_id}");
-    let image = format!("{url}/0.png?size=unfurl&v={}", r.version);
+    let image = format!("{url}/0.png?size=unfurl&v={}", recap::edition(r.version, &names));
     let title = recap::share_title(&r, &names).unwrap_or_else(|| "Recap".to_owned());
     let head = meta_tags(&[
         ("property", "og:type", "website"),
@@ -674,7 +674,7 @@ struct PngQuery {
 }
 
 /// `GET /r/{share_id}/{idx}.png[?size=unfurl]`: panel `idx` (of `recap::panels`) as a PNG,
-/// 1080×1350 or, with `size=unfurl`, 1200×630. Rendered once per recap version and cached on
+/// 1080×1350 or, with `size=unfurl`, 1200×630. Rendered once per recap edition and cached on
 /// disk (`recap::image_cache`). `v` in the query only busts caches. 404 for an unknown recap or a
 /// bad index, 400 for an unknown size.
 async fn recap_png(
@@ -702,13 +702,13 @@ async fn recap_png(
     let season = recap::set_info(&mut conn, &share_id).await?.and_then(|i| i.season);
     drop(conn);
 
-    let version = r.version;
+    let edition = recap::edition(r.version, &names);
     let render = move || {
         let ctx = ImageCtx { cards: &r.cards, viewer: r.viewer, names: &names, season: season.as_deref() };
         recap::image::render_png(&recap::image::panel_svg(&ctx, &panel, size))
     };
     let dir = state.cfg.recap_image_dir();
-    let png = recap::image_cache::cached_png(dir, &share_id, version, idx, size, render)
+    let png = recap::image_cache::cached_png(dir, &share_id, &edition, idx, size, render)
         .await
         .map_err(ApiError::internal)?;
     let mut res = (

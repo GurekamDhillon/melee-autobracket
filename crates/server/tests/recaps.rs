@@ -757,7 +757,7 @@ async fn recap_page_has_og_tags() {
     let head = page.split("</head>").next().unwrap();
     for needle in [
         format!(r#"<meta property="og:title" content="player {a} 2–1 player {b}">"#),
-        format!(r#"<meta property="og:image" content="https://melee.rs/r/{share}/0.png?size=unfurl&amp;v=1">"#),
+        format!(r#"<meta property="og:image" content="https://melee.rs/r/{share}/0.png?size=unfurl&amp;v={}">"#, edition_of(&app, a, b, 1).await),
         r#"<meta name="twitter:card" content="summary_large_image">"#.to_owned(),
         r#"<meta property="og:image:width" content="1200">"#.to_owned(),
         r#"<meta property="og:image:height" content="630">"#.to_owned(),
@@ -1180,7 +1180,8 @@ fn cache_files(app: &TestApp, share: &str) -> Vec<String> {
 #[tokio::test]
 async fn cached_file_reused_until_version_changes() {
     let app = app().await;
-    let (_, _, set, share) = shared_set(&app).await;
+    let (a, b, set, share) = shared_set(&app).await;
+    let (e1, e2) = (edition_of(&app, a, b, 1).await, edition_of(&app, a, b, 2).await);
     let res = get(&app, &format!("/r/{share}/0.png?v=1")).await;
     assert_eq!(res.status(), StatusCode::OK);
     assert_eq!(res.headers()["content-type"], "image/png");
@@ -1188,10 +1189,10 @@ async fn cached_file_reused_until_version_changes() {
     assert_eq!(png_dims(&res.bytes().await.unwrap()), (1080, 1350));
     let res = get(&app, &format!("/r/{share}/0.png?size=unfurl&v=1")).await;
     assert_eq!(png_dims(&res.bytes().await.unwrap()), (1200, 630));
-    assert_eq!(cache_files(&app, &share), [format!("{share}-1-0-story.png"), format!("{share}-1-0-unfurl.png")]);
+    assert_eq!(cache_files(&app, &share), [format!("{share}-{e1}-0-story.png"), format!("{share}-{e1}-0-unfurl.png")]);
 
     // The file on disk is what is served while the version stands.
-    let path = app.dir.path().join("recap-img").join(format!("{share}-1-0-story.png"));
+    let path = app.dir.path().join("recap-img").join(format!("{share}-{e1}-0-story.png"));
     std::fs::write(&path, b"cached").unwrap();
     let body = get(&app, &format!("/r/{share}/0.png")).await.bytes().await.unwrap();
     assert_eq!(&body[..], b"cached");
@@ -1201,7 +1202,35 @@ async fn cached_file_reused_until_version_changes() {
     let res = get(&app, &format!("/r/{share}/0.png?v=2")).await;
     assert_eq!(res.status(), StatusCode::OK);
     assert_eq!(png_dims(&res.bytes().await.unwrap()), (1080, 1350));
-    assert_eq!(cache_files(&app, &share), [format!("{share}-2-0-story.png")]);
+    assert_eq!(cache_files(&app, &share), [format!("{share}-{e2}-0-story.png")]);
+}
+
+/// [`recap::edition`] of version `v` of a recap between `a` and `b`, with their names now.
+async fn edition_of(app: &TestApp, a: i64, b: i64, v: i64) -> String {
+    let mut c = app.state.db.acquire().await.unwrap();
+    recap::edition(v, &recap::names(&mut c, &[a, b]).await.unwrap())
+}
+
+/// Names resolve at render, so a rename (or an anonymised player) with no rebuild still gets a
+/// fresh share image and a fresh unfurl link; the old name's images go.
+#[tokio::test]
+async fn renamed_player_gets_fresh_share_images() {
+    let app = app().await;
+    let (a, b, _, share) = shared_set(&app).await;
+    let before = edition_of(&app, a, b, 1).await;
+    assert_eq!(get(&app, &format!("/r/{share}/0.png")).await.status(), StatusCode::OK);
+    assert_eq!(cache_files(&app, &share), [format!("{share}-{before}-0-story.png")]);
+    sqlx::query("INSERT INTO players (key, tag, created_at, account_id) VALUES ('k', 'Renamed', 1, ?)")
+        .bind(b)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    let after = edition_of(&app, a, b, 1).await;
+    assert_ne!(after, before);
+    let page = get(&app, &format!("/r/{share}")).await.text().await.unwrap();
+    assert!(page.contains(&format!("0.png?size=unfurl&amp;v={after}")), "the unfurl link changes");
+    assert_eq!(get(&app, &format!("/r/{share}/0.png")).await.status(), StatusCode::OK);
+    assert_eq!(cache_files(&app, &share), [format!("{share}-{after}-0-story.png")]);
 }
 
 #[tokio::test]
@@ -1262,7 +1291,7 @@ fn render_shots() {
 async fn parallel_requests_render_once() {
     use autobracket_server::recap::image_cache;
     let app = app().await;
-    let (_, _, _, share) = shared_set(&app).await;
+    let (a, b, _, share) = shared_set(&app).await;
     let mut tasks = Vec::new();
     for _ in 0..8 {
         let url = format!("{}/r/{share}/1.png?size=unfurl", app.url);
@@ -1278,7 +1307,7 @@ async fn parallel_requests_render_once() {
     }
     assert!(bodies.windows(2).all(|w| w[0] == w[1]), "one image for all");
     assert_eq!(png_dims(&bodies[0]), (1200, 630));
-    let name = image_cache::file_name(&share, 1, 1, ImageSize::Unfurl);
+    let name = image_cache::file_name(&share, &edition_of(&app, a, b, 1).await, 1, ImageSize::Unfurl);
     assert_eq!(image_cache::render_count(&name), 1, "rendered once");
     assert_eq!(cache_files(&app, &share), [name]);
 }

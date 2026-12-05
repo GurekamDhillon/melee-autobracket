@@ -75,6 +75,20 @@ pub async fn load(conn: &mut SqliteConnection, share_id: &str) -> Result<Option<
     }))
 }
 
+/// What a recap's share images show, for their cache key and the `v` of their links: its
+/// `version` (raised by a rebuild) and a short hash of the `names` it shows (they resolve at
+/// render, so a rename or an anonymised player changes them without a rebuild).
+pub fn edition(version: i64, names: &HashMap<i64, String>) -> String {
+    let mut ids: Vec<&i64> = names.keys().collect();
+    ids.sort();
+    let mut all = String::new();
+    for id in ids {
+        all.push_str(&format!("{id}	{}
+", names[id]));
+    }
+    format!("{version}.{}", &crate::identity::sha256_hex(&all)[..8])
+}
+
 /// Display names for account ids, as public pages show them: an anonymised player (a removed
 /// user) is "player {id}".
 pub async fn names(
