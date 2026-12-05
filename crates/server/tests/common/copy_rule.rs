@@ -14,6 +14,8 @@ pub const LABELS: &[&str] = &[
     // the site-models plan's recap tab labels (Task 16 brief, verbatim)
     "Time in danger",
     "Out of shield",
+    // the account page's recap toggle (owner OK 2026-12-05)
+    "Show my set recaps publicly",
     // names
     "Mr. Game & Watch",
     "Fountain of Dreams",

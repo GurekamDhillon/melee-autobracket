@@ -82,6 +82,13 @@
       a.href = "/ladder/sets/" + encodeURIComponent(s.id);
       score.append(a);
       tr.append(who, score, vs);
+      if (s.recap) {
+        const go = el("td", "r");
+        const r = el("a", "ld-go", "Recap ▸");
+        r.href = s.recap;
+        go.append(r);
+        tr.append(go);
+      }
       body.append(tr);
     }
     t.append(body);

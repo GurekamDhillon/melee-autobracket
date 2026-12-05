@@ -111,6 +111,7 @@
     }
     const go = el("div", "ld-actions");
     go.append(link("Set ▸", "/ladder/sets/" + encodeURIComponent(recent.id), "btn"));
+    if (recent.recap) go.append(link("Recap ▸", recent.recap, "btn"));
     card.append(go);
   }
 

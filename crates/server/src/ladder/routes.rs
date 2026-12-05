@@ -37,6 +37,9 @@ pub fn router() -> Router<AppState> {
         .route("/ladder/api/admin/sets/{id}/resolve", post(resolve))
         .route("/ladder/api/admin/seasons", post(new_season))
         .route("/ladder/api/admin/reports", get(open_reports))
+        .route("/ladder/sets/{id}/recap", get(public_recap_page))
+        .route("/ladder/sets/{id}/recap/{file}", get(public_recap_png))
+        .route("/ladder/api/sets/{id}/recap", get(public_recap_json))
         .route("/r/{share_id}", get(recap_page))
         .route("/r/{share_id}/{file}", get(recap_png))
         .route("/ladder/api/recaps/{share_id}", get(recap_json))
@@ -195,12 +198,14 @@ async fn leaderboard(
         let name = name.filter(|_| !hidden.contains(&id)).unwrap_or_else(|| format!("player {id}"));
         json!({"account_id": id, "name": name})
     };
-    let recent: Vec<Value> = latest
-        .into_iter()
-        .map(|(id, a, b, wa, wb, winner, na, nb)| {
-            json!({"id": id, "a": named(a, na), "b": named(b, nb), "wins": [wa, wb], "winner": winner})
-        })
-        .collect();
+    let mut recent: Vec<Value> = Vec::new();
+    for (id, a, b, wa, wb, winner, na, nb) in latest {
+        let recap_link = public_recap_link(&mut conn, id, me).await?;
+        recent.push(json!({
+            "id": id, "a": named(a, na), "b": named(b, nb), "wins": [wa, wb], "winner": winner,
+            "recap": recap_link
+        }));
+    }
     let body = Json(json!({
         "season": season_name,
         "total": page.total,
@@ -329,6 +334,7 @@ async fn player(
         };
         let (share_id, winprob) = set_recap(&mut conn, sid, id).await?;
         let share_id = share_id.filter(|_| own);
+        let recap_link = public_recap_link(&mut conn, sid, me).await?;
         let delta = set_rating(&mut conn, sid, id).await?.map(|(before, after)| after - before);
         recent.push(json!({
             "id": sid,
@@ -341,6 +347,7 @@ async fn player(
             "ended_at": ended,
             "delta": delta,
             "share_id": share_id,
+            "recap": recap_link,
             "winprob": winprob,
         }));
     }
@@ -417,8 +424,10 @@ async fn set(
     .await?;
     let side_a = set_side(&mut conn, id, a, me == Some(a)).await?;
     let side_b = set_side(&mut conn, id, b, me == Some(b)).await?;
+    let recap_link = public_recap_link(&mut conn, id, me).await?;
     let body = Json(json!({
         "id": id,
+        "recap": recap_link,
         "a": side_a,
         "b": side_b,
         "state": st,
@@ -646,6 +655,97 @@ async fn new_season(
     Ok(Json(json!({"id": id})))
 }
 
+/// Whether set `set` has a player who opted out of public recaps, and who its players are.
+/// `None` for an unknown set.
+async fn recap_privacy(
+    conn: &mut sqlx::SqliteConnection,
+    set: i64,
+) -> Result<Option<(i64, i64, bool)>, sqlx::Error> {
+    let row: Option<(i64, i64, i64)> = sqlx::query_as(
+        "SELECT s.a, s.b, (SELECT COUNT(*) FROM accounts x WHERE x.id IN (s.a, s.b) AND x.recaps_public = 0)
+         FROM ladder_sets s WHERE s.id = ?",
+    )
+    .bind(set)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(row.map(|(a, b, off)| (a, b, off > 0)))
+}
+
+/// Whether the public may see set `set`'s recaps at all: no player opted out. (A player of the
+/// set always may.)
+async fn recap_visible(
+    conn: &mut sqlx::SqliteConnection,
+    set: i64,
+    viewer: Option<i64>,
+) -> Result<bool, sqlx::Error> {
+    Ok(match recap_privacy(conn, set).await? {
+        None => false,
+        Some((a, b, off)) => !off || viewer.is_some_and(|v| v == a || v == b),
+    })
+}
+
+/// The public recap's address for set `set` as `viewer` may see it: `None` when the set has
+/// no recap or it is hidden from them.
+async fn public_recap_link(
+    conn: &mut sqlx::SqliteConnection,
+    set: i64,
+    viewer: Option<i64>,
+) -> Result<Option<String>, sqlx::Error> {
+    let any: Option<i64> =
+        sqlx::query_scalar("SELECT 1 FROM recaps WHERE scope = 'set' AND subject_id = ? LIMIT 1")
+            .bind(set)
+            .fetch_optional(&mut *conn)
+            .await?;
+    if any.is_none() || !recap_visible(conn, set, viewer).await? {
+        return Ok(None);
+    }
+    Ok(Some(format!("/ladder/sets/{set}/recap")))
+}
+
+/// 404 unless `viewer` may see the recap `share_id`. Returns whether the set is restricted
+/// (a player opted out, so only its players get here and nothing may be cached).
+async fn recap_access(
+    conn: &mut sqlx::SqliteConnection,
+    share_id: &str,
+    viewer: Option<i64>,
+) -> Result<bool, ApiError> {
+    let set: Option<i64> = sqlx::query_scalar("SELECT subject_id FROM recaps WHERE share_id = ? AND scope = 'set'")
+        .bind(share_id)
+        .fetch_optional(&mut *conn)
+        .await?;
+    let Some(set) = set else { return Ok(false) };
+    let Some((a, b, off)) = recap_privacy(conn, set).await? else { return Err(no_recap()) };
+    if off && !viewer.is_some_and(|v| v == a || v == b) {
+        return Err(no_recap());
+    }
+    Ok(off)
+}
+
+/// The recap the public address of set `set` shows `viewer`: their own when they played it,
+/// else the winner's (side `a`'s when there is none). `(share id, is the viewer's own)`.
+/// 404 when there is none or it is hidden from them.
+async fn public_share(
+    conn: &mut sqlx::SqliteConnection,
+    set: i64,
+    viewer: Option<i64>,
+) -> Result<(String, bool), ApiError> {
+    if !recap_visible(conn, set, viewer).await? {
+        return Err(no_recap());
+    }
+    let row: Option<(String, i64)> = sqlx::query_as(
+        "SELECT r.share_id, r.account_id FROM recaps r JOIN ladder_sets s ON s.id = r.subject_id
+         WHERE r.scope = 'set' AND r.subject_id = ?
+         ORDER BY (r.account_id = ?) DESC, (r.account_id = s.winner) DESC, (r.account_id = s.a) DESC
+         LIMIT 1",
+    )
+    .bind(set)
+    .bind(viewer.unwrap_or(-1))
+    .fetch_optional(&mut *conn)
+    .await?;
+    let (share, owner) = row.ok_or_else(no_recap)?;
+    Ok((share, viewer == Some(owner)))
+}
+
 fn no_recap() -> ApiError {
     ApiError::new(StatusCode::NOT_FOUND, "no such recap")
 }
@@ -673,13 +773,27 @@ async fn load_recap(
 async fn recap_page(
     State(state): State<AppState>,
     Path(share_id): Path<String>,
+    user: Result<WebUser, ApiError>,
 ) -> Result<Response, ApiError> {
-    let cfg = cfg(&state)?;
+    let me = viewer(user);
     let mut conn = state.db.acquire().await?;
-    let (r, names) = load_recap(&mut conn, &share_id).await?;
+    recap_access(&mut conn, &share_id, me).await?;
+    recap_head(&state, &mut conn, &share_id, &format!("/r/{share_id}"), me).await
+}
+
+/// The recap viewer page for `share_id` at `path`, with its unfurl tags (images under `path`).
+async fn recap_head(
+    state: &AppState,
+    conn: &mut sqlx::SqliteConnection,
+    share_id: &str,
+    path: &str,
+    me: Option<i64>,
+) -> Result<Response, ApiError> {
+    let cfg = cfg(state)?;
+    let (r, names) = load_recap(conn, share_id).await?;
     let site = cfg.site.trim_end_matches('/');
     let host = site.split_once("://").map_or(site, |(_, h)| h);
-    let url = format!("{site}/r/{share_id}");
+    let url = format!("{site}{path}");
     let image = format!("{url}/0.png?size=unfurl&v={}", recap::edition(r.version, &names));
     let title = recap::share_title(&r, &names).unwrap_or_else(|| "Recap".to_owned());
     let head = meta_tags(&[
@@ -694,9 +808,53 @@ async fn recap_page(
         ("name", "twitter:title", &title),
         ("name", "twitter:image", &image),
     ]);
-    let mut res = page_with_head("recap", &head);
+    let mut res = per_viewer(page_with_head("recap", &head), me.is_some());
     unlisted(&mut res);
     Ok(res)
+}
+
+/// `GET /ladder/sets/{id}/recap`: the set's recap at a stable public address (see
+/// [`public_share`]). 404 when the set has none or a player opted out and the viewer is not
+/// one of the two.
+async fn public_recap_page(
+    State(state): State<AppState>,
+    Path(set): Path<i64>,
+    user: Result<WebUser, ApiError>,
+) -> Result<Response, ApiError> {
+    cfg(&state)?;
+    let me = viewer(user);
+    let mut conn = state.db.acquire().await?;
+    let (share, _) = public_share(&mut conn, set, me).await?;
+    recap_head(&state, &mut conn, &share, &format!("/ladder/sets/{set}/recap"), me).await
+}
+
+/// `GET /ladder/api/sets/{id}/recap`: [`recap_json`] for the public address: the rating band
+/// and the share id only when the viewer is the recap's own player.
+async fn public_recap_json(
+    State(state): State<AppState>,
+    Path(set): Path<i64>,
+    user: Result<WebUser, ApiError>,
+) -> Result<Response, ApiError> {
+    cfg(&state)?;
+    let me = viewer(user);
+    let mut conn = state.db.acquire().await?;
+    let (share, own) = public_share(&mut conn, set, me).await?;
+    drop(conn);
+    let Json(v) = recap_body(&state, &share, own).await?;
+    Ok(per_viewer(Json(v), me.is_some()))
+}
+
+/// `GET /ladder/sets/{id}/recap/{idx}.png[?size=unfurl]`: [`recap_png`] for the public address.
+async fn public_recap_png(
+    State(state): State<AppState>,
+    Path((set, file)): Path<(i64, String)>,
+    query: Result<axum::extract::Query<PngQuery>, axum::extract::rejection::QueryRejection>,
+    user: Result<WebUser, ApiError>,
+) -> Result<Response, ApiError> {
+    let mut conn = state.db.acquire().await?;
+    let (share, _) = public_share(&mut conn, set, viewer(user)).await?;
+    drop(conn);
+    png_response(&state, &share, &file, query).await
 }
 
 /// A recap is shared by link only: search engines leave it out, and its address (a bearer
@@ -719,14 +877,26 @@ fn unlisted(res: &mut Response) {
 async fn recap_json(
     State(state): State<AppState>,
     Path(share_id): Path<String>,
-) -> Result<Json<Value>, ApiError> {
+    user: Result<WebUser, ApiError>,
+) -> Result<Response, ApiError> {
     cfg(&state)?;
+    let me = viewer(user);
     let mut conn = state.db.acquire().await?;
-    let (r, names) = load_recap(&mut conn, &share_id).await?;
-    let info = recap::set_info(&mut conn, &share_id).await?;
+    recap_access(&mut conn, &share_id, me).await?;
+    drop(conn);
+    let body = recap_body(&state, &share_id, true).await?;
+    Ok(per_viewer(body, me.is_some()))
+}
+
+/// The recap viewer's JSON for `share_id`. `personal` is false for a public view of somebody
+/// else's recap: no rating band (it is the recap owner's quartile) and no share id.
+async fn recap_body(state: &AppState, share_id: &str, personal: bool) -> Result<Json<Value>, ApiError> {
+    let mut conn = state.db.acquire().await?;
+    let (r, names) = load_recap(&mut conn, share_id).await?;
+    let info = recap::set_info(&mut conn, share_id).await?;
     let band = match &info {
-        Some(i) => rating_band(&mut conn, i.season_id, r.viewer).await?,
-        None => None,
+        Some(i) if personal => rating_band(&mut conn, i.season_id, r.viewer).await?,
+        _ => None,
     };
     drop(conn);
     let mut frames = Vec::new();
@@ -752,7 +922,7 @@ async fn recap_json(
     let names: serde_json::Map<String, Value> =
         names.into_iter().map(|(id, n)| (id.to_string(), Value::String(n))).collect();
     Ok(Json(json!({
-        "share_id": r.share_id,
+        "share_id": personal.then(|| r.share_id.clone()),
         "version": r.version,
         "viewer": r.viewer,
         "names": names,
@@ -811,9 +981,24 @@ async fn recap_png(
     State(state): State<AppState>,
     Path((share_id, file)): Path<(String, String)>,
     query: Result<axum::extract::Query<PngQuery>, axum::extract::rejection::QueryRejection>,
+    user: Result<WebUser, ApiError>,
+) -> Result<Response, ApiError> {
+    cfg(&state)?;
+    let mut conn = state.db.acquire().await?;
+    recap_access(&mut conn, &share_id, viewer(user)).await?;
+    drop(conn);
+    png_response(&state, &share_id, &file, query).await
+}
+
+async fn png_response(
+    state: &AppState,
+    share_id: &str,
+    file: &str,
+    query: Result<axum::extract::Query<PngQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Result<Response, ApiError> {
     use recap::image::{ImageCtx, ImageSize};
-    cfg(&state)?;
+    cfg(state)?;
+    let share_id = share_id.to_owned();
     let idx: usize = file
         .strip_suffix(".png")
         .filter(|n| !n.is_empty() && n.len() <= 3 && n.bytes().all(|b| b.is_ascii_digit()))
@@ -827,6 +1012,10 @@ async fn recap_png(
     };
     let mut conn = state.db.acquire().await?;
     let (r, names) = load_recap(&mut conn, &share_id).await?;
+    let restricted = match recap::set_info(&mut conn, &share_id).await? {
+        Some(i) => recap_privacy(&mut conn, i.set_id).await?.is_some_and(|p| p.2),
+        None => false,
+    };
     let panels = recap::panels(&r.cards);
     let panel = panels.get(idx).cloned().ok_or_else(no_recap)?;
     let season = recap::set_info(&mut conn, &share_id).await?.and_then(|i| i.season);
@@ -841,14 +1030,17 @@ async fn recap_png(
     let png = recap::image_cache::cached_png(dir, &share_id, &edition, idx, size, render)
         .await
         .map_err(ApiError::internal)?;
+    // A set a player opted out of reaches only its players: nothing may cache it.
+    let cache = if restricted { "private, no-store" } else { "public, max-age=300" };
     let mut res = (
         [
             (header::CONTENT_TYPE, "image/png"),
-            (header::CACHE_CONTROL, "public, max-age=300"),
+            (header::CACHE_CONTROL, cache),
         ],
         png,
     )
         .into_response();
+    res.headers_mut().insert(header::VARY, HeaderValue::from_static("Cookie"));
     unlisted(&mut res);
     Ok(res)
 }

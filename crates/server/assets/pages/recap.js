@@ -5,7 +5,10 @@
 (function () {
   const { el, getJson, setNotice } = AB;
   const $ = (id) => document.getElementById(id);
-  const share = location.pathname.split("/").filter(Boolean).pop();
+  // Either /r/{share_id} (a player's own link) or /ladder/sets/{id}/recap (the set's public address).
+  const pubSet = /^\/ladder\/sets\/(\d+)\/recap\/?$/.exec(location.pathname);
+  let share = pubSet ? null : location.pathname.split("/").filter(Boolean).pop();
+  const base = () => (pubSet ? location.pathname.replace(/\/$/, "") : "/r/" + encodeURIComponent(share));
   const { KIND, C, dash, minus, stage, stageShort, char, pct, signed, clock, svg, chart, points, pointAt,
     valueAt, polyline, label, display, chip, gameResult, pair } = RecapPanels;
 
@@ -32,7 +35,7 @@
       e.stopPropagation();
       b.disabled = true;
       try {
-        const res = await fetch("/ladder/api/recap/" + encodeURIComponent(share) + "/report", {
+        const res = await fetch("/ladder/api/recap/" + encodeURIComponent(R.share_id || share) + "/report", {
           method: "POST",
           headers: { "content-type": "application/json", "x-ab-csrf": "1", accept: "application/json" },
           body: JSON.stringify({ game_id: id }),
@@ -782,7 +785,7 @@
   }
 
   function setPng() {
-    $("rc-png").href = "/r/" + encodeURIComponent(share) + "/" + pngIndex() + ".png?v=" + R.version;
+    $("rc-png").href = base() + "/" + pngIndex() + ".png?v=" + R.version;
   }
 
   // The shown tab's panel, side column and table below.
@@ -1101,7 +1104,7 @@
   }
 
   async function doShare(btn) {
-    const url = location.origin + "/r/" + share;
+    const url = location.origin + base();
     const was = btn.textContent;
     try {
       await navigator.clipboard.writeText(url);
@@ -1149,8 +1152,9 @@
     });
   }
 
-  getJson("/ladder/api/recaps/" + encodeURIComponent(share)).then((data) => {
+  getJson(pubSet ? "/ladder/api/sets/" + pubSet[1] + "/recap" : "/ladder/api/recaps/" + encodeURIComponent(share)).then((data) => {
     R = data;
+    if (data.share_id) share = data.share_id;
     P.set(data);
     const t = result();
     if (t) {

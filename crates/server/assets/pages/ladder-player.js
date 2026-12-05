@@ -49,9 +49,9 @@
     sl.href = "/ladder/sets/" + encodeURIComponent(s.id);
     set.append(sl);
     const go = el("td", "r");
-    if (s.share_id) {
+    if (s.share_id || s.recap) {
       const r = el("a", "ld-go", "Recap ▸");
-      r.href = "/r/" + encodeURIComponent(s.share_id);
+      r.href = s.recap || "/r/" + encodeURIComponent(s.share_id);
       go.append(r);
     }
     tr.append(res, opp, wp, ch, set, go);

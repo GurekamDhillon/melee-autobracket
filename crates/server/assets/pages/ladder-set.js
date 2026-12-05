@@ -103,6 +103,13 @@
       tr.append(el("td", "n q", dash));
       rows.append(tr);
     }
+    if (s.recap) {
+      const a = el("a", "btn", "Recap ▸");
+      a.href = s.recap;
+      const go = el("div", "ld-actions");
+      go.append(a);
+      $("ld-side").append(go);
+    }
     $("ld-side").append(playerBox(you, s.winner === you.account_id), playerBox(them, s.winner === them.account_id));
     $("main").removeAttribute("aria-busy");
   }).catch((e) => setNotice("status", "Error " + (e.status || "–")));

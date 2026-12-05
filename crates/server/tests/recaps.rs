@@ -1570,3 +1570,105 @@ async fn recap_page_ships_desktop_tabs() {
         assert!(page.contains(&format!("id=\"{id}\"")), "{id} still in the page");
     }
 }
+
+// ---- public recaps and the opt-out ----
+
+async fn opt_out(app: &TestApp, account: i64) {
+    sqlx::query("UPDATE accounts SET recaps_public = 0 WHERE id = ?")
+        .bind(account)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn public_recap_anonymous_when_both_public() {
+    let app = app().await;
+    let (a, _, set, _) = shared_set(&app).await;
+    let page = get(&app, &format!("/ladder/sets/{set}/recap")).await;
+    assert_eq!(page.status(), StatusCode::OK);
+    let head = page.text().await.unwrap();
+    assert!(head.contains(&format!("https://melee.rs/ladder/sets/{set}/recap/0.png?size=unfurl")), "{head}");
+    let res = get(&app, &format!("/ladder/api/sets/{set}/recap")).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let v: Value = res.json().await.unwrap();
+    // Neutral: the winner's side, no band, no share id.
+    assert_eq!(v["viewer"], a);
+    assert!(v["band"].is_null() && v["share_id"].is_null());
+    assert_eq!(get(&app, &format!("/ladder/sets/{set}/recap/0.png?size=unfurl")).await.status(), StatusCode::OK);
+    // The set page's data links it.
+    let s: Value = get(&app, &format!("/ladder/api/sets/{set}")).await.json().await.unwrap();
+    assert_eq!(s["recap"], format!("/ladder/sets/{set}/recap"));
+}
+
+#[tokio::test]
+async fn hidden_recap_is_404_to_others() {
+    let app = app().await;
+    let (a, b, set, share) = shared_set(&app).await;
+    opt_out(&app, b).await;
+    let (b_share, _, _) = recap_for(&app, set, b).await;
+    account(&app.state.db, "c").await;
+    let stranger = app.web(&TestWeb::player("c"));
+    for path in [
+        format!("/ladder/sets/{set}/recap"),
+        format!("/ladder/api/sets/{set}/recap"),
+        format!("/ladder/sets/{set}/recap/0.png"),
+        format!("/r/{share}"),
+        format!("/r/{b_share}"),
+        format!("/r/{share}/0.png"),
+        format!("/ladder/api/recaps/{share}"),
+    ] {
+        assert_eq!(get(&app, &path).await.status(), StatusCode::NOT_FOUND, "{path}");
+        assert_eq!(stranger.get(&path).await.status(), StatusCode::NOT_FOUND, "{path} signed in");
+    }
+    // No link to it anywhere for them.
+    let s: Value = get(&app, &format!("/ladder/api/sets/{set}")).await.json().await.unwrap();
+    assert!(s["recap"].is_null());
+    let p: Value = get(&app, &format!("/ladder/api/players/{a}")).await.json().await.unwrap();
+    assert!(p["sets"][0]["recap"].is_null());
+    let lb: Value = get(&app, "/ladder/api/leaderboard").await.json().await.unwrap();
+    assert!(lb["recent"].as_array().unwrap().iter().all(|r| r["recap"].is_null()));
+}
+
+#[tokio::test]
+async fn players_still_see_their_own_hidden_recap() {
+    let app = app().await;
+    let (a, b, set, share) = shared_set(&app).await;
+    opt_out(&app, b).await;
+    for who in ["a", "b"] {
+        let me = app.web(&TestWeb::player(who));
+        for path in [format!("/ladder/sets/{set}/recap"), format!("/ladder/api/sets/{set}/recap"), format!("/r/{share}")] {
+            assert_eq!(me.get(&path).await.status(), StatusCode::OK, "{who} {path}");
+        }
+        let s: Value = me.get(&format!("/ladder/api/sets/{set}")).await.json().await.unwrap();
+        assert_eq!(s["recap"], format!("/ladder/sets/{set}/recap"));
+    }
+    // Signed in as b, the public address shows b's own recap.
+    let v: Value = app.web(&TestWeb::player("b")).get(&format!("/ladder/api/sets/{set}/recap")).await.json().await.unwrap();
+    assert_eq!(v["viewer"], b);
+    let _ = a;
+}
+
+#[tokio::test]
+async fn share_links_still_work_for_their_owner() {
+    let app = app().await;
+    let (_, _, _, share) = shared_set(&app).await;
+    assert_eq!(get(&app, &format!("/r/{share}")).await.status(), StatusCode::OK);
+    let v: Value = get(&app, &format!("/ladder/api/recaps/{share}")).await.json().await.unwrap();
+    assert_eq!(v["share_id"], share);
+    assert_eq!(get(&app, &format!("/r/{share}/0.png")).await.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn recap_setting_toggles_and_defaults_on() {
+    let app = app().await;
+    let (a, _, _, _) = shared_set(&app).await;
+    let me = app.web(&TestWeb::player("a"));
+    let v: Value = me.get("/account/api/settings").await.json().await.unwrap();
+    assert_eq!(v["recaps_public"], true);
+    assert_eq!(me.post_json("/account/api/settings", &json!({"recaps_public": false})).await.status(), StatusCode::NO_CONTENT);
+    let v: Value = me.get("/account/api/settings").await.json().await.unwrap();
+    assert_eq!(v["recaps_public"], false);
+    let on: i64 = sqlx::query_scalar("SELECT recaps_public FROM accounts WHERE id = ?").bind(a).fetch_one(&app.state.db).await.unwrap();
+    assert_eq!(on, 0);
+}

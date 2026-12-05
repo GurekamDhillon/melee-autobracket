@@ -280,6 +280,18 @@ pub async fn recap_json(State(state): State<AppState>, Path(key): Path<String>) 
     let mut conn = state.db.acquire().await?;
     let (_, account) = subject(&state, &mut conn, &key).await?;
     let (share, set_id, _) = latest_recap(&mut conn, account).await?.ok_or_else(not_found)?;
+    // A stream is public: when the opponent opted out of public recaps it shows none.
+    let opp_off: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM accounts x JOIN ladder_sets s ON x.id IN (s.a, s.b)
+         WHERE s.id = ? AND x.id <> ? AND x.recaps_public = 0",
+    )
+    .bind(set_id)
+    .bind(account)
+    .fetch_one(&mut *conn)
+    .await?;
+    if opp_off > 0 {
+        return Err(not_found());
+    }
     let r = recap::load(&mut conn, &share).await?.ok_or_else(not_found)?;
     let mut ids = vec![r.viewer];
     if let Some(recap::Card::Result { opponent, .. }) = r.cards.first() {

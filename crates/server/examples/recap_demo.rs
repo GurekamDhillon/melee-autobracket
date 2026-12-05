@@ -235,6 +235,32 @@ async fn main() {
     .await;
     rated(db, &mut walk, 102, 1, false, 13.0, 101).await;
     rated(db, &mut walk, 102, 3, true, 13.0, 101).await;
+    // A third set, Player Four over Player Eight 2-0, whose loser opted out of public recaps:
+    // the hidden case (its set page has no recap link; only the two players reach the recap).
+    exec(
+        db,
+        "INSERT INTO ladder_sets (id, season_id, a, b, code_a, code_b, best_of, state, wins_a, wins_b,
+             winner, reason, created_at, last_activity_at, ended_at)
+         VALUES (103, 1, 4, 8, 'TEST-4', 'TEST-8', 3, 'done', 2, 0, 4, 'played', 101, 101, 101)",
+    )
+    .await;
+    rated(db, &mut walk, 103, 4, true, 12.0, 101).await;
+    rated(db, &mut walk, 103, 8, false, 12.0, 101).await;
+    for (no, stage, last, (da, db_)) in [(1, 31, 9000, (88.0, 140.0)), (2, 8, 7200, (60.0, 150.0))] {
+        exec(
+            db,
+            &format!(
+                "INSERT INTO ladder_games (set_id, game_key, game_no, state, first_seen_at, stage, char_a,
+                     char_b, winner_side, stocks_a, stocks_b, last_frame, client, replay_sha256,
+                     damage_a, damage_b, port_a, port_b)
+                 VALUES (103, 'h{no}', {no}, 'counted', 3, {stage}, 2, 20, 0, 2, 0, {last}, 'test', 'z', {da}, {db_}, 1, 2)"
+            ),
+        )
+        .await;
+    }
+    exec(db, "UPDATE accounts SET recaps_public = 0 WHERE id = 8").await;
+    // The charted set is the latest, so the home page's latest-set card leads to it.
+    exec(db, "UPDATE ladder_sets SET ended_at = 102 WHERE id = 101").await;
     // Rated just now, so the ratings' deviation has not grown with time.
     let now = autobracket_server::db::now_unix();
     for (id, _, _) in people {
@@ -265,6 +291,7 @@ async fn main() {
     let mut conn = db.acquire().await.unwrap();
     recap::build_set_recaps(&mut conn, 101, 1).await.unwrap();
     recap::build_set_recaps(&mut conn, 102, 1).await.unwrap();
+    recap::build_set_recaps(&mut conn, 103, 1).await.unwrap();
     drop(conn);
     let shares: Vec<(i64, i64, String)> =
         sqlx::query_as("SELECT subject_id, account_id, share_id FROM recaps ORDER BY subject_id, account_id")
@@ -274,5 +301,8 @@ async fn main() {
     for (set, acc, share) in shares {
         println!("set {set} account {acc}: {}/r/{share}", app.url);
     }
+    println!("public recap: {}/ladder/sets/101/recap", app.url);
+    println!("hidden recap (404 unless signed in as its players): {}/ladder/sets/103/recap", app.url);
+    println!("home: {}/", app.url);
     std::future::pending::<()>().await;
 }

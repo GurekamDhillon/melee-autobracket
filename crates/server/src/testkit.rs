@@ -58,7 +58,7 @@ impl TestApp {
         edit(&mut cfg);
 
         let (app, state) = build_app(cfg, resim).await.expect("build app");
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        let listener = tokio::net::TcpListener::bind(state.cfg.bind.as_str())
             .await
             .expect("bind");
         let addr = listener.local_addr().expect("local addr");
