@@ -138,9 +138,9 @@ path         /v1/players
 time         1763200000
 nonce        000102030405060708090a0b0c0d0e0f
 body         {"tag":"Maple","invite":null}
-body sha256  75b3ccf624edbf047501905d78082bcf831e3d40a78c50112916d6d64db6a91c
+body sha256  ad310a7435acf776acb2fee13ad1e626e75ea3084bbd7b203981905f9baf26cb
 x-ab-key     d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a
-x-ab-sig     d5e64034507c78a9938b1fe15b48130f5e3716eadc4eb23f5562f9ea2bafa5e4dd0f4e7ab07296bc552409902e7f4c7debafee185cad08e016c1acb0c1ff5b02
+x-ab-sig     e51aa145eb7c2e247a9fb027a2cbd2d222e183115c61c91352bdba242e9820649ef6b058dcccbf212cc528f80e8bc017adbe5e3434bc01436f238957da362a0b
 ```
 
 The canonical string signed (five lines, no trailing newline):
@@ -151,7 +151,7 @@ POST
 /v1/players
 1763200000
 000102030405060708090a0b0c0d0e0f
-75b3ccf624edbf047501905d78082bcf831e3d40a78c50112916d6d64db6a91c
+ad310a7435acf776acb2fee13ad1e626e75ea3084bbd7b203981905f9baf26cb
 ```
 
 The request on the wire (the body is the 29 bytes shown, no trailing newline):
@@ -164,7 +164,7 @@ content-length: 29
 x-ab-key: d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a
 x-ab-time: 1763200000
 x-ab-nonce: 000102030405060708090a0b0c0d0e0f
-x-ab-sig: d5e64034507c78a9938b1fe15b48130f5e3716eadc4eb23f5562f9ea2bafa5e4dd0f4e7ab07296bc552409902e7f4c7debafee185cad08e016c1acb0c1ff5b02
+x-ab-sig: e51aa145eb7c2e247a9fb027a2cbd2d222e183115c61c91352bdba242e9820649ef6b058dcccbf212cc528f80e8bc017adbe5e3434bc01436f238957da362a0b
 
 {"tag":"Maple","invite":null}
 ```

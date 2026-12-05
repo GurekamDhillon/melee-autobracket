@@ -523,8 +523,8 @@ mod tests {
     #[test]
     fn paths_are_encoded() {
         assert_eq!(
-            path_of(&["v1", "admin", "events", "3", "entrants", "Mango"]).unwrap(),
-            "/v1/admin/events/3/entrants/Mango"
+            path_of(&["v1", "admin", "events", "3", "entrants", "Maple"]).unwrap(),
+            "/v1/admin/events/3/entrants/Maple"
         );
         assert_eq!(
             path_of(&["entrants", "a b/c?"]).unwrap(),

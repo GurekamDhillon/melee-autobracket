@@ -1,6 +1,6 @@
 # Envoy UI kit (reference for the bracket page)
 
-Gathered 2026-11-15 from the GD's Melee workspace so bracket.gsd.sh can match the game. Read-only
+Gathered 2026-11-15 from the GD's Melee workspace so bracket.example.com can match the game. Read-only
 extraction; nothing here is shipped by the game.
 
 ## What it is

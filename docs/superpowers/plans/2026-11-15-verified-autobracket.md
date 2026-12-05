@@ -325,7 +325,7 @@ pub struct VerifyResult { pub outcome: ResimOutcome, pub build: String }
 ```rust
 // config.rs — TOML; every field has a serde default except to_keys
 pub struct Config { pub bind: String /*"0.0.0.0:8080"*/, pub db_path: PathBuf, pub replay_dir: PathBuf,
-    pub relay: String /*"netplay.gsd.sh:51600"*/, pub require_invite: bool, pub to_keys: Vec<String>,
+    pub relay: String /*"netplay.example.com:51600"*/, pub require_invite: bool, pub to_keys: Vec<String>,
     pub verifier_keys: Vec<String>, pub accepted_builds: Vec<String> /*empty = any*/,
     pub upload_timeout_secs: u64 /*120*/, pub strict_resim: bool, pub max_replay_bytes: usize /*16 MiB*/,
     pub verifier: VerifierConfig, pub ruleset: Ruleset }

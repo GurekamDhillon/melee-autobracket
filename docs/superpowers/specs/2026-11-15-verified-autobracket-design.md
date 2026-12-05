@@ -100,7 +100,7 @@ to the melee repo root):
   Packets `GDMR`/`GDMD` with `REG`/`JOIN`/`PEER`, a `RAND` queue, `RELAY`, and `SPEC`
   spectating. Client: `melee play --netplay host|join CODE --np-server S`
   (`rust/melee/src/play_net.rs:1195-1265`, `notes/net.md:244-255`). Configured server is
-  `netplay.gsd.sh:51600`.
+  `netplay.example.com:51600`.
 - **Direct connect, no rendezvous:** `--netplay host [--np-port 51500]` /
   `--netplay join ADDR[:PORT]` (`play_net.rs:1238-1255`).
 - **Slippi protocol also present:** ENet plus Slippi messages (`rust/melee_net/src/slippi.rs`),

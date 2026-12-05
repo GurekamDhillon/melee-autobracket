@@ -18,7 +18,7 @@ How the pieces of autobracket plug together. Status as of 2026-11-16:
  └─────────────────────────────┘   │      │  │ HTTPS 443
                                    │      ▼  ▼
  ┌─ B ─────────────────────────────┼─────────────────────────────────────────┐
- │ B1 Mailu nginx front [live]  TLS for bracket. / live. / auth.gsd.sh       │
+ │ B1 Mailu nginx front [live]  TLS for bracket. / live. / auth.example.com       │
  │    strips identity headers; forward-auth only on /account, /admin [plan]  │
  │      │                │                    │                              │
  │      ▼                ▼                    ▼                              │
@@ -39,7 +39,7 @@ How the pieces of autobracket plug together. Status as of 2026-11-16:
  │    ▼                                                                      │
  │ B8 slippi-js sidecar [proto]  verified .slp → hype clips + player stats   │
  │                                                                           │
- │ B6 MediaMTX [live]  SRT in :8890 → WebRTC out at live.gsd.sh/melee/       │
+ │ B6 MediaMTX [live]  SRT in :8890 → WebRTC out at live.example.com/melee/       │
  │      ▲          └────────────► embedded on /stream page [wip]             │
  └──────┼───────────────────────────────────┬────────────────────────────────┘
         │ SRT stream                        │ render job queue [plan]
@@ -65,7 +65,7 @@ How the pieces of autobracket plug together. Status as of 2026-11-16:
    (browser sources, live data)               ▲   │
                                               │   │ one SRT upload
  C5 producer [plan] ── obs-websocket v5 ──────┘   ▼
-   (local on desktop; watches B2 for           B6 MediaMTX ──► WebRTC on live.gsd.sh
+   (local on desktop; watches B2 for           B6 MediaMTX ──► WebRTC on live.example.com
     "set live / set done", switches scenes)        └──► restream RTMP → Twitch / YouTube
 ```
 

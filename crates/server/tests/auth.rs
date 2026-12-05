@@ -60,7 +60,7 @@ async fn player_count(app: &TestApp, tag: &str) -> i64 {
 async fn register_ok() {
     let app = TestApp::spawn(|_| {}).await;
     let sk = new_key();
-    let res = signed_register(&app, &sk, now(), &reg("Mango", None))
+    let res = signed_register(&app, &sk, now(), &reg("Maple", None))
         .send()
         .await
         .unwrap();
@@ -71,7 +71,7 @@ async fn register_ok() {
         .await
         .unwrap();
     assert_eq!(key, hex::encode(sk.verifying_key().to_bytes()));
-    assert_eq!(tag, "Mango");
+    assert_eq!(tag, "Maple");
 }
 
 #[tokio::test]
@@ -80,19 +80,19 @@ async fn unsigned_is_401() {
     let res = reqwest::Client::new()
         .post(format!("{}/v1/players", app.url))
         .header("content-type", "application/json")
-        .body(reg("Mango", None))
+        .body(reg("Maple", None))
         .send()
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
-    assert_eq!(player_count(&app, "Mango").await, 0);
+    assert_eq!(player_count(&app, "Maple").await, 0);
 }
 
 #[tokio::test]
 async fn replayed_nonce_is_401() {
     let app = TestApp::spawn(|_| {}).await;
     let sk = new_key();
-    let req = signed_register(&app, &sk, now(), &reg("Mango", None));
+    let req = signed_register(&app, &sk, now(), &reg("Maple", None));
     let again = req.try_clone().unwrap();
     assert_eq!(req.send().await.unwrap().status(), StatusCode::CREATED);
     assert_eq!(
@@ -104,12 +104,12 @@ async fn replayed_nonce_is_401() {
 #[tokio::test]
 async fn stale_time_is_401() {
     let app = TestApp::spawn(|_| {}).await;
-    let res = signed_register(&app, &new_key(), now() - 121, &reg("Mango", None))
+    let res = signed_register(&app, &new_key(), now() - 121, &reg("Maple", None))
         .send()
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
-    assert_eq!(player_count(&app, "Mango").await, 0);
+    assert_eq!(player_count(&app, "Maple").await, 0);
 }
 
 #[tokio::test]
@@ -155,17 +155,17 @@ async fn bad_tag_400_dup_tag_409() {
 
     // The same key under a new tag.
     let sk = new_key();
-    let res = signed_register(&app, &sk, now(), &reg("Armada", None))
+    let res = signed_register(&app, &sk, now(), &reg("Arbour", None))
         .send()
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::CREATED);
-    let res = signed_register(&app, &sk, now(), &reg("Armada2", None))
+    let res = signed_register(&app, &sk, now(), &reg("Arbour2", None))
         .send()
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::CONFLICT);
-    assert_eq!(player_count(&app, "Armada2").await, 0);
+    assert_eq!(player_count(&app, "Arbour2").await, 0);
 }
 
 #[tokio::test]
@@ -176,20 +176,20 @@ async fn invite_required() {
         .await
         .unwrap();
 
-    let none = signed_register(&app, &new_key(), now(), &reg("Mango", None))
+    let none = signed_register(&app, &new_key(), now(), &reg("Maple", None))
         .send()
         .await
         .unwrap();
     assert_eq!(none.status(), StatusCode::FORBIDDEN);
 
-    let unknown = signed_register(&app, &new_key(), now(), &reg("Mango", Some("nope")))
+    let unknown = signed_register(&app, &new_key(), now(), &reg("Maple", Some("nope")))
         .send()
         .await
         .unwrap();
     assert_eq!(unknown.status(), StatusCode::FORBIDDEN);
 
     let sk = new_key();
-    let valid = signed_register(&app, &sk, now(), &reg("Mango", Some("good-code")))
+    let valid = signed_register(&app, &sk, now(), &reg("Maple", Some("good-code")))
         .send()
         .await
         .unwrap();
@@ -201,12 +201,12 @@ async fn invite_required() {
             .unwrap();
     assert_eq!(used_by, Some(hex::encode(sk.verifying_key().to_bytes())));
 
-    let reused = signed_register(&app, &new_key(), now(), &reg("Armada", Some("good-code")))
+    let reused = signed_register(&app, &new_key(), now(), &reg("Arbour", Some("good-code")))
         .send()
         .await
         .unwrap();
     assert_eq!(reused.status(), StatusCode::FORBIDDEN);
-    assert_eq!(player_count(&app, "Armada").await, 0);
+    assert_eq!(player_count(&app, "Arbour").await, 0);
 }
 
 /// Every route but replay upload takes at most 64 KiB, whatever `max_replay_bytes` is.
@@ -251,9 +251,9 @@ async fn rate_limited() {
 #[tokio::test]
 async fn testkit_player_registers_and_signs() {
     let app = TestApp::spawn(|_| {}).await;
-    let p = app.player("Zain").await;
-    assert_eq!(p.tag, "Zain");
-    assert_eq!(player_count(&app, "Zain").await, 1);
+    let p = app.player("Zest").await;
+    assert_eq!(p.tag, "Zest");
+    assert_eq!(player_count(&app, "Zest").await, 1);
     assert_eq!(p.get("/v1/events").await.status(), StatusCode::OK);
 }
 
@@ -288,10 +288,10 @@ async fn extractors_enforce_roles() {
         }
     };
 
-    let registered = app.player("Mango").await;
+    let registered = app.player("Maple").await;
     assert_eq!(
         call(registered.sk.clone(), "/p").await,
-        (StatusCode::OK, "Mango:3".into())
+        (StatusCode::OK, "Maple:3".into())
     );
     assert_eq!(
         call(new_key(), "/p").await,
@@ -447,7 +447,7 @@ fn head_with_huge_body(sk: &SigningKey, method: &str, path: &str, time: i64) -> 
 #[tokio::test]
 async fn refused_before_reading_the_body() {
     let app = TestApp::spawn(|_| {}).await;
-    let player = app.player("Mango").await;
+    let player = app.player("Maple").await;
     let event = app.create_event(bracket::Format::SingleElim).await;
     let wait = Duration::from_secs(5);
 
@@ -526,7 +526,7 @@ async fn refused_before_reading_the_body() {
 async fn skewed_time_is_401_naming_the_clock() {
     let app = TestApp::spawn(|_| {}).await;
     for time in [now() - 130, now() + 130] {
-        let res = signed_register(&app, &new_key(), time, &reg("Mango", None))
+        let res = signed_register(&app, &new_key(), time, &reg("Maple", None))
             .send()
             .await
             .unwrap();
@@ -537,14 +537,14 @@ async fn skewed_time_is_401_naming_the_clock() {
             serde_json::json!({"error": "clock skew: your clock differs from the server's by more than 120 seconds"})
         );
     }
-    assert_eq!(player_count(&app, "Mango").await, 0);
+    assert_eq!(player_count(&app, "Maple").await, 0);
 }
 
 /// The signature covers the query string.
 #[tokio::test]
 async fn altered_query_is_401() {
     let app = TestApp::spawn(|_| {}).await;
-    let p = app.player("Mango").await;
+    let p = app.player("Maple").await;
     let h = sign_request(&p.sk, "GET", "/v1/me/next?event=1", now(), b"");
     let res = reqwest::Client::new()
         .get(format!("{}/v1/me/next?event=2", app.url))
@@ -572,7 +572,7 @@ async fn expired_nonces_are_forgotten() {
             .await
             .unwrap();
     }
-    let res = signed_register(&app, &new_key(), now(), &reg("Mango", None))
+    let res = signed_register(&app, &new_key(), now(), &reg("Maple", None))
         .send()
         .await
         .unwrap();
@@ -589,7 +589,7 @@ async fn expired_nonces_are_forgotten() {
 #[tokio::test]
 async fn slow_body_times_out() {
     let app = TestApp::spawn(|_| {}).await;
-    let body = reg("Mango", None);
+    let body = reg("Maple", None);
     let h = sign_request(&app.to, "POST", "/v1/players", now(), &body);
     let head = format!(
         "POST /v1/players HTTP/1.1\r\nhost: test\r\ncontent-length: {}\r\nx-ab-key: {}\r\n\
@@ -654,7 +654,7 @@ async fn connection_limit() {
 #[tokio::test]
 async fn every_error_is_json() {
     let app = TestApp::spawn(|_| {}).await;
-    let p = app.player("Mango").await;
+    let p = app.player("Maple").await;
     let client = reqwest::Client::new();
     let mut cases = vec![
         (

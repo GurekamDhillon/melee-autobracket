@@ -381,11 +381,11 @@ mod tests {
 
     #[test]
     fn summaries_order_ignores_case() {
-        let players = vec!["zain".to_owned(), "Armada".to_owned(), "mango".to_owned()];
+        let players = vec!["zest".to_owned(), "Arbour".to_owned(), "maple".to_owned()];
         let got: Vec<String> = player_summaries(&players, &[])
             .into_iter()
             .map(|p| p.tag)
             .collect();
-        assert_eq!(got, vec!["Armada", "mango", "zain"]);
+        assert_eq!(got, vec!["Arbour", "maple", "zest"]);
     }
 }

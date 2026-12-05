@@ -49,11 +49,11 @@ async fn win_set(app: &TestApp, event: i64, set: u32, players: &[TestPlayer], wi
     }
 }
 
-/// Registers Mango, Armada, Zain and Cody (seeds 0..4), starts a single-elimination event
+/// Registers Maple, Arbour, Zest and Cody (seeds 0..4), starts a single-elimination event
 /// and plays every set out with slot 0 winning. Returns the event and the players.
 async fn played_out_se4(app: &TestApp) -> (i64, Vec<TestPlayer>) {
     let mut players = Vec::new();
-    for tag in ["Mango", "Armada", "Zain", "Cody"] {
+    for tag in ["Maple", "Arbour", "Zest", "Cody"] {
         players.push(app.player(tag).await);
     }
     let refs: Vec<&TestPlayer> = players.iter().collect();
@@ -95,10 +95,10 @@ async fn history_lists_complete_events_with_placings() {
     assert_eq!(h[0].summary.entrants, 4);
     let places: Vec<u32> = h[0].placings.iter().map(|p| p.place).collect();
     assert_eq!(places, vec![1, 2, 3, 3]);
-    assert_eq!(h[0].placings[0].tag, "Mango"); // seed 1 won every set as slot 0
-    assert_eq!(h[0].placings[1].tag, "Armada");
+    assert_eq!(h[0].placings[0].tag, "Maple"); // seed 1 won every set as slot 0
+    assert_eq!(h[0].placings[1].tag, "Arbour");
     // Ties are ordered by seed.
-    assert_eq!(h[0].placings[2].tag, "Zain");
+    assert_eq!(h[0].placings[2].tag, "Zest");
     assert_eq!(h[0].placings[3].tag, "Cody");
 }
 
@@ -112,7 +112,7 @@ async fn history_is_newest_first() {
     let h: Vec<EventResult> = get_json(&app, "/v1/history").await;
     let ids: Vec<i64> = h.iter().map(|r| r.summary.id).collect();
     assert_eq!(ids, vec![second, first]);
-    assert_eq!(h[0].placings[0].tag, "Armada");
+    assert_eq!(h[0].placings[0].tag, "Arbour");
 }
 
 /// `?limit=N` keeps the newest N complete events; the default is every one; 1..=100 only.
@@ -159,13 +159,13 @@ async fn players_index_counts_events_titles_and_sets() {
     app.player("Idle").await;
     let players: Vec<PlayerSummary> = get_json(&app, "/v1/players").await;
     let tags: Vec<&str> = players.iter().map(|p| p.tag.as_str()).collect();
-    assert_eq!(tags, vec!["Armada", "Cody", "Idle", "Mango", "Zain"]);
+    assert_eq!(tags, vec!["Arbour", "Cody", "Idle", "Maple", "Zest"]);
     let by_tag = |tag: &str| players.iter().find(|p| p.tag == tag).unwrap();
-    let mango = by_tag("Mango");
-    assert_eq!((mango.events, mango.titles, mango.sets), (1, 1, [2, 0]));
-    let armada = by_tag("Armada");
-    assert_eq!((armada.events, armada.titles, armada.sets), (1, 0, [1, 1]));
-    for third in ["Zain", "Cody"] {
+    let maple = by_tag("Maple");
+    assert_eq!((maple.events, maple.titles, maple.sets), (1, 1, [2, 0]));
+    let arbour = by_tag("Arbour");
+    assert_eq!((arbour.events, arbour.titles, arbour.sets), (1, 0, [1, 1]));
+    for third in ["Zest", "Cody"] {
         let p = by_tag(third);
         assert_eq!((p.events, p.titles, p.sets), (1, 0, [0, 1]), "{third}");
     }
@@ -177,8 +177,8 @@ async fn players_index_counts_events_titles_and_sets() {
 async fn player_profile_has_events_and_head_to_head() {
     let app = TestApp::spawn(|_| {}).await;
     let (event, _) = played_out_se4(&app).await;
-    let profile: PlayerProfile = get_json(&app, "/v1/players/mango").await;
-    assert_eq!(profile.tag, "Mango", "the canonical spelling");
+    let profile: PlayerProfile = get_json(&app, "/v1/players/maple").await;
+    assert_eq!(profile.tag, "Maple", "the canonical spelling");
     assert!(
         (profile.since - now_unix()).abs() < 60,
         "since {} is now",
@@ -199,7 +199,7 @@ async fn player_profile_has_events_and_head_to_head() {
         .collect();
     assert_eq!(
         h2h,
-        vec![("Armada", [1, 0], [2, 0]), ("Cody", [1, 0], [2, 0])]
+        vec![("Arbour", [1, 0], [2, 0]), ("Cody", [1, 0], [2, 0])]
     );
 
     // The loser's side of the same sets.
@@ -209,7 +209,7 @@ async fn player_profile_has_events_and_head_to_head() {
     assert_eq!(cody.events[0].sets, [0, 1]);
     assert_eq!(cody.events[0].games, [0, 2]);
     assert_eq!(cody.head_to_head.len(), 1);
-    assert_eq!(cody.head_to_head[0].tag, "Mango");
+    assert_eq!(cody.head_to_head[0].tag, "Maple");
     assert_eq!(cody.head_to_head[0].sets, [0, 1]);
     assert_eq!(cody.head_to_head[0].games, [0, 2]);
 
@@ -241,7 +241,7 @@ async fn running_event_appears_in_the_profile_without_a_place() {
 async fn awarded_sets_count_as_sets_without_games() {
     let app = TestApp::spawn(|_| {}).await;
     let mut players = Vec::new();
-    for tag in ["Mango", "Armada", "Zain", "Cody"] {
+    for tag in ["Maple", "Arbour", "Zest", "Cody"] {
         players.push(app.player(tag).await);
     }
     let refs: Vec<&TestPlayer> = players.iter().collect();

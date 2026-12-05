@@ -38,7 +38,7 @@ async fn upgrade_keeps_case_variant_tags_and_refuses_new_ones() {
         &path,
         &[
             "INSERT INTO players (key, tag, created_at) VALUES
-             ('k-mango', 'mango', 1), ('k-MANGO', 'MANGO', 2), ('k-Mango', 'Mango', 2),
+             ('k-maple', 'maple', 1), ('k-MAPLE', 'MAPLE', 2), ('k-Maple', 'Maple', 2),
              ('k-bob', 'Bob', 1)",
             "INSERT INTO sets (event_id, set_id, state, room_code, wins0, wins1)
              VALUES (1, 0, 'ready', 'AB12', 0, 0)",
@@ -56,10 +56,10 @@ async fn upgrade_keeps_case_variant_tags_and_refuses_new_ones() {
     assert_eq!(
         rows,
         vec![
-            ("MANGO".into(), 1),
-            ("Mango".into(), 1),
+            ("MAPLE".into(), 1),
+            ("Maple".into(), 1),
             ("Bob".into(), 0),
-            ("mango".into(), 0), // the earliest registered
+            ("maple".into(), 0), // the earliest registered
         ]
     );
     let posted: Option<i64> = sqlx::query_scalar("SELECT room_posted_at FROM sets")
@@ -69,7 +69,7 @@ async fn upgrade_keeps_case_variant_tags_and_refuses_new_ones() {
     assert_eq!(posted, None);
 
     // The index still refuses any new case variant, of a duplicated tag or another.
-    for tag in ["MaNgO", "BOB"] {
+    for tag in ["MaPlE", "BOB"] {
         let err = sqlx::query("INSERT INTO players (key, tag, created_at) VALUES (?, ?, 3)")
             .bind(format!("new-{tag}"))
             .bind(tag)
@@ -96,10 +96,10 @@ async fn upgrade_keeps_case_variant_tags_and_refuses_new_ones() {
 #[tokio::test]
 async fn registration_refuses_a_case_variant() {
     let app = TestApp::spawn(|_| {}).await;
-    app.player("Mango").await;
+    app.player("Maple").await;
     let sk = SigningKey::generate(&mut rand::rngs::OsRng);
     let body = serde_json::to_vec(&RegisterReq {
-        tag: "mANGO".into(),
+        tag: "mAPLE".into(),
         invite: None,
     })
     .unwrap();

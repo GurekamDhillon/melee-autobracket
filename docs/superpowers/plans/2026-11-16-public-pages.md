@@ -27,7 +27,7 @@
 1. **A description with bidirectional controls, a newline, or 281 characters** — expected: 400 naming `description`; a 280-character one with accented letters is stored as sent. (Task 1)
 2. **History and records for an event decided by awards (0-0 sets)** — expected: full placings, set counts include the awarded sets, game counts stay 0; a running event never appears in history. (Task 3)
 3. **`/events/0`, `/events/99999`, `/events/-1`, `/events/abc`** — expected: 404 or 400 JSON `{"error": …}`, never a 500 or an HTML page for a missing event. (Task 4)
-4. **`/players/MANGO`, `/players/Ma%6Ego`, `/players/..%2Fetc`** — expected: the first two serve the profile page (the JSON shows the canonical tag `Mango`), the third is a 404 JSON. (Task 7)
+4. **`/players/MAPLE`, `/players/Ma%70le`, `/players/..%2Fetc`** — expected: the first two serve the profile page (the JSON shows the canonical tag `Maple`), the third is a 404 JSON. (Task 7)
 5. **`stream_url` with a port and a path** — expected: `/stream`'s `frame-src` is the origin only (`https://live.example.org:8889`), `/v1/stream` returns the full URL, no other page's CSP mentions it. (Task 8)
 6. **A portrait phone (400 px) opening a double-elimination bracket** — expected: rounds stacked, no horizontal page scroll, the layout toggle remembered across reloads even where storage throws, "Jump to live" present while a set is ready. (Task 5)
 
@@ -219,7 +219,7 @@ git commit -m "bracket: placings from a complete bracket, ties share a place"
 - Produces (server, `results.rs`): `pub struct LoadedEvent { pub summary: EventSummary, pub tags: Vec<String>, pub bracket: Option<Bracket>, pub scores: HashMap<u32, [u8; 2]> }`; `pub async fn load_events(db: &SqlitePool) -> Result<Vec<LoadedEvent>, ApiError>` (one deferred transaction: all events, all entrants joined to tags ordered by seed, all sets; oldest event first); `pub fn placings(ev: &LoadedEvent) -> Vec<Placing>` (empty unless complete; ordered by place then seed); `pub fn player_summaries(players: &[(String)], events: &[LoadedEvent]) -> Vec<PlayerSummary>` (every registered tag, ordered by tag ignoring case); `pub fn player_profile(tag: &str, since: i64, events: &[LoadedEvent]) -> PlayerProfile` (events newest first; head-to-head by sets played desc, then tag). Tag comparison inside uses the canonical tag strings from `tags` (exact), since `tags` come from the same `players` rows.
 - Produces (routes): `GET /v1/history`, `GET /v1/players`, `GET /v1/players/{tag}` (404 `no such player`; lookup `SELECT tag, created_at FROM players WHERE tag = ? COLLATE NOCASE ORDER BY tag = ? DESC, tag_case_duplicate LIMIT 1`).
 
-- [ ] **Step 1: Write the failing tests** in `crates/server/tests/results.rs`. Helper `async fn win_set(app: &TestApp, event: i64, set: u32, players: &[TestPlayer], winner_slot: u8)`: GET `/v1/events/{event}` as `EventView`, take `bracket.sets[set].slots` → entrant ids → `view.tags` → the `TestPlayer` with that tag; call `testkit::play_game(app, event, set, n, host, guest, winner_slot + 1)` for `n` in 1..=2 (default best of 3). Helper `async fn played_out_se4(app) -> (i64, Vec<TestPlayer>)`: players `Mango`, `Armada`, `Zain`, `Cody` via `app.player`, `app.started_event(Format::SingleElim, &refs)`, then for every `Ready` set (re-read the view each round) `win_set(.., 0)` until `summary.state == "complete"`.
+- [ ] **Step 1: Write the failing tests** in `crates/server/tests/results.rs`. Helper `async fn win_set(app: &TestApp, event: i64, set: u32, players: &[TestPlayer], winner_slot: u8)`: GET `/v1/events/{event}` as `EventView`, take `bracket.sets[set].slots` → entrant ids → `view.tags` → the `TestPlayer` with that tag; call `testkit::play_game(app, event, set, n, host, guest, winner_slot + 1)` for `n` in 1..=2 (default best of 3). Helper `async fn played_out_se4(app) -> (i64, Vec<TestPlayer>)`: players `Maple`, `Arbour`, `Zest`, `Cody` via `app.player`, `app.started_event(Format::SingleElim, &refs)`, then for every `Ready` set (re-read the view each round) `win_set(.., 0)` until `summary.state == "complete"`.
 
 ```rust
 #[tokio::test] async fn empty_server_has_empty_history_and_players() { /* GET /v1/history == [] ; GET /v1/players == [] */ }
@@ -234,19 +234,19 @@ async fn history_lists_complete_events_with_placings() {
     assert_eq!(h[0].summary.id, event);
     let places: Vec<u32> = h[0].placings.iter().map(|p| p.place).collect();
     assert_eq!(places, vec![1, 2, 3, 3]);
-    assert_eq!(h[0].placings[0].tag, "Mango"); // seed 1 won every set as slot 0
+    assert_eq!(h[0].placings[0].tag, "Maple"); // seed 1 won every set as slot 0
 }
 
 #[tokio::test]
 async fn players_index_counts_events_titles_and_sets() {
     // after played_out_se4 plus a registered "Idle" who never entered:
-    // 5 players ordered Armada, Cody, Idle, Mango, Zain; Mango: events 1, titles 1, sets [2, 0];
+    // 5 players ordered Arbour, Cody, Idle, Maple, Zest; Maple: events 1, titles 1, sets [2, 0];
     // Idle: events 0, titles 0, sets [0, 0]; the two 3rd-placers: sets [0, 1].
 }
 
 #[tokio::test]
 async fn player_profile_has_events_and_head_to_head() {
-    // GET /v1/players/mango (lower case) -> 200, tag == "Mango", since within a minute of now,
+    // GET /v1/players/maple (lower case) -> 200, tag == "Maple", since within a minute of now,
     // events.len() == 1, events[0].place == Some(1), events[0].seed == 0, games == [4, 0], sets == [2, 0];
     // head_to_head has 2 opponents, each sets [1, 0], games [2, 0], ordered by tag;
     // GET /v1/players/nobody -> 404 JSON {"error": "no such player"}.
@@ -304,7 +304,7 @@ git commit -m "api: history, players index and player profile from bracket resul
 - Produces (`site.js`, global `const AB = (function () { … return {…}; })();`): `el(tag, cls, text)`, `icon(name)`, `getJson(path)`, `setNotice(id, text)`, `STATE_LABEL`, `FORMAT_LABEL`, `ROUND_NAMES`, `roundName(side, round, last, format)`, `sideRounds(bracket, side)`, `slotEntrant`, `doneWinner`, `isHidden`, `fmtWhen(unix) -> { abs: string, rel: string, iso: string }` (`toLocaleString(undefined, { dateStyle: "full", timeStyle: "short" })`; rel: "in N days/hours/minutes", "today at HH:MM", "N hours ago"), `fmtDate(unix)` (`dateStyle: "medium"`), `ordinal(n)` ("1st", "2nd", "3rd", "4th", "11th", "21st"), `eventHref(id)`, `playerHref(tag)` (`"/players/" + encodeURIComponent(tag)`), `poll(fn, ms)` (runs `fn` now, every `ms`, and on `visibilitychange` to visible; one in flight at a time), `markNav()` (sets `aria-current="page"` on the nav link whose `href` equals `location.pathname`, or `/events` prefix → none), `howToEnter(eventId)` (a `.howto` sticker with two `<code>` lines: `autobracket-client register --server <location.origin> --tag YOURTAG` and `autobracket-client signup <eventId>`, built with `el`).
 - Produces (`site.css`): the whole current `<style>` of `bracket.html` plus `.nav` (a row of pill stickers, wrapping; `[aria-current="page"]` in the sunny accent), `.cards`/`.card` (sticker list, `grid-template-columns: repeat(auto-fill, minmax(min(18rem, 100%), 1fr))`), `.rows`/`.row-line` (list rows for tables: `grid-template-columns: minmax(0, 1fr) repeat(var(--cols, 3), auto)`), `.podium`, `.howto code` (block, ink on cream, `overflow-x: auto`), `.player` (the 16:9 frame: `aspect-ratio: 16 / 9; width: 100%`), `.filter` (the search input styled as the select is). Reduced-motion block stays last and global.
 
-- [ ] **Step 1: Rewrite the tests** in `crates/server/tests/view.rs`. Replace `fetch_root` with `async fn fetch(app: &TestApp, path: &str) -> reqwest::Response` and add `async fn all_pages(app: &TestApp) -> Vec<String>`: creates an event via `app.create_event(Format::SingleElim)`, registers `app.player("Mango")`, returns `["/", "/events/{id}"]` (later tasks append). Tests (keep the fonts, 404-font, config and documented-routes tests as they are, pointed at `fetch`):
+- [ ] **Step 1: Rewrite the tests** in `crates/server/tests/view.rs`. Replace `fetch_root` with `async fn fetch(app: &TestApp, path: &str) -> reqwest::Response` and add `async fn all_pages(app: &TestApp) -> Vec<String>`: creates an event via `app.create_event(Format::SingleElim)`, registers `app.player("Maple")`, returns `["/", "/events/{id}"]` (later tasks append). Tests (keep the fonts, 404-font, config and documented-routes tests as they are, pointed at `fetch`):
 
 ```rust
 #[tokio::test] async fn pages_serve_html() { /* every page: 200, text/html, body contains "<title>", exactly one "<script>" and one "<style>" */ }
@@ -469,16 +469,16 @@ git commit -m "pages: schedule and history"
 - Consumes: `/v1/players`, `/v1/players/{tag}` (Task 3); `AB.playerHref`, `AB.ordinal`, `AB.fmtDate`, `.rows`, `.filter`.
 - Produces: `GET /players`, `GET /players/{tag}` (404 `no such player` with the Task 3 lookup; the page's script takes the tag from `decodeURIComponent(location.pathname.slice("/players/".length))` and shows the canonical tag the JSON returns).
 
-- [ ] **Step 1: Extend the tests.** `all_pages` adds `"/players"` and `"/players/Mango"`. Add:
+- [ ] **Step 1: Extend the tests.** `all_pages` adds `"/players"` and `"/players/Maple"`. Add:
 
 ```rust
 #[tokio::test] async fn player_page_matches_tag_in_any_case_and_rejects_unknown() {
-    // /players/MANGO -> 200 HTML; /players/Ma%6Ego -> 200 HTML; /players/nobody -> 404 JSON "no such player";
+    // /players/MAPLE -> 200 HTML; /players/Ma%70le -> 200 HTML; /players/nobody -> 404 JSON "no such player";
     // /players/..%2Fetc -> 404 JSON
 }
 #[tokio::test] async fn players_pages_fetch_their_data() {
     // /players body contains "/v1/players", `type="search"`, "No players yet";
-    // /players/Mango body contains "/v1/players/", "Head to head", "playing since"
+    // /players/Maple body contains "/v1/players/", "Head to head", "playing since"
 }
 ```
 

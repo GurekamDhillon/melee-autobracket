@@ -81,7 +81,7 @@ async fn sign_up_n(app: &TestApp, event: i64, n: usize) -> Vec<TestPlayer> {
 #[tokio::test]
 async fn create_requires_to() {
     let app = TestApp::spawn(|_| {}).await;
-    let p = app.player("Mango").await;
+    let p = app.player("Maple").await;
     let res = p
         .post_json("/v1/admin/events", &create_req(Format::DoubleElim))
         .await;
@@ -246,7 +246,7 @@ async fn start_by_player_is_403_and_unknown_event_is_404() {
 async fn duplicate_signup_is_409() {
     let app = TestApp::spawn(|_| {}).await;
     let event = create_event(&app, Format::DoubleElim).await;
-    let p = app.player("Mango").await;
+    let p = app.player("Maple").await;
     assert_eq!(signup(&p, event, "b1").await.status(), StatusCode::CREATED);
     assert_eq!(signup(&p, event, "b1").await.status(), StatusCode::CONFLICT);
     let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM entrants WHERE event_id = ?")
@@ -274,7 +274,7 @@ async fn signup_after_start_is_409() {
 async fn unaccepted_build_is_403() {
     let app = TestApp::spawn(|c| c.accepted_builds = vec!["b1".into()]).await;
     let event = create_event(&app, Format::DoubleElim).await;
-    let p = app.player("Mango").await;
+    let p = app.player("Maple").await;
 
     let res = signup(&p, event, "b2").await;
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
@@ -299,14 +299,14 @@ async fn a_version_only_accepted_build_matches_at_signup() {
     let app = TestApp::spawn(|c| c.accepted_builds = vec![version.into()]).await;
     let event = create_event(&app, Format::DoubleElim).await;
 
-    let p = app.player("Mango").await;
+    let p = app.player("Maple").await;
     let build = format!("{version}+0123456789ab");
     assert_eq!(
         signup(&p, event, &build).await.status(),
         StatusCode::CREATED
     );
 
-    let other = app.player("Armada").await;
+    let other = app.player("Arbour").await;
     let res = signup(&other, event, "melee (rust) 0.2.0+0123456789ab").await;
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
     let body: Value = res.json().await.unwrap();
@@ -344,7 +344,7 @@ async fn full_event_refuses_signup() {
     .await
     .unwrap();
 
-    let p = app.player("Mango").await;
+    let p = app.player("Maple").await;
     let res = signup(&p, event, "b1").await;
     assert_eq!(res.status(), StatusCode::CONFLICT);
     let body: Value = res.json().await.unwrap();
@@ -481,7 +481,7 @@ async fn schedule_rejects_bad_values() {
     let res = schedule(&app, 999, &json!({"starts_at": 1})).await;
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
 
-    let p = app.player("Mango").await;
+    let p = app.player("Maple").await;
     let res = p
         .post_json(
             &format!("/v1/admin/events/{event}/schedule"),
