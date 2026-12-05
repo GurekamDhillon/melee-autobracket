@@ -19,11 +19,17 @@ const TEXT2: &str = "#8a93a6";
 const MUTED: &str = "#6b7480";
 const ACCENT: &str = "#ff5a36";
 
-/// The bundled faces, as their name tables call them.
-const DISPLAY: &str = "Bricolage Grotesque 96pt ExtraBold";
-const SANS: &str = "Autobracket Text";
-const DISPLAY_TTF: &[u8] = include_bytes!("../../assets/fonts/raster/bricolage-grotesque-800.ttf");
-const SANS_TTF: &[u8] = include_bytes!("../../assets/fonts/raster/autobracket-text-700.ttf");
+/// The bundled faces (the site's), as their name tables call them.
+const DISPLAY: &str = "Barlow Condensed";
+const MONO: &str = "Hasklig";
+const SANS: &str = "Inter";
+const FACES: [&[u8]; 5] = [
+    include_bytes!("../../assets/fonts/raster/barlow-condensed-700.ttf"),
+    include_bytes!("../../assets/fonts/raster/hasklig-400.ttf"),
+    include_bytes!("../../assets/fonts/raster/hasklig-500.ttf"),
+    include_bytes!("../../assets/fonts/raster/inter-400.ttf"),
+    include_bytes!("../../assets/fonts/raster/inter-600.ttf"),
+];
 
 /// Display names longer than this are cut before layout (and then fitted with an ellipsis).
 const MAX_NAME: usize = 64;
@@ -75,8 +81,9 @@ fn fontdb() -> Arc<usvg::fontdb::Database> {
     static DB: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
     DB.get_or_init(|| {
         let mut db = usvg::fontdb::Database::new();
-        db.load_font_data(DISPLAY_TTF.to_vec());
-        db.load_font_data(SANS_TTF.to_vec());
+        for face in FACES {
+            db.load_font_data(face.to_vec());
+        }
         Arc::new(db)
     })
     .clone()
@@ -114,30 +121,31 @@ struct Font {
     upper: bool,
 }
 
-/// The viewer's display face: heavy, uppercase.
+/// The viewer's display face: Barlow Condensed 700, uppercase.
 const DISP: Font = Font {
     family: DISPLAY,
-    weight: 800,
+    weight: 700,
     spacing: 0.0,
     upper: true,
 };
-/// The viewer's small uppercase labels.
+/// The viewer's small uppercase labels (mono, as `.rc-label`).
 const LABEL: Font = Font {
-    family: SANS,
-    weight: 700,
+    family: MONO,
+    weight: 500,
     spacing: 0.12,
     upper: true,
 };
-/// Plain text: chips, footers, the credit.
+/// Plain text: chips and footers.
 const PLAIN: Font = Font {
     family: SANS,
-    weight: 700,
+    weight: 600,
     spacing: 0.0,
     upper: false,
 };
+/// The credit, mono as on the page.
 const CREDIT_FONT: Font = Font {
-    family: SANS,
-    weight: 700,
+    family: MONO,
+    weight: 500,
     spacing: 0.04,
     upper: false,
 };
@@ -1268,20 +1276,32 @@ fn summary_panel(ctx: &ImageCtx, cards: &[&Card], s: &mut Svg, story: bool) -> O
 
 #[cfg(test)]
 mod tests {
-    /// Both embedded faces load and are picked by name (a family that fails to match falls
-    /// back to the text face silently).
+    /// The five Signal faces load under their own family names and weights, and each style
+    /// picks its face (a family that fails to match falls back to the text face silently).
     #[test]
-    fn both_faces_are_used() {
+    fn signal_faces_are_used() {
         let db = super::fontdb();
-        let families: Vec<&str> = db.faces().map(|f| f.families[0].0.as_str()).collect();
-        assert_eq!(families, [super::DISPLAY, super::SANS]);
-        let (d, t) = (
+        let mut faces: Vec<(String, u16)> = db
+            .faces()
+            .map(|f| (f.families[0].0.clone(), f.weight.0))
+            .collect();
+        faces.sort();
+        assert_eq!(
+            faces,
+            [
+                ("Barlow Condensed".to_owned(), 700),
+                ("Hasklig".to_owned(), 400),
+                ("Hasklig".to_owned(), 500),
+                ("Inter".to_owned(), 400),
+                ("Inter".to_owned(), 600),
+            ]
+        );
+        let (d, m, t) = (
             super::DISP.width(100.0, "WON"),
+            super::LABEL.width(100.0, "WON"),
             super::PLAIN.width(100.0, "WON"),
         );
-        assert!(
-            d > 0.0 && t > 0.0 && (d - t).abs() > 1.0,
-            "display {d}, text {t}"
-        );
+        assert!(d > 0.0 && m > 0.0 && t > 0.0, "display {d}, mono {m}, text {t}");
+        assert!((d - t).abs() > 1.0 && (m - t).abs() > 1.0, "display {d}, mono {m}, text {t}");
     }
 }

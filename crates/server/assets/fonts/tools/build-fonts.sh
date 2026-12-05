@@ -1,14 +1,25 @@
 #!/bin/bash
-# usage: build-fonts.sh <python> <srcdir> <outdir> <rename.py>
+# usage: build-fonts.sh <python> <srcdir> <outdir>
+# <srcdir> holds the upstream files under their upstream names (fonts/README.md, "Sources").
+# Writes the subset WOFF2 files to <outdir> and the subset TTFs to <outdir>/raster.
 set -euo pipefail
-PY="$1"; SRC="$2"; O="$3"; RENAME="$4"
-U="U+0020-007E,U+00A0-017F,U+2013,U+2014,U+2018,U+2019,U+201C,U+201D,U+2022,U+2026,U+2212"
-"$PY" -I -m fontTools varLib.instancer "$SRC/Bricolage.ttf" opsz=24 wdth=100 wght=800 -o "$O/bg-800.ttf"
-"$PY" -I -m fontTools varLib.instancer "$SRC/SourceSans3.ttf" wght=700 -o "$O/ss-700.ttf"
-"$PY" -I "$RENAME" "$O/ss-700.ttf" "$O/ss-700-renamed.ttf" "Autobracket Text" "Bold"
-for pair in "bg-800.ttf:bricolage-grotesque-800.woff2" "ss-700-renamed.ttf:autobracket-text-700.woff2"; do
-  "$PY" -I -m fontTools subset "$O/${pair%%:*}" --unicodes="$U" \
-    --layout-features=kern,mark,mkmk,ccmp,locl,tnum,lnum --no-hinting --desubroutinize \
-    --notdef-outline --name-IDs=0,1,2,3,4,5,6,13,14 --flavor=woff2 \
-    --output-file="$O/${pair##*:}"
+PY="$1"; SRC="$2"; O="$3"
+mkdir -p "$O/raster"
+# Basic Latin, Latin-1, Latin Extended-A and -B, Latin Extended Additional, general punctuation,
+# the euro and trade marks, arrows, the minus sign and the small right-pointing triangle.
+U="U+0020-007E,U+00A0-024F,U+1E00-1EFF,U+2010-2027,U+2030,U+2039,U+203A,U+20AC,U+2122,U+2190-2193,U+2212,U+25B4,U+25B8,U+25BE,U+25C2"
+for pair in \
+  "BarlowCondensed-Bold.ttf:barlow-condensed-700" \
+  "Hasklig-Regular.ttf:hasklig-400" \
+  "Hasklig-Medium.ttf:hasklig-500" \
+  "Inter-Regular.ttf:inter-400" \
+  "Inter-SemiBold.ttf:inter-600"; do
+  in="$SRC/${pair%%:*}"; out="${pair##*:}"
+  for flavor in woff2 ttf; do
+    if [ "$flavor" = woff2 ]; then dest="$O/$out.woff2"; extra="--flavor=woff2"; else dest="$O/raster/$out.ttf"; extra=""; fi
+    "$PY" -I -m fontTools subset "$in" --unicodes="$U" \
+      --layout-features=kern,mark,mkmk,ccmp,locl,tnum,lnum --no-hinting --desubroutinize \
+      --notdef-outline --name-IDs=0,1,2,3,4,5,6,13,14,16,17 $extra \
+      --output-file="$dest"
+  done
 done

@@ -1,0 +1,5 @@
+# The server inlines these files and pins them by hash in its CSP: they stay LF everywhere.
+crates/server/assets/** text eol=lf
+# Font files are binary (the rule above must not touch them).
+crates/server/assets/**/*.woff2 binary
+crates/server/assets/**/*.ttf binary

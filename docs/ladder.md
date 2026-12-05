@@ -141,6 +141,7 @@ account's Spectator ID. Its **Spectate Remote Control** feature (Launcher settin
 | Method | Path | Who | Answer |
 |---|---|---|---|
 | GET | `/ladder`, `/ladder/queue`, `/ladder/players/{id}`, `/ladder/sets/{id}` | public | pages |
+| GET | `/ladder/api/on` | public | 204 while the ladder is on (the top bar's QUEUE button) |
 | GET | `/ladder/api/leaderboard` | public | season, rated players |
 | GET | `/ladder/api/players/{account}` | public | rating, history, recent sets |
 | GET | `/ladder/api/sets/{id}` | public | set and every game with state, reason, client, replay hash |

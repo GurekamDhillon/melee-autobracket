@@ -313,8 +313,68 @@ const AB = (function () {
       const href = a.getAttribute("href");
       if (href === here) a.setAttribute("aria-current", "page");
       else if (href !== "/" && here.startsWith(href + "/")) a.setAttribute("aria-current", "true");
+      else if (alsoHere(a, here)) a.setAttribute("aria-current", "true");
       else a.removeAttribute("aria-current");
     }
+  }
+
+  // Whether `here` is one of the other sections a nav link stands for (its `data-also`, paths
+  // separated by spaces: Brackets is current on /history and on /events/N too).
+  function alsoHere(a, here) {
+    return (a.dataset.also || "").split(" ").some((p) => p !== "" && (here === p || here.startsWith(p + "/")));
+  }
+
+  // The top bar's QUEUE button shows once the ladder answers (a server without one says 404).
+  function showQueue() {
+    const q = $("nav-queue");
+    if (!q) return;
+    fetch("/ladder/api/on", { cache: "no-store" })
+      .then((res) => { if (res.ok) q.hidden = false; })
+      .catch(() => {});
+  }
+
+  // A sparkline: `points` (numbers; anything else is skipped) as one polyline, evenly spaced
+  // left to right. `opts`: width and height (80 × 18), color (currentColor), stroke (1.5), min
+  // and max (the points' own range), dot (a dot in the accent on the last point), label (its
+  // text equivalent; without one the line is decoration and hidden from assistive tech).
+  function spark(points, opts) {
+    const o = opts || {};
+    const w = o.width || 80, h = o.height || 18, sw = o.stroke || 1.5;
+    const ys = (points || []).filter((v) => typeof v === "number" && Number.isFinite(v));
+    // From the shell's template, so the page names no namespace URL; children share its namespace.
+    const svg = $("t-spark").content.firstElementChild.cloneNode(true);
+    const NS = svg.namespaceURI;
+    svg.setAttribute("viewBox", "0 0 " + w + " " + h);
+    svg.setAttribute("width", String(w));
+    svg.setAttribute("height", String(h));
+    if (o.label) {
+      svg.setAttribute("role", "img");
+      svg.setAttribute("aria-label", String(o.label));
+      svg.removeAttribute("aria-hidden");
+    }
+    if (!ys.length) return svg;
+    const lo = typeof o.min === "number" ? o.min : Math.min(...ys);
+    const hi = typeof o.max === "number" ? o.max : Math.max(...ys);
+    const pad = sw / 2 + (o.dot ? 2 : 0);
+    const x = (i) => (ys.length === 1 ? w / 2 : pad + (i * (w - 2 * pad)) / (ys.length - 1));
+    const y = (v) => (hi === lo ? h / 2 : pad + ((hi - v) * (h - 2 * pad)) / (hi - lo));
+    const line = document.createElementNS(NS, "polyline");
+    line.setAttribute("points", ys.map((v, i) => x(i).toFixed(1) + "," + y(v).toFixed(1)).join(" "));
+    line.setAttribute("fill", "none");
+    line.setAttribute("stroke", o.color || "currentColor");
+    line.setAttribute("stroke-width", String(sw));
+    line.setAttribute("stroke-linejoin", "round");
+    line.setAttribute("stroke-linecap", "round");
+    svg.append(line);
+    if (o.dot) {
+      const c = document.createElementNS(NS, "circle");
+      c.setAttribute("cx", x(ys.length - 1).toFixed(1));
+      c.setAttribute("cy", y(ys[ys.length - 1]).toFixed(1));
+      c.setAttribute("r", "2.5");
+      c.setAttribute("fill", "#ff5a36");
+      svg.append(c);
+    }
+    return svg;
   }
 
   // How to enter `eventId`, on a sticker: plain words for players, and the two client commands
@@ -338,7 +398,8 @@ const AB = (function () {
     slotEntrant, doneWinner, isHidden, sideRounds, liveSetLines, scoreboard,
     pill, chip, statusTag, avatar, entrantsText, nextUp,
     fmtWhen, fmtDate, knownTime, eventDate, eventHref, playerHref,
-    poll, markNav, howToEnter,
+    poll, markNav, howToEnter, spark, showQueue,
   };
 })();
 AB.markNav();
+AB.showQueue();

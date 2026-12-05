@@ -27,6 +27,7 @@ pub fn router() -> Router<AppState> {
         .route("/ladder/api/leaderboard", get(leaderboard))
         .route("/ladder/api/players/{id}", get(player))
         .route("/ladder/api/sets/{id}", get(set))
+        .route("/ladder/api/on", get(on))
         .route("/ladder/api/me", get(me))
         .route("/ladder/api/link", post(link))
         .route("/ladder/api/queue", get(queue_status).post(join).delete(leave))
@@ -50,6 +51,13 @@ fn cfg(state: &AppState) -> Result<&super::LadderConfig, ApiError> {
 async fn page_if(State(state): State<AppState>, name: &'static str) -> Result<Response, ApiError> {
     cfg(&state)?;
     Ok(page(name))
+}
+
+/// `GET /ladder/api/on`: 204 while a ladder is configured (404 otherwise, like every route
+/// here). The shell asks it whether to show the QUEUE button.
+async fn on(State(state): State<AppState>) -> Result<StatusCode, ApiError> {
+    cfg(&state)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Serialize)]

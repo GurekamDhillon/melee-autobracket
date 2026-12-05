@@ -51,6 +51,19 @@ async fn main() {
         exec(db, &format!("INSERT INTO accounts (id, sub, created_at, last_seen_at) VALUES ({id}, '{sub}', 1, 1)")).await;
         exec(db, &format!("INSERT INTO players (key, tag, created_at, account_id) VALUES ('k{id}', '{tag}', 1, {id})")).await;
     }
+    // Linked and rated, so the leaderboard and the ladder player pages have rows (made-up codes).
+    for (id, rating, wins, losses) in [(1, 1642.0, 7, 3), (2, 1874.0, 6, 4), (3, 1912.0, 8, 2)] {
+        exec(db, &format!("INSERT INTO ladder_links (account_id, code, linked_at, verified_at) VALUES ({id}, 'TEST-{id}', 1, 1)")).await;
+        exec(
+            db,
+            &format!(
+                "INSERT INTO ladder_ratings (account_id, season_id, rating, rd, vol, sets, wins, losses, rated_at)
+                 VALUES ({id}, 1, {rating}, 60.0, 0.06, {}, {wins}, {losses}, 1)",
+                wins + losses
+            ),
+        )
+        .await;
+    }
     exec(
         db,
         "INSERT INTO ladder_sets (id, season_id, a, b, code_a, code_b, best_of, state, wins_a, wins_b,

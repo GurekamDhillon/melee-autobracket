@@ -213,6 +213,24 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 
+/// Standard base64 (with padding) back to bytes.
+fn base64_decode(text: &str) -> Vec<u8> {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = Vec::new();
+    let (mut acc, mut bits) = (0u32, 0);
+    for c in text.bytes().filter(|&c| c != b'=') {
+        let v = ALPHABET.iter().position(|&a| a == c).expect("base64") as u32;
+        acc = (acc << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    out
+}
+
 /// The text between the page's `<tag>` and `</tag>`.
 fn inline_block<'a>(page: &'a str, tag: &str) -> &'a str {
     let open = format!("<{tag}>");
@@ -543,12 +561,25 @@ fn font_paths(page: &str) -> Vec<&str> {
         .collect()
 }
 
+/// Every `url(/assets/fonts/…)` the assembled stylesheet asks for is served: the five Signal
+/// faces (Barlow Condensed 700, Hasklig 400 and 500, Inter 400 and 600), as WOFF2.
 #[tokio::test]
-async fn page_fonts_are_served() {
+async fn every_font_url_is_served() {
     let app = TestApp::spawn(|_| {}).await;
     let page = fetch(&app, "/").await.text().await.unwrap();
-    let paths = font_paths(&page);
-    assert_eq!(paths.len(), 2, "one file per typeface: {paths:?}");
+    let mut paths = font_paths(&page);
+    paths.sort_unstable();
+    assert_eq!(
+        paths,
+        [
+            "/assets/fonts/barlow-condensed-700.woff2",
+            "/assets/fonts/hasklig-400.woff2",
+            "/assets/fonts/hasklig-500.woff2",
+            "/assets/fonts/inter-400.woff2",
+            "/assets/fonts/inter-600.woff2",
+        ],
+        "one file per face"
+    );
     for path in paths {
         let res = reqwest::get(format!("{}{path}", app.url)).await.unwrap();
         assert_eq!(res.status(), StatusCode::OK, "{path}");
@@ -561,6 +592,130 @@ async fn page_fonts_are_served() {
         let body = res.bytes().await.unwrap();
         assert!(body.starts_with(b"wOF2"), "{path} is a WOFF2 file");
     }
+    // The retired faces are gone from the server too.
+    for gone in ["bricolage-grotesque-800.woff2", "autobracket-text-700.woff2"] {
+        let res = reqwest::get(format!("{}/assets/fonts/{gone}", app.url)).await.unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND, "{gone}");
+    }
+}
+
+/// The Envoy palette is gone: no page's stylesheet names an `--envoy-*` token, and the Signal
+/// tokens are defined once, site-wide.
+#[tokio::test]
+async fn no_envoy_tokens_left() {
+    let app = TestApp::spawn(|_| {}).await;
+    for path in all_pages(&app).await {
+        let page = fetch(&app, &path).await.text().await.unwrap();
+        let css = inline_block(&page, "style");
+        assert!(!css.contains("envoy"), "{path}: an Envoy token is left");
+        for token in [
+            "--c-bg:", "--c-raised:", "--c-rule:", "--c-text:", "--c-text-2:", "--c-muted:",
+            "--c-chart:", "--c-accent:",
+        ] {
+            assert_eq!(css.matches(token).count(), 1, "{path}: {token} defined once");
+        }
+        for class in [".t-display", ".t-mono", ".badge-w", ".badge-l", ".delta-up", ".delta-down"] {
+            assert!(css.contains(class), "{path}: {class}");
+        }
+        // Hasklig's code ligatures (`->`, `>=`) never fire in numbers and labels.
+        assert!(
+            css.contains(".t-mono, .t-label, .meta, .foot-credit, .delta-up, .delta-down, code { font-variant-ligatures: none; }"),
+            "{path}: mono text without ligatures"
+        );
+        for retired in ["Bricolage", "Autobracket Text", "Source Sans", "JetBrains"] {
+            assert!(!css.contains(retired), "{path}: {retired}");
+        }
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+    for file in ["site.css", "site.js", "shell.html", "pages/recap.css", "pages/recap.js"] {
+        let text = std::fs::read_to_string(root.join(file)).unwrap();
+        assert!(!text.contains("envoy"), "{file}");
+    }
+}
+
+/// The shell: the top bar of the calm pages (the lockup, Ladder · Brackets · Players, an
+/// orange QUEUE that shows once the ladder answers), and a footer of the wordmark, the links
+/// and the credit, with no prose.
+#[tokio::test]
+async fn shell_is_the_signal_top_bar_and_footer() {
+    let app = TestApp::spawn(|_| {}).await;
+    for path in all_pages(&app).await {
+        let page = fetch(&app, &path).await.text().await.unwrap();
+        let header = page.split("<header class=\"site\">").nth(1).unwrap();
+        let header = header.split("</header>").next().unwrap();
+        assert!(header.contains(r##"<use href="#i-mark"/>"##), "{path}: the bracket mark");
+        assert!(
+            header.contains(r#"MELEE<span class="wm-dot">.</span>RS"#),
+            "{path}: the wordmark"
+        );
+        let nav = header.split("<nav").nth(1).unwrap().split("</nav>").next().unwrap();
+        let labels: Vec<&str> = nav
+            .split("</a>")
+            .filter_map(|a| a.rsplit('>').next())
+            .filter(|t| !t.trim().is_empty())
+            .collect();
+        assert_eq!(labels, ["Ladder", "Brackets", "Players"], "{path}");
+        assert!(
+            header.contains(r#"<a class="btn btn-accent q-btn" id="nav-queue" href="/ladder/queue" hidden>QUEUE</a>"#),
+            "{path}: the QUEUE button, hidden until the ladder answers"
+        );
+        let footer = page.split("<footer class=\"site\">").nth(1).unwrap();
+        let footer = footer.split("</footer>").next().unwrap();
+        assert!(footer.contains(r#"MELEE<span class="wm-dot">.</span>RS"#), "{path}: footer wordmark");
+        assert!(!footer.contains("#i-mark"), "{path}: the footer is the wordmark alone");
+        assert!(footer.contains("Data from Lunar Melee (lunarmelee.com)"), "{path}: credit");
+        assert!(!footer.contains("<p class=\"foot-line\""), "{path}: no prose");
+        for gone in ["Autobracket", "run themselves", "i-burst\" x=", "#FFD84A", "rotate"] {
+            assert!(!header.contains(gone) && !footer.contains(gone), "{path}: {gone}");
+        }
+        // The favicon: the mark on a #12161b tile, inline (img-src data: allows it).
+        let icon = page.split(r#"<link rel="icon" href="data:image/svg+xml;base64,"#).nth(1);
+        let icon = icon.and_then(|i| i.split('"').next()).expect("an inline SVG favicon");
+        let icon = String::from_utf8(base64_decode(icon)).unwrap();
+        assert!(icon.contains(r##"fill="#12161b""##), "{path}: the favicon tile: {icon}");
+        assert!(icon.contains(r##"fill="#ff5a36""##), "{path}: the winner dot: {icon}");
+        // The tab says where you are on melee.rs.
+        assert!(page.contains(" · melee.rs</title>") || page.contains("<title>melee.rs</title>"), "{path}");
+    }
+    let home = fetch(&app, "/").await.text().await.unwrap();
+    assert!(home.contains("<title>melee.rs</title>"));
+    // The script shows QUEUE only when the ladder's probe answers.
+    assert!(home.contains(r#"fetch("/ladder/api/on""#));
+}
+
+/// `GET /ladder/api/on`: 204 with a ladder configured, the usual JSON 404 without.
+#[tokio::test]
+async fn ladder_probe_answers_only_when_configured() {
+    let off = TestApp::spawn(|_| {}).await;
+    let res = fetch(&off, "/ladder/api/on").await;
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    let on = TestApp::spawn(|c| {
+        c.ladder = Some(autobracket_server::ladder::LadderConfig {
+            members_only: false,
+            one_sided: autobracket_server::ladder::OneSided::Accept,
+            ..Default::default()
+        });
+    })
+    .await;
+    let res = fetch(&on, "/ladder/api/on").await;
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+}
+
+/// The shared sparkline helper is in every page's script, once.
+#[tokio::test]
+async fn shared_sparkline_helper() {
+    let app = TestApp::spawn(|_| {}).await;
+    let page = fetch(&app, "/").await.text().await.unwrap();
+    assert_eq!(page.matches("function spark(points, opts)").count(), 1);
+    assert!(page.contains("poll, markNav, howToEnter, spark,"));
+}
+
+/// Assets stay LF in every checkout, so the CSP hashes computed from them cannot change.
+#[test]
+fn assets_are_pinned_to_lf() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.gitattributes");
+    let text = std::fs::read_to_string(root).unwrap();
+    assert!(text.lines().any(|l| l.trim() == "crates/server/assets/** text eol=lf"), "{text}");
 }
 
 #[tokio::test]
@@ -710,7 +865,7 @@ async fn final_review_page_fixes() {
     // The landing keeps the shell's title and asks for one history entry; its live set lines
     // link to the bracket as the stream page's do.
     let home = fetch(&app, "/").await.text().await.unwrap();
-    assert!(home.contains("<title>Autobracket</title>"));
+    assert!(home.contains("<title>melee.rs</title>"));
     assert!(
         !home.contains("document.title"),
         "the landing keeps the shell's title"

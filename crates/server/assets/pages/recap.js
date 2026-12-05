@@ -859,8 +859,6 @@
       void host.offsetWidth;
       host.classList.add(dir > 0 ? "in-next" : "in-prev");
     }
-    $("rc-prev").disabled = at === 0;
-    $("rc-next").disabled = at === R.panels.length - 1;
     $("rc-card").setAttribute("aria-label", (at + 1) + " / " + R.panels.length);
     setPng();
   }
@@ -904,8 +902,6 @@
   }
 
   function wire() {
-    $("rc-prev").addEventListener("click", () => go(-1));
-    $("rc-next").addEventListener("click", () => go(1));
     $("rc-share").addEventListener("click", () => doShare($("rc-share")));
     for (const b of document.querySelectorAll(".rc-tog button")) {
       b.addEventListener("click", (e) => {
@@ -949,6 +945,8 @@
       $("title").textContent = title;
     }
     $("rc-png").hidden = true;
+    // Share, PNG and Queue again sit in the top bar, in place of its QUEUE.
+    $("bar-end").prepend($("rc-head-actions"));
     $("main").hidden = false;
     wire();
     setView(new URLSearchParams(location.search).get("view") === "table" ? "table" : "story");

@@ -14,8 +14,8 @@ use sha2::{Digest, Sha256};
 use super::ApiError;
 use crate::state::AppState;
 
-/// The document every page is poured into: `{{page}}`, `{{title}}`, `{{style}}`, `{{body}}`,
-/// `{{script}}`.
+/// The document every page is poured into: `{{page}}`, `{{tab}}` (the browser tab's title),
+/// `{{title}}`, `{{style}}`, `{{body}}`, `{{script}}`.
 const SHELL: &str = include_str!("../../assets/shell.html");
 /// Every page's styles.
 const SITE_CSS: &str = include_str!("../../assets/site.css");
@@ -26,7 +26,7 @@ const SITE_JS: &str = include_str!("../../assets/site.js");
 const SOURCES: &[(&str, &str, &str, &str)] = &[
     (
         "home",
-        "Autobracket",
+        "melee.rs",
         include_str!("../../assets/pages/home.html"),
         include_str!("../../assets/pages/home.js"),
     ),
@@ -168,8 +168,15 @@ fn assemble(name: &str, title: &str, body: &str, script: &str) -> Page {
         Some((_, css)) => format!("{SITE_CSS}\n{css}"),
         None => SITE_CSS.to_owned(),
     };
+    // The tab names the page on melee.rs ("Ladder · melee.rs"); the landing is the site itself.
+    let tab = if name == "home" {
+        title.to_owned()
+    } else {
+        format!("{title} · melee.rs")
+    };
     let html = SHELL
         .replace("{{page}}", name)
+        .replace("{{tab}}", &tab)
         .replace("{{title}}", title)
         .replace("{{style}}", &style)
         .replace("{{body}}", body)
@@ -329,15 +336,15 @@ pub async fn player(
 }
 
 /// The pages' fonts by file name (`assets/fonts/README.md` says where they come from).
-const FONTS: [(&str, &[u8]); 2] = [
+const FONTS: [(&str, &[u8]); 5] = [
     (
-        "bricolage-grotesque-800.woff2",
-        include_bytes!("../../assets/fonts/bricolage-grotesque-800.woff2"),
+        "barlow-condensed-700.woff2",
+        include_bytes!("../../assets/fonts/barlow-condensed-700.woff2"),
     ),
-    (
-        "autobracket-text-700.woff2",
-        include_bytes!("../../assets/fonts/autobracket-text-700.woff2"),
-    ),
+    ("hasklig-400.woff2", include_bytes!("../../assets/fonts/hasklig-400.woff2")),
+    ("hasklig-500.woff2", include_bytes!("../../assets/fonts/hasklig-500.woff2")),
+    ("inter-400.woff2", include_bytes!("../../assets/fonts/inter-400.woff2")),
+    ("inter-600.woff2", include_bytes!("../../assets/fonts/inter-600.woff2")),
 ];
 
 /// How long a font may be cached: a year, and never revalidated. A changed font gets a new
