@@ -75,14 +75,20 @@ pub async fn load(conn: &mut SqliteConnection, share_id: &str) -> Result<Option<
     }))
 }
 
-/// Display names for account ids.
+/// Display names for account ids, as public pages show them: an anonymised player (a removed
+/// user) is "player {id}".
 pub async fn names(
     conn: &mut SqliteConnection,
     ids: &[i64],
 ) -> Result<HashMap<i64, String>, sqlx::Error> {
     let mut out = HashMap::new();
     for &id in ids {
-        out.insert(id, crate::ladder::display_name(conn, id).await?);
+        let name = if crate::anonymise::is_anonymised(conn, id).await? {
+            format!("player {id}")
+        } else {
+            crate::ladder::display_name(conn, id).await?
+        };
+        out.insert(id, name);
     }
     Ok(out)
 }

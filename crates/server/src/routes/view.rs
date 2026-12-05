@@ -124,16 +124,57 @@ const SOURCES: &[(&str, &str, &str, &str)] = &[
         "recap",
         "Recap",
         include_str!("../../assets/pages/recap.html"),
-        include_str!("../../assets/pages/recap.js"),
+        concat!(
+            include_str!("../../assets/pages/recap-panels.js"),
+            "
+",
+            include_str!("../../assets/pages/recap.js"),
+        ),
+    ),
+];
+
+/// The stream overlays' document (`/overlay/{account}/{kind}`, OBS browser sources): a
+/// transparent 1920×1080 stage with no navigation; `{{page}}`, `{{tab}}`, `{{style}}`,
+/// `{{body}}`, `{{script}}` as in [`SHELL`].
+const OVERLAY_SHELL: &str = include_str!("../../assets/overlay-shell.html");
+/// Every overlay's styles, after the site's (and the recap's, for the recap overlay).
+const OVERLAY_CSS: &str = include_str!("../../assets/pages/overlay.css");
+/// Every overlay's script (`OV`), after site.js and ahead of the overlay's own.
+const OVERLAY_JS: &str = include_str!("../../assets/pages/overlay.js");
+/// The recap's styles: the recap page's own, and the recap overlay's card.
+const RECAP_CSS: &str = include_str!("../../assets/pages/recap.css");
+/// The recap's story panels, shared by the recap page and the recap overlay.
+const RECAP_PANELS_JS: &str = include_str!("../../assets/pages/recap-panels.js");
+
+/// The overlays: name, title, body fragment, page script (after site.js and overlay.js), and
+/// whether it draws the recap's panels (recap.css and recap-panels.js).
+const OVERLAY_SOURCES: &[(&str, &str, &str, &str, bool)] = &[
+    (
+        "overlay-scorebug",
+        "Scorebug",
+        include_str!("../../assets/pages/overlay-scorebug.html"),
+        include_str!("../../assets/pages/overlay-scorebug.js"),
+        false,
+    ),
+    (
+        "overlay-swing",
+        "Swing",
+        include_str!("../../assets/pages/overlay-swing.html"),
+        include_str!("../../assets/pages/overlay-swing.js"),
+        false,
+    ),
+    (
+        "overlay-recap",
+        "Recap",
+        include_str!("../../assets/pages/overlay-recap.html"),
+        include_str!("../../assets/pages/overlay-recap.js"),
+        true,
     ),
 ];
 
 /// Pages with styles of their own, appended to the shared stylesheet in the page's one
 /// `<style>` block (so its hash pins both).
-const PAGE_CSS: &[(&str, &str)] = &[(
-    "recap",
-    include_str!("../../assets/pages/recap.css"),
-)];
+const PAGE_CSS: &[(&str, &str)] = &[("recap", RECAP_CSS)];
 
 /// A finished page and the policy that pins its inline blocks.
 struct Page {
@@ -158,6 +199,34 @@ static PAGES: LazyLock<HashMap<&'static str, Page>> = LazyLock::new(|| {
         .collect()
 });
 
+/// Every overlay, assembled on first use: site.css, (recap.css,) overlay.css; site.js,
+/// overlay.js, (recap-panels.js,) the overlay's own script. Same policy as every page.
+static OVERLAYS: LazyLock<HashMap<&'static str, Page>> = LazyLock::new(|| {
+    OVERLAY_SOURCES
+        .iter()
+        .map(|(name, title, body, script, recap)| {
+            let (css, js) = if *recap {
+                (
+                    format!("{SITE_CSS}
+{RECAP_CSS}
+{OVERLAY_CSS}"),
+                    format!("{SITE_JS}
+{OVERLAY_JS}
+{RECAP_PANELS_JS}
+{script}"),
+                )
+            } else {
+                (format!("{SITE_CSS}
+{OVERLAY_CSS}"), format!("{SITE_JS}
+{OVERLAY_JS}
+{script}"))
+            };
+            let tab = format!("{title} · melee.rs");
+            (*name, fill(OVERLAY_SHELL, name, &tab, title, &css, body, &js))
+        })
+        .collect()
+});
+
 /// Every page's image sources, as its policy states them.
 const IMG_SRC: &str = "img-src data:";
 
@@ -177,13 +246,18 @@ fn assemble(name: &str, title: &str, body: &str, script: &str) -> Page {
     } else {
         format!("{title} · melee.rs")
     };
-    let html = SHELL
+    fill(SHELL, name, &tab, title, &style, body, &script)
+}
+
+/// Pours a page into `shell` and pins its one inline script and style by hash.
+fn fill(shell: &str, name: &str, tab: &str, title: &str, style: &str, body: &str, script: &str) -> Page {
+    let html = shell
         .replace("{{page}}", name)
-        .replace("{{tab}}", &tab)
+        .replace("{{tab}}", tab)
         .replace("{{title}}", title)
-        .replace("{{style}}", &style)
+        .replace("{{style}}", style)
         .replace("{{body}}", body)
-        .replace("{{script}}", &script);
+        .replace("{{script}}", script);
     let csp = format!(
         "default-src 'none'; script-src 'sha256-{}'; style-src 'sha256-{}'; \
          connect-src 'self'; font-src 'self'; {IMG_SRC}; base-uri 'none'; form-action 'none'; \
@@ -200,6 +274,21 @@ pub fn assembled_pages() -> Vec<(&'static str, String)> {
     let mut out: Vec<_> = PAGES.iter().map(|(name, p)| (*name, p.html.clone())).collect();
     out.sort_by_key(|(name, _)| *name);
     out
+}
+
+/// Every stream overlay as it is served, sorted by name (for the copy checks in the tests).
+pub fn assembled_overlays() -> Vec<(&'static str, String)> {
+    let mut out: Vec<_> = OVERLAYS.iter().map(|(name, p)| (*name, p.html.clone())).collect();
+    out.sort_by_key(|(name, _)| *name);
+    out
+}
+
+/// The assembled overlay `name` (a key of [`OVERLAY_SOURCES`]) with its headers.
+pub(crate) fn overlay(name: &'static str) -> Response {
+    match OVERLAYS.get(name) {
+        Some(p) => served(p, p.csp.clone(), ""),
+        None => ApiError::internal(format_args!("no overlay named {name}")).into_response(),
+    }
 }
 
 /// The assembled page `name` (a key of [`SOURCES`]) with its headers.
@@ -231,23 +320,26 @@ pub(crate) fn page_with_head(name: &'static str, extra_head: &str) -> Response {
 
 fn page_with(name: &'static str, csp: impl FnOnce(&Page) -> String, extra_head: &str) -> Response {
     match PAGES.get(name) {
-        Some(p) => {
-            let html = if extra_head.is_empty() {
-                p.html.clone()
-            } else {
-                p.html.replacen("</head>", &format!("{extra_head}</head>"), 1)
-            };
-            (
-                [
-                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
-                    (header::CONTENT_SECURITY_POLICY, csp(p)),
-                ],
-                Html(html),
-            )
-                .into_response()
-        }
+        Some(p) => served(p, csp(p), extra_head),
         None => ApiError::internal(format_args!("no page named {name}")).into_response(),
     }
+}
+
+/// `p` as a response under the policy `csp`, with `extra_head` before `</head>`.
+fn served(p: &Page, csp: String, extra_head: &str) -> Response {
+    let html = if extra_head.is_empty() {
+        p.html.clone()
+    } else {
+        p.html.replacen("</head>", &format!("{extra_head}</head>"), 1)
+    };
+    (
+        [
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
+            (header::CONTENT_SECURITY_POLICY, csp),
+        ],
+        Html(html),
+    )
+        .into_response()
 }
 
 /// `<meta>` tags, one per `(attribute, key, content)`, e.g. `("property", "og:title", t)`:

@@ -1,0 +1,132 @@
+/* ---- the stream overlays (/overlay/{account}/…): OBS browser sources ----
+   A transparent page with a fixed 1920×1080 stage; ?scale= scales the stage (OV in overlay.js).
+   The site's tokens and fonts come from site.css; this sheet comes last and wins. */
+:root { color-scheme: normal; }
+html, body {
+  margin: 0;
+  min-height: 0;
+  display: block;
+  background: transparent;
+  overflow: hidden;
+}
+.ov {
+  --rc-move: 300ms;
+  position: relative;
+  width: 1920px;
+  height: 1080px;
+  overflow: hidden;
+  transform: scale(var(--ov-scale, 1));
+  transform-origin: 0 0;
+  color: var(--c-text);
+  font: 400 20px/1.3 var(--f-sans);
+}
+.ov-display {
+  font-family: var(--f-display);
+  font-weight: 700;
+  text-transform: uppercase;
+  line-height: 0.9;
+  white-space: nowrap;
+}
+.ov-mono { font: 500 17px var(--f-mono); font-variant-ligatures: none; }
+.ov-label {
+  font: 500 14px/1.2 var(--f-mono);
+  font-variant-ligatures: none;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--c-muted);
+}
+.ov-t2 { color: var(--c-text-2); }
+.ov-acc { color: var(--c-accent); }
+.ov-mark { font: 700 18px/1 var(--f-display); letter-spacing: 0.02em; color: var(--c-text); }
+.ov-mark span { color: var(--c-accent); }
+
+/* Enter and leave: a short fade and slide (the pop-up and the recap card). */
+.ov-show { transition: opacity 300ms ease, transform 300ms cubic-bezier(.22, 1, .36, 1); }
+.ov-show.ov-off { opacity: 0; transform: translateY(24px); }
+
+/* ---- A · scorebug: names, ratings and the set score, top centre ---- */
+.ov-bug {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.ov-bug-row {
+  display: flex;
+  align-items: stretch;
+  background: rgba(10, 12, 14, 0.92);
+  border-radius: 0 0 16px 16px;
+  overflow: hidden;
+  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.4);
+}
+.ov-side { display: flex; align-items: center; gap: 18px; padding: 11px 24px; min-width: 300px; }
+.ov-side.ov-me { justify-content: flex-end; }
+.ov-name { font-size: 35px; max-width: 420px; overflow: hidden; text-overflow: ellipsis; }
+.ov-score {
+  display: flex;
+  align-items: center;
+  padding: 5px 22px;
+  background: var(--c-accent);
+  color: var(--c-bg);
+  font-size: 45px;
+}
+.ov-bug-sub {
+  margin-top: 6px;
+  padding: 3px 12px;
+  border-radius: 6px;
+  background: rgba(10, 12, 14, 0.85);
+}
+
+/* ---- C · swing pop-up: a lower third, bottom left ---- */
+.ov-pop {
+  position: absolute;
+  left: 64px;
+  bottom: 75px;
+  min-width: 746px;
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  padding: 21px 29px;
+  background: rgba(10, 12, 14, 0.94);
+  border-left: 7px solid var(--c-accent);
+  border-radius: 8px;
+}
+.ov-delta { font-size: 75px; }
+.ov-who { font-size: 32px; }
+.ov-chips { display: flex; gap: 8px; margin-top: 8px; }
+.ov-chip {
+  border: 1px solid var(--c-line);
+  border-radius: 8px;
+  padding: 3px 10px;
+  font: 500 16px var(--f-mono);
+  font-variant-ligatures: none;
+  color: var(--c-text-2);
+}
+
+/* ---- D · recap card between sets: the recap's story card, bottom right ---- */
+.ov .ov-recap {
+  position: absolute;
+  right: 64px;
+  bottom: 64px;
+  width: 400px;
+  height: 693px;
+  margin: 0;
+  cursor: default;
+}
+.ov-recap .rc-seg { padding-top: 14px; }
+.ov-recap .rc-bars span { transition: background 300ms ease; }
+.ov-credit {
+  position: absolute;
+  right: 64px;
+  bottom: 34px;
+  width: 400px;
+  text-align: center;
+  font: 500 11px var(--f-mono);
+  font-variant-ligatures: none;
+  letter-spacing: 0.06em;
+  color: var(--c-text-2);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8);
+}

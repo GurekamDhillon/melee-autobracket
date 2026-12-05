@@ -14,6 +14,7 @@ use super::{board, current_season, display_name, members, queue, rating};
 use crate::db::{begin_write, now_unix};
 use crate::identity::{AdminUser, WebUser};
 use crate::recap;
+use crate::routes::overlay;
 use crate::routes::view::{meta_tags, page, page_with_head};
 use crate::routes::ApiError;
 use crate::state::AppState;
@@ -38,6 +39,12 @@ pub fn router() -> Router<AppState> {
         .route("/r/{share_id}/{file}", get(recap_png))
         .route("/ladder/api/recaps/{share_id}", get(recap_json))
         .route("/ladder/api/recap/{share_id}/report", post(report_game))
+        // Stream overlays (OBS browser sources), by the player's account id.
+        .route("/overlay/{account}/scorebug", get(overlay::scorebug))
+        .route("/overlay/{account}/swing", get(overlay::swing))
+        .route("/overlay/{account}/recap", get(overlay::recap_page))
+        .route("/ladder/api/overlay/{account}", get(overlay::state_json))
+        .route("/ladder/api/overlay/{account}/recap", get(overlay::recap_json))
 }
 
 fn off() -> ApiError {

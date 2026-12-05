@@ -18,6 +18,7 @@ mod events;
 pub(crate) mod hooks;
 mod live;
 mod me;
+pub(crate) mod overlay;
 mod players;
 mod quarantine;
 mod results;
@@ -28,7 +29,7 @@ mod stream;
 mod verify_jobs;
 pub(crate) mod view;
 
-pub use view::assembled_pages;
+pub use view::{assembled_overlays, assembled_pages};
 
 pub fn router() -> Router<AppState> {
     Router::new()
