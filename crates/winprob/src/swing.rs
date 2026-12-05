@@ -30,8 +30,17 @@ fn credit(a: &FrameState, b: &FrameState) -> Option<(usize, SwingKind)> {
         (y.stocks < x.stocks, (y.percent - x.percent).max(0.0))
     };
     let (t0, t1) = (took(0), took(1));
-    let hurt = |t: (bool, f32)| t.0 || t.1 > 0.0;
-    // The attacker is the one who was not hurt, or who dealt more (a stock beats equal damage).
+    // A player who lost a stock in the window is never the attacker: their percent resets, so
+    // the damage they took reads as none. One stock lost credits the other player; two is a
+    // trade, credited to nobody.
+    match (t0.0, t1.0) {
+        (true, true) => return None,
+        (true, false) => return Some((1, SwingKind::Stock)),
+        (false, true) => return Some((0, SwingKind::Stock)),
+        (false, false) => {}
+    }
+    let hurt = |t: (bool, f32)| t.1 > 0.0;
+    // The attacker is the one who was not hurt, or who dealt more.
     let attacker = match (hurt(t0), hurt(t1)) {
         (false, false) => return None,
         (true, false) => 1,
@@ -39,15 +48,10 @@ fn credit(a: &FrameState, b: &FrameState) -> Option<(usize, SwingKind)> {
         (true, true) => match t1.1.total_cmp(&t0.1) {
             std::cmp::Ordering::Greater => 0,
             std::cmp::Ordering::Less => 1,
-            std::cmp::Ordering::Equal => match (t1.0, t0.0) {
-                (true, false) => 0,
-                (false, true) => 1,
-                _ => return None,
-            },
+            std::cmp::Ordering::Equal => return None,
         },
     };
-    let victim = took(1 - attacker);
-    Some((attacker, if victim.0 { SwingKind::Stock } else { SwingKind::Hit }))
+    Some((attacker, SwingKind::Hit))
 }
 
 /// Splits the win% line into plays and credits each to the player who made it: a stock taken, or
@@ -162,6 +166,36 @@ mod tests {
         let out = swings(&series(&[(0, 0.5), (60, 0.65)]), &f, 0.08);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].by_port, 1);
+    }
+
+    /// The dying player's percent resets to 0, so the damage they took reads as none; they still
+    /// never get the credit for the window in which they lost a stock.
+    #[test]
+    fn swing_death_window_never_credits_the_dying_player() {
+        // Port 1 lands 15% on port 2, then dies in the same window.
+        let f = fs(&[(0, (4, 120.0), (4, 30.0)), (60, (3, 0.0), (4, 45.0))]);
+        let out = swings(&series(&[(0, 0.5), (60, 0.3)]), &f, 0.08);
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert_eq!((out[0].by_port, out[0].kind), (2, SwingKind::Stock));
+        assert!((out[0].delta - 0.2).abs() < 1e-5, "{}", out[0].delta);
+        // Both lose a stock in one window: a trade, credited to nobody.
+        let f = fs(&[(0, (4, 120.0), (4, 130.0)), (60, (3, 0.0), (3, 0.0))]);
+        assert!(swings(&series(&[(0, 0.5), (60, 0.4)]), &f, 0.08).is_empty());
+    }
+
+    /// A merged swing is a Stock when any of its windows took a stock, whichever came first.
+    #[test]
+    fn swing_merged_kind_is_stock_if_any_window_is() {
+        // Port 1 hits port 2, then takes the stock.
+        let f = fs(&[(0, (4, 0.0), (4, 80.0)), (60, (4, 0.0), (4, 110.0)), (120, (4, 0.0), (3, 0.0))]);
+        let out = swings(&series(&[(0, 0.5), (60, 0.6), (120, 0.8)]), &f, 0.08);
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert_eq!((out[0].from_frame, out[0].to_frame, out[0].kind), (0, 120, SwingKind::Stock));
+        // Port 1 takes the stock, then hits port 2's next stock.
+        let f = fs(&[(0, (4, 0.0), (4, 110.0)), (60, (4, 0.0), (3, 0.0)), (120, (4, 0.0), (3, 20.0))]);
+        let out = swings(&series(&[(0, 0.5), (60, 0.7), (120, 0.75)]), &f, 0.08);
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert_eq!(out[0].kind, SwingKind::Stock);
     }
 
     #[test]
