@@ -54,3 +54,6 @@ The panels show a character's CSS portrait and stock icon (for the costume playe
 - This goes into v1.1, after v1 lands.
 
 **Approved copy (owner, 2026-12-04):** "Character renders and stock icons: Melee CSProject", linked to https://github.com/AeonSSB/Melee-CSProject, shown wherever art appears.
+
+## v2 win% (owner, 2026-12-04)
+The owner decided v2 ships the state-only win% model (`evalbar-noskill`) in the browser, for moments such as the biggest comeback of the year. That publishes its weights. The Lunar credit "Data from Lunar Melee (lunarmelee.com)" goes wherever win% shows. The weights are loaded from the built page or file, never committed to the repo unless the owner says so.
