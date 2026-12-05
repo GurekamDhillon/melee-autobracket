@@ -1,9 +1,9 @@
 //! Stream overlays (OBS browser sources): the scorebug, the swing pop-up and the recap, each a
-//! page addressed by a player's account id, and the small JSON they poll. Synthetic data only.
+//! page addressed by a player's own overlay key, and the small JSON they poll. Synthetic data only.
 
 use autobracket_server::ladder::{LadderConfig, OneSided};
 use autobracket_server::recap;
-use autobracket_server::testkit::TestApp;
+use autobracket_server::testkit::{TestApp, TestWeb};
 use reqwest::StatusCode;
 use serde_json::Value;
 use sqlx::SqlitePool;
@@ -139,6 +139,30 @@ async fn json(app: &TestApp, path: &str) -> Value {
     res.json().await.unwrap()
 }
 
+/// `sub`'s own overlay key, as their ladder page asks for it (signed in).
+async fn key(app: &TestApp, sub: &str) -> String {
+    let res = app.web(&TestWeb::player(sub)).get("/ladder/api/overlay-key").await;
+    assert_eq!(res.status(), StatusCode::OK, "{sub}");
+    let v: Value = res.json().await.unwrap();
+    v["key"].as_str().unwrap().to_owned()
+}
+
+/// The five overlay paths of key `k`.
+fn paths(k: &str) -> [String; 5] {
+    [
+        format!("/ladder/api/overlay/{k}"),
+        format!("/ladder/api/overlay/{k}/recap"),
+        format!("/overlay/{k}/scorebug"),
+        format!("/overlay/{k}/swing"),
+        format!("/overlay/{k}/recap"),
+    ]
+}
+
+/// The ids of a state's swings, in order.
+fn swing_ids(v: &Value) -> Vec<String> {
+    v["swings"].as_array().unwrap().iter().map(|w| w["id"].as_str().unwrap().to_owned()).collect()
+}
+
 /// Marks `account` removed the way the identity hooks do: its `sub` tombstoned.
 async fn anonymise(db: &SqlitePool, account: i64) {
     let sub: String = sqlx::query_scalar("SELECT sub FROM accounts WHERE id = ?").bind(account).fetch_one(db).await.unwrap();
@@ -154,9 +178,10 @@ async fn overlay_pages_serve_with_transparent_body_and_csp() {
     use base64::Engine;
     use sha2::{Digest, Sha256};
     let app = app().await;
-    let a = player(&app.state.db, "a", "Player One", "TEST#001", 1912.0).await;
+    player(&app.state.db, "a", "Player One", "TEST#001", 1912.0).await;
+    let k = key(&app, "a").await;
     for kind in KINDS {
-        let path = format!("/overlay/{a}/{kind}");
+        let path = format!("/overlay/{k}/{kind}");
         let res = get(&app, &path).await;
         assert_eq!(res.status(), StatusCode::OK, "{path}");
         assert_eq!(res.headers()["x-content-type-options"], "nosniff");
@@ -199,7 +224,7 @@ async fn overlay_pages_serve_with_transparent_body_and_csp() {
         assert!(!html.to_lowercase().contains("wrapped"), "{name}");
     }
     // Live win% during a game is release 2: no route for it.
-    assert_eq!(get(&app, &format!("/overlay/{a}/winprob")).await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(get(&app, &format!("/overlay/{k}/winprob")).await.status(), StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
@@ -208,18 +233,20 @@ async fn overlay_api_reports_current_set_and_latest_swing() {
     let db = &app.state.db;
     let a = player(db, "a", "Player One", "TEST#001", 1912.0).await;
     let b = player(db, "b", "Player Two", "TEST#002", 1874.0).await;
+    let (ka, kb) = (key(&app, "a").await, key(&app, "b").await);
 
     // Nothing played yet.
-    let v = json(&app, &format!("/ladder/api/overlay/{a}")).await;
-    assert_eq!(v["account_id"], a);
-    assert!(v["set"].is_null() && v["swing"].is_null() && v["recap"].is_null(), "{v}");
+    let v = json(&app, &format!("/ladder/api/overlay/{ka}")).await;
+    assert!(v["set"].is_null() && v["recap"].is_null(), "{v}");
+    assert_eq!(v["swings"], serde_json::json!([]));
+    assert!(v.get("account_id").is_none(), "{v}");
 
     // A set in progress, a 1–0: port 2 (b) took a stock worth 30% in game 1.
     let s = set(db, a, b, "active", (1, 0)).await;
     let g1 = game(db, s, 1, 0).await;
     analysed(db, g1, &format!("[{},{}]", sw(1, "hit", 0.1), sw(2, "stock", 0.3)), 50).await;
 
-    let v = json(&app, &format!("/ladder/api/overlay/{a}")).await;
+    let v = json(&app, &format!("/ladder/api/overlay/{ka}")).await;
     let set_ = &v["set"];
     assert_eq!(set_["id"], s);
     assert_eq!(set_["state"], "active");
@@ -230,7 +257,9 @@ async fn overlay_api_reports_current_set_and_latest_swing() {
     assert_eq!(set_["opponent"]["name"], "Player Two");
     assert_eq!(set_["me"]["rating"].as_f64().unwrap().round(), 1912.0);
     assert_eq!(set_["opponent"]["rating"].as_f64().unwrap().round(), 1874.0);
-    let swing = &v["swing"];
+    // Only swings of 15% or more; the 10% hit is left out.
+    assert_eq!(swing_ids(&v), [format!("{g1}-10-70-2")]);
+    let swing = &v["swings"][0];
     assert_eq!(swing["game_no"], 1);
     assert_eq!(swing["by_me"], false);
     assert_eq!(swing["name"], "Player Two");
@@ -239,33 +268,46 @@ async fn overlay_api_reports_current_set_and_latest_swing() {
     // The maker's win% before and after: port 2 went from 50% to 80%.
     assert!((swing["from"].as_f64().unwrap() - 0.5).abs() < 1e-6, "{swing}");
     assert!((swing["to"].as_f64().unwrap() - 0.8).abs() < 1e-6, "{swing}");
-    let first_id = swing["id"].as_str().unwrap().to_owned();
     assert!(v["recap"].is_null());
 
     // The other side sees the same set and swing from their seat.
-    let w = json(&app, &format!("/ladder/api/overlay/{b}")).await;
+    let w = json(&app, &format!("/ladder/api/overlay/{kb}")).await;
     assert_eq!(w["set"]["wins"], serde_json::json!([0, 1]));
     assert_eq!(w["set"]["me"]["name"], "Player Two");
-    assert_eq!(w["swing"]["by_me"], true);
-    assert_eq!(w["swing"]["id"], first_id.as_str());
+    assert_eq!(w["swings"][0]["by_me"], true);
+    assert_eq!(swing_ids(&w), swing_ids(&v));
 
-    // Game 2's analysis lands with only small swings (under 0.15): the latest swing stays.
+    // Game 2's analysis lands with only small swings (under 0.15): nothing new.
     let g2 = game(db, s, 2, 1).await;
     analysed(db, g2, &format!("[{}]", sw(1, "hit", 0.12)), 60).await;
-    let v = json(&app, &format!("/ladder/api/overlay/{a}")).await;
-    assert_eq!(v["swing"]["id"], first_id.as_str());
+    let v = json(&app, &format!("/ladder/api/overlay/{ka}")).await;
+    assert_eq!(swing_ids(&v), [format!("{g1}-10-70-2")]);
     assert_eq!(v["set"]["wins"], serde_json::json!([1, 0]));
 
-    // Game 3 has a big one by a: a new swing id.
+    // Game 3 has two big ones, a's and b's: both come, after game 1's, for the page to queue.
     let g3 = game(db, s, 3, 0).await;
     analysed(db, g3, &format!("[{},{}]", sw(1, "stock", 0.25), sw(2, "hit", 0.2)), 70).await;
-    let v = json(&app, &format!("/ladder/api/overlay/{a}")).await;
-    assert_eq!(v["swing"]["game_no"], 3);
-    assert_eq!(v["swing"]["by_me"], true);
-    assert_ne!(v["swing"]["id"], first_id.as_str());
+    let v = json(&app, &format!("/ladder/api/overlay/{ka}")).await;
+    let ids = swing_ids(&v);
+    assert_eq!(ids.len(), 3, "{v}");
+    assert_eq!(ids[0], format!("{g1}-10-70-2"));
+    assert_eq!(v["swings"][1]["game_no"], 3);
+    assert_eq!(v["swings"][1]["by_me"], true);
+    assert_eq!(v["swings"][2]["by_me"], false);
+    assert_ne!(ids[1], ids[2]);
+
+    // Game 1 is analysed again (a later time): its swing keeps its id, so it does not pop again.
+    sqlx::query("UPDATE game_winprob SET at = 99 WHERE game_id = ?").bind(g1).execute(db).await.unwrap();
+    let again = json(&app, &format!("/ladder/api/overlay/{ka}")).await;
+    let mut a_ids = swing_ids(&again);
+    let mut b_ids = ids.clone();
+    a_ids.sort();
+    b_ids.sort();
+    assert_eq!(a_ids, b_ids);
 
     // The set ends and is rated; the recaps are built: the overlay names the recap by set and
-    // version, never by its share id (a recap link is its owner's alone).
+    // version, never by its share id (a recap link is its owner's alone). No swings once the
+    // set is over.
     sqlx::query("UPDATE ladder_sets SET state = 'done', wins_a = 2, wins_b = 1, winner = ?, ended_at = 2 WHERE id = ?")
         .bind(a)
         .bind(s)
@@ -284,11 +326,12 @@ async fn overlay_api_reports_current_set_and_latest_swing() {
             .fetch_one(db)
             .await
             .unwrap();
-    let res = get(&app, &format!("/ladder/api/overlay/{a}")).await;
+    let res = get(&app, &format!("/ladder/api/overlay/{ka}")).await;
     let text = res.text().await.unwrap();
     let v: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(v["set"]["state"], "done");
     assert_eq!(v["set"]["wins"], serde_json::json!([2, 1]));
+    assert_eq!(v["swings"], serde_json::json!([]), "swings belong to an active set");
     assert_eq!(v["recap"]["set_id"], s);
     assert_eq!(v["recap"]["version"], version);
     assert!(v["recap"]["id"].is_string());
@@ -298,7 +341,7 @@ async fn overlay_api_reports_current_set_and_latest_swing() {
     }
 
     // The recap overlay's data: the panels and cards of a's recap, the names, no share id.
-    let res = get(&app, &format!("/ladder/api/overlay/{a}/recap")).await;
+    let res = get(&app, &format!("/ladder/api/overlay/{ka}/recap")).await;
     assert_eq!(res.status(), StatusCode::OK);
     let text = res.text().await.unwrap();
     let r: Value = serde_json::from_str(&text).unwrap();
@@ -315,43 +358,88 @@ async fn overlay_api_reports_current_set_and_latest_swing() {
     // A new set starts: the scorebug moves to it and the finished set's recap stays named until
     // the next one finishes (the page hides it on its own).
     let s2 = set(db, b, a, "active", (0, 0)).await;
-    let v = json(&app, &format!("/ladder/api/overlay/{a}")).await;
+    let v = json(&app, &format!("/ladder/api/overlay/{ka}")).await;
     assert_eq!(v["set"]["id"], s2);
     assert_eq!(v["set"]["wins"], serde_json::json!([0, 0]));
     assert_eq!(v["set"]["opponent"]["name"], "Player Two");
-    assert!(v["swing"].is_null(), "a swing belongs to the current set: {v}");
+    assert_eq!(v["swings"], serde_json::json!([]), "a swing belongs to the current set: {v}");
 }
 
 #[tokio::test]
 async fn overlay_api_404_for_unknown_account() {
     let app = app().await;
     let a = player(&app.state.db, "a", "Player One", "TEST#001", 1500.0).await;
-    // An account with no ladder link is not a ladder player.
-    let lone: i64 = sqlx::query_scalar("INSERT INTO accounts (sub, created_at, last_seen_at) VALUES ('c', 1, 1) RETURNING id")
-        .fetch_one(&app.state.db)
-        .await
-        .unwrap();
-    for id in [999, lone] {
-        for path in [
-            format!("/ladder/api/overlay/{id}"),
-            format!("/ladder/api/overlay/{id}/recap"),
-            format!("/overlay/{id}/scorebug"),
-            format!("/overlay/{id}/swing"),
-            format!("/overlay/{id}/recap"),
-        ] {
+    let ka = key(&app, "a").await;
+    // An unknown key; the old account-id shape; a key whose account has no ladder link.
+    let lone = key(&app, "c").await;
+    for k in ["0123456789abcdef0123456789abcdef".to_owned(), a.to_string(), lone] {
+        for path in paths(&k) {
             assert_eq!(get(&app, &path).await.status(), StatusCode::NOT_FOUND, "{path}");
         }
     }
-    // A player with no finished set has no recap to show.
-    assert_eq!(get(&app, &format!("/ladder/api/overlay/{a}/recap")).await.status(), StatusCode::NOT_FOUND);
-    for path in ["/ladder/api/overlay/x", "/overlay/x/scorebug", "/ladder/api/overlay/-1"] {
-        assert!(get(&app, path).await.status().is_client_error(), "{path}");
+    // A player with no finished set has no recap to show; the rest works.
+    assert_eq!(get(&app, &format!("/ladder/api/overlay/{ka}/recap")).await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(get(&app, &format!("/ladder/api/overlay/{ka}")).await.status(), StatusCode::OK);
+    for path in ["/ladder/api/overlay/x", "/overlay/x/scorebug", "/ladder/api/overlay/-1", "/overlay/999/scorebug"] {
+        assert_eq!(get(&app, path).await.status(), StatusCode::NOT_FOUND, "{path}");
     }
 
     // Without a ladder configured, nothing here exists.
-    let off = TestApp::spawn(|_| {}).await;
-    assert_eq!(get(&off, &format!("/overlay/{a}/scorebug")).await.status(), StatusCode::NOT_FOUND);
-    assert_eq!(get(&off, &format!("/ladder/api/overlay/{a}")).await.status(), StatusCode::NOT_FOUND);
+    let off = TestApp::spawn_identity(|_| {}).await;
+    for path in paths(&ka) {
+        assert_eq!(get(&off, &path).await.status(), StatusCode::NOT_FOUND, "{path}");
+    }
+    let res = off.web(&TestWeb::player("a")).get("/ladder/api/overlay-key").await;
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn overlay_key_is_owner_only_and_rotates() {
+    let app = app().await;
+    let a = player(&app.state.db, "a", "Player One", "TEST#001", 1500.0).await;
+    player(&app.state.db, "b", "Player Two", "TEST#002", 1500.0).await;
+    // Signed out: no key.
+    assert_eq!(get(&app, "/ladder/api/overlay-key").await.status(), StatusCode::UNAUTHORIZED);
+    // Each player gets their own, the same one each time.
+    let ka = key(&app, "a").await;
+    assert_eq!(ka.len(), 32);
+    assert!(ka.bytes().all(|c| c.is_ascii_hexdigit()));
+    assert_eq!(key(&app, "a").await, ka);
+    let kb = key(&app, "b").await;
+    assert_ne!(ka, kb);
+    // Nobody else sees a's key: not on a's public pages or JSON, signed out or as b.
+    let anon = get(&app, &format!("/ladder/api/players/{a}")).await.text().await.unwrap();
+    let as_b = app.web(&TestWeb::player("b")).get(&format!("/ladder/api/players/{a}")).await.text().await.unwrap();
+    let own = app.web(&TestWeb::player("a")).get(&format!("/ladder/api/players/{a}")).await.text().await.unwrap();
+    let page = get(&app, &format!("/ladder/players/{a}")).await.text().await.unwrap();
+    for (who, text) in [("anonymous", &anon), ("b", &as_b), ("a", &own), ("page", &page)] {
+        assert!(!text.contains(&ka), "{who} sees a's key");
+    }
+    // The page asks for the key only on the player's own page, signed in.
+    assert!(page.contains("/ladder/api/overlay-key"));
+    assert!(page.contains("m.account_id !== account"));
+
+    // Rotate: a new key at once; the old one is gone everywhere.
+    let res = app.web(&TestWeb::player("a")).post_json("/ladder/api/overlay-key/rotate", &serde_json::json!({})).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let v: Value = res.json().await.unwrap();
+    let new = v["key"].as_str().unwrap().to_owned();
+    assert_ne!(new, ka);
+    assert_eq!(key(&app, "a").await, new);
+    for path in paths(&ka) {
+        assert_eq!(get(&app, &path).await.status(), StatusCode::NOT_FOUND, "old {path}");
+    }
+    assert_eq!(get(&app, &format!("/overlay/{new}/scorebug")).await.status(), StatusCode::OK);
+    assert_eq!(get(&app, &format!("/ladder/api/overlay/{new}")).await.status(), StatusCode::OK);
+    assert_eq!(key(&app, "b").await, kb, "b's key is untouched");
+    // Rotating needs sign-in.
+    let res = reqwest::Client::new()
+        .post(format!("{}/ladder/api/overlay-key/rotate", app.url))
+        .header("x-ab-csrf", "1")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
@@ -360,36 +448,37 @@ async fn overlay_api_hides_players_who_are_anonymised() {
     let db = &app.state.db;
     let a = player(db, "a", "Player One", "TEST#001", 1912.0).await;
     let b = player(db, "b", "Player Two", "TEST#002", 1874.0).await;
+    let (ka, kb) = (key(&app, "a").await, key(&app, "b").await);
+    // A finished set with recaps, then a set in progress with a swing by a.
     let s = set(db, a, b, "done", (2, 0)).await;
-    let g1 = game(db, s, 1, 0).await;
-    analysed(db, g1, &format!("[{}]", sw(1, "stock", 0.3)), 50).await;
+    game(db, s, 1, 0).await;
     game(db, s, 2, 0).await;
     rate(db, s, a, 1900.0, 1912.0).await;
     rate(db, s, b, 1886.0, 1874.0).await;
     let mut c = db.acquire().await.unwrap();
     recap::build_set_recaps(&mut c, s, 100).await.unwrap();
     drop(c);
-    assert_eq!(json(&app, &format!("/ladder/api/overlay/{b}")).await["set"]["opponent"]["name"], "Player One");
+    let s2 = set(db, a, b, "active", (1, 0)).await;
+    let g = game(db, s2, 1, 0).await;
+    analysed(db, g, &format!("[{}]", sw(1, "stock", 0.3)), 50).await;
+    let v = json(&app, &format!("/ladder/api/overlay/{kb}")).await;
+    assert_eq!(v["set"]["opponent"]["name"], "Player One");
+    assert_eq!(v["swings"][0]["name"], "Player One");
 
     anonymise(db, a).await;
 
     // Their own overlays are gone, as if they never played.
-    for path in [
-        format!("/ladder/api/overlay/{a}"),
-        format!("/ladder/api/overlay/{a}/recap"),
-        format!("/overlay/{a}/scorebug"),
-        format!("/overlay/{a}/swing"),
-        format!("/overlay/{a}/recap"),
-    ] {
+    for path in paths(&ka) {
         assert_eq!(get(&app, &path).await.status(), StatusCode::NOT_FOUND, "{path}");
     }
     // On their opponent's overlays they render anonymised, as on a public recap.
-    let text = get(&app, &format!("/ladder/api/overlay/{b}")).await.text().await.unwrap();
+    let text = get(&app, &format!("/ladder/api/overlay/{kb}")).await.text().await.unwrap();
     assert!(!text.contains("Player One"), "{text}");
     let v: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(v["set"]["opponent"]["name"], format!("player {a}"));
-    assert_eq!(v["swing"]["name"], format!("player {a}"));
-    let text = get(&app, &format!("/ladder/api/overlay/{b}/recap")).await.text().await.unwrap();
+    assert_eq!(v["swings"][0]["name"], format!("player {a}"));
+    let text = get(&app, &format!("/ladder/api/overlay/{kb}/recap")).await.text().await.unwrap();
+    assert!(text.contains("\"names\""), "{text}");
     assert!(!text.contains("Player One"), "{text}");
     // The public recap follows the same rule.
     let share: String = sqlx::query_scalar("SELECT share_id FROM recaps WHERE subject_id = ? AND account_id = ?")

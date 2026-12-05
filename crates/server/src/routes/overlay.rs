@@ -1,13 +1,16 @@
 //! Stream overlays: pages a streamer adds in OBS as browser sources, one URL each, addressed by
-//! the player's account id (`/overlay/{account}/scorebug|swing|recap`), and the small JSON they
-//! poll. An overlay is public, so it carries only what the public ladder pages do: names,
-//! ratings, scores and win% numbers, never a connect code or a recap link. A removed
-//! (anonymised) player has no overlays and shows as "player {id}" on others'.
+//! the player's overlay key (`/overlay/{key}/scorebug|swing|recap`), and the small JSON they
+//! poll. The key is the player's alone: 128 random bits, shown only on their own ladder page
+//! (`GET /ladder/api/overlay-key`), replaced at once by `POST /ladder/api/overlay-key/rotate`.
+//! No overlay route takes an account id. An overlay carries names, ratings, scores and win%
+//! numbers, never a connect code or a recap link. A removed (anonymised) player has no overlays
+//! and shows as "player {id}" on others'.
 //!
-//! Every route answers 404 when `[ladder]` is not configured, for an account that is not a
-//! linked ladder player, and for an anonymised one.
+//! Every overlay route answers 404 when `[ladder]` is not configured, for an unknown (or
+//! rotated) key, and when the key's account is not a linked ladder player or is anonymised.
 
 use axum::extract::{Path, State};
+use rand::RngCore;
 use axum::http::StatusCode;
 use axum::response::Response;
 use axum::Json;
@@ -17,7 +20,8 @@ use winprob::{Series, Swing};
 
 use super::view::overlay;
 use super::ApiError;
-use crate::db::now_unix;
+use crate::db::{begin_write, now_unix};
+use crate::identity::WebUser;
 use crate::ladder::{rating, LadderConfig};
 use crate::recap;
 use crate::state::AppState;
@@ -29,14 +33,69 @@ fn not_found() -> ApiError {
     ApiError::new(StatusCode::NOT_FOUND, "no such overlay")
 }
 
-/// The ladder's config when `account` may have overlays: the ladder is on and the account is a
-/// linked ladder player who is not anonymised; 404 otherwise.
+/// A new overlay key: 128 random bits as 32 lowercase hex digits.
+fn new_key() -> String {
+    let mut b = [0u8; 16];
+    rand::thread_rng().fill_bytes(&mut b);
+    hex::encode(b)
+}
+
+/// Whether `s` looks like an overlay key (so nothing else reaches the database).
+fn is_key(s: &str) -> bool {
+    s.len() == 32 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// `GET /ladder/api/overlay-key` (signed in): the caller's own overlay key, made on first use.
+pub async fn own_key(State(state): State<AppState>, user: WebUser) -> Result<Json<Value>, ApiError> {
+    state.cfg.ladder.as_ref().ok_or_else(not_found)?;
+    let mut tx = begin_write(&state.db).await?;
+    sqlx::query("INSERT OR IGNORE INTO overlay_keys (account_id, key, created_at) VALUES (?, ?, ?)")
+        .bind(user.account_id)
+        .bind(new_key())
+        .bind(now_unix())
+        .execute(&mut *tx)
+        .await?;
+    let key: String = sqlx::query_scalar("SELECT key FROM overlay_keys WHERE account_id = ?")
+        .bind(user.account_id)
+        .fetch_one(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Json(json!({"key": key})))
+}
+
+/// `POST /ladder/api/overlay-key/rotate` (signed in): a new overlay key for the caller; the old
+/// one stops working at once.
+pub async fn rotate_key(State(state): State<AppState>, user: WebUser) -> Result<Json<Value>, ApiError> {
+    state.cfg.ladder.as_ref().ok_or_else(not_found)?;
+    let key = new_key();
+    sqlx::query(
+        "INSERT INTO overlay_keys (account_id, key, created_at) VALUES (?, ?, ?)
+         ON CONFLICT (account_id) DO UPDATE SET key = excluded.key, created_at = excluded.created_at",
+    )
+    .bind(user.account_id)
+    .bind(&key)
+    .bind(now_unix())
+    .execute(&state.db)
+    .await?;
+    Ok(Json(json!({"key": key})))
+}
+
+/// The ladder's config and the account behind overlay key `key`: the ladder is on, the key is
+/// current, and its account is a linked ladder player who is not anonymised; 404 otherwise.
 async fn subject<'a>(
     state: &'a AppState,
     conn: &mut SqliteConnection,
-    account: i64,
-) -> Result<&'a LadderConfig, ApiError> {
+    key: &str,
+) -> Result<(&'a LadderConfig, i64), ApiError> {
     let cfg = state.cfg.ladder.as_ref().ok_or_else(not_found)?;
+    if !is_key(key) {
+        return Err(not_found());
+    }
+    let account: i64 = sqlx::query_scalar("SELECT account_id FROM overlay_keys WHERE key = ?")
+        .bind(key)
+        .fetch_optional(&mut *conn)
+        .await?
+        .ok_or_else(not_found)?;
     let linked: Option<i64> = sqlx::query_scalar("SELECT 1 FROM ladder_links WHERE account_id = ?")
         .bind(account)
         .fetch_optional(&mut *conn)
@@ -44,29 +103,29 @@ async fn subject<'a>(
     if linked.is_none() || crate::anonymise::is_anonymised(conn, account).await? {
         return Err(not_found());
     }
-    Ok(cfg)
+    Ok((cfg, account))
 }
 
-async fn page_for(state: &AppState, account: i64, name: &'static str) -> Result<Response, ApiError> {
+async fn page_for(state: &AppState, key: &str, name: &'static str) -> Result<Response, ApiError> {
     let mut conn = state.db.acquire().await?;
-    subject(state, &mut conn, account).await?;
+    subject(state, &mut conn, key).await?;
     Ok(overlay(name))
 }
 
-/// `GET /overlay/{account}/scorebug`: names, ratings and the set score of the player's current
+/// `GET /overlay/{key}/scorebug`: names, ratings and the set score of the player's current
 /// or last set.
-pub async fn scorebug(State(state): State<AppState>, Path(account): Path<i64>) -> Result<Response, ApiError> {
-    page_for(&state, account, "overlay-scorebug").await
+pub async fn scorebug(State(state): State<AppState>, Path(key): Path<String>) -> Result<Response, ApiError> {
+    page_for(&state, &key, "overlay-scorebug").await
 }
 
-/// `GET /overlay/{account}/swing`: a pop-up for each new big swing in the player's current set.
-pub async fn swing(State(state): State<AppState>, Path(account): Path<i64>) -> Result<Response, ApiError> {
-    page_for(&state, account, "overlay-swing").await
+/// `GET /overlay/{key}/swing`: a pop-up for each new big swing in the player's current set.
+pub async fn swing(State(state): State<AppState>, Path(key): Path<String>) -> Result<Response, ApiError> {
+    page_for(&state, &key, "overlay-swing").await
 }
 
-/// `GET /overlay/{account}/recap`: the player's recap panels after a set, auto-advancing.
-pub async fn recap_page(State(state): State<AppState>, Path(account): Path<i64>) -> Result<Response, ApiError> {
-    page_for(&state, account, "overlay-recap").await
+/// `GET /overlay/{key}/recap`: the player's recap panels after a set, auto-advancing.
+pub async fn recap_page(State(state): State<AppState>, Path(key): Path<String>) -> Result<Response, ApiError> {
+    page_for(&state, &key, "overlay-recap").await
 }
 
 /// The win% at `frame` of the player on `port`: the series' last point at or before it.
@@ -81,52 +140,52 @@ fn win_at(series: &Series, port: u8, frame: i32) -> Option<f32> {
     Some(if port == series.lower_port { p } else { 1.0 - p })
 }
 
-/// The latest swing of at least [`MIN_SWING`] in set `set`: from the game whose win% analysis
-/// finished last and has one, that game's biggest. `mine` is the overlay player's side (`a`).
-async fn latest_swing(
+/// Every swing of at least [`MIN_SWING`] in set `set`, in the order their games' win% analysis
+/// finished (each game's in play order). `mine_is_a`: the overlay player is side `a`. A swing's
+/// `id` is its game, frames and maker's port, so a re-analysed game does not show its swings
+/// again.
+async fn set_swings(
     conn: &mut SqliteConnection,
     set: i64,
     mine_is_a: bool,
     names: (&str, &str),
-) -> Result<Option<Value>, sqlx::Error> {
-    // (game id, game no, port a, port b, series, swings, analysed at)
-    type Row = (i64, Option<i64>, Option<i64>, Option<i64>, Option<String>, String, i64);
+) -> Result<Vec<Value>, sqlx::Error> {
+    // (game id, game no, port a, port b, series, swings)
+    type Row = (i64, Option<i64>, Option<i64>, Option<i64>, Option<String>, String);
     let rows: Vec<Row> = sqlx::query_as(
-        "SELECT g.id, g.game_no, g.port_a, g.port_b, w.series_json, w.swings_json, w.at
+        "SELECT g.id, g.game_no, g.port_a, g.port_b, w.series_json, w.swings_json
          FROM ladder_games g JOIN game_winprob w ON w.game_id = g.id
          WHERE g.set_id = ? AND g.state = 'counted' AND w.state = 'done' AND w.swings_json IS NOT NULL
-         ORDER BY w.at DESC, g.id DESC",
+         ORDER BY w.at, g.id",
     )
     .bind(set)
     .fetch_all(&mut *conn)
     .await?;
-    for (game_id, game_no, port_a, port_b, series, swings, at) in rows {
+    let mut out = Vec::new();
+    for (game_id, game_no, port_a, port_b, series, swings) in rows {
         let (Some(port_a), Some(port_b)) = (port_a, port_b) else { continue };
         let my_port = if mine_is_a { port_a } else { port_b };
-        let swings: Vec<Swing> = serde_json::from_str(&swings).unwrap_or_default();
-        let Some(best) = swings
-            .into_iter()
-            .filter(|s| s.delta >= MIN_SWING && s.delta.is_finite())
-            .max_by(|x, y| x.delta.total_cmp(&y.delta))
-        else {
-            continue;
-        };
-        let by_me = i64::from(best.by_port) == my_port;
+        let mut swings: Vec<Swing> = serde_json::from_str(&swings).unwrap_or_default();
+        swings.retain(|s| s.delta.is_finite() && s.delta >= MIN_SWING);
+        swings.sort_by_key(|s| s.from_frame);
         let series: Option<Series> = series.and_then(|j| serde_json::from_str(&j).ok());
-        let at_frame = |f| series.as_ref().and_then(|s| win_at(s, best.by_port, f));
         let round = |p: f32| (f64::from(p) * 1000.0).round() / 1000.0;
-        return Ok(Some(json!({
-            "id": format!("{game_id}-{at}"),
-            "game_no": game_no,
-            "by_me": by_me,
-            "name": if by_me { names.0 } else { names.1 },
-            "kind": best.kind,
-            "delta": round(best.delta),
-            "from": at_frame(best.from_frame).map(round),
-            "to": at_frame(best.to_frame).map(round),
-        })));
+        for s in swings {
+            let by_me = i64::from(s.by_port) == my_port;
+            let at_frame = |f| series.as_ref().and_then(|x| win_at(x, s.by_port, f));
+            out.push(json!({
+                "id": format!("{game_id}-{}-{}-{}", s.from_frame, s.to_frame, s.by_port),
+                "game_no": game_no,
+                "by_me": by_me,
+                "name": if by_me { names.0 } else { names.1 },
+                "kind": s.kind,
+                "delta": round(s.delta),
+                "from": at_frame(s.from_frame).map(round),
+                "to": at_frame(s.to_frame).map(round),
+            }));
+        }
     }
-    Ok(None)
+    Ok(out)
 }
 
 /// The share id, set and version of the player's latest set recap, if any. The share id stays
@@ -141,13 +200,14 @@ async fn latest_recap(conn: &mut SqliteConnection, account: i64) -> Result<Optio
     .await
 }
 
-/// `GET /ladder/api/overlay/{account}`: what the overlays show, from the player's seat (`me`
+/// `GET /ladder/api/overlay/{key}`: what the overlays show, from the player's seat (`me`
 /// first). `set`: the current or last set (void ones skipped) with both names and current
-/// ratings; `swing`: its latest swing of at least 15% (`id` changes with each new one);
-/// `recap`: the set and version of the player's latest recap.
-pub async fn state_json(State(state): State<AppState>, Path(account): Path<i64>) -> Result<Json<Value>, ApiError> {
+/// ratings; `swings`: every swing of at least 15% in that set while it is active (empty
+/// otherwise), oldest first, each with an `id`; `recap`: the set and version of the player's
+/// latest recap.
+pub async fn state_json(State(state): State<AppState>, Path(key): Path<String>) -> Result<Json<Value>, ApiError> {
     let mut conn = state.db.acquire().await?;
-    let cfg = subject(&state, &mut conn, account).await?;
+    let (cfg, account) = subject(&state, &mut conn, &key).await?;
     let now = now_unix();
     // (id, season, a, b, state, best of, wins a, wins b)
     type SetRow = (i64, i64, i64, i64, String, i64, i64, i64);
@@ -159,7 +219,7 @@ pub async fn state_json(State(state): State<AppState>, Path(account): Path<i64>)
     .bind(account)
     .fetch_optional(&mut *conn)
     .await?;
-    let (mut set, mut swing) = (Value::Null, Value::Null);
+    let (mut set, mut swings) = (Value::Null, Vec::new());
     if let Some((id, season, a, b, st, best_of, wins_a, wins_b)) = row {
         let mine_is_a = a == account;
         let opp = if mine_is_a { b } else { a };
@@ -182,22 +242,24 @@ pub async fn state_json(State(state): State<AppState>, Path(account): Path<i64>)
             "opponent": {"account_id": opp, "name": name(opp), "rating": opp_rating},
         });
         let (me_name, opp_name) = (name(account), name(opp));
-        swing = latest_swing(&mut conn, id, mine_is_a, (&me_name, &opp_name)).await?.unwrap_or(Value::Null);
+        if st == "active" {
+            swings = set_swings(&mut conn, id, mine_is_a, (&me_name, &opp_name)).await?;
+        }
     }
     let recap = latest_recap(&mut conn, account)
         .await?
         .map_or(Value::Null, |(_, set_id, version)| {
             json!({"id": format!("{set_id}-{version}"), "set_id": set_id, "version": version})
         });
-    Ok(Json(json!({"account_id": account, "set": set, "swing": swing, "recap": recap})))
+    Ok(Json(json!({"set": set, "swings": swings, "recap": recap})))
 }
 
-/// `GET /ladder/api/overlay/{account}/recap`: the player's latest set recap for the recap
+/// `GET /ladder/api/overlay/{key}/recap`: the player's latest set recap for the recap
 /// overlay, as the recap viewer's API gives it but without its share id or game ids: the
 /// names, the season, the panels and the cards. 404 when the player has none.
-pub async fn recap_json(State(state): State<AppState>, Path(account): Path<i64>) -> Result<Json<Value>, ApiError> {
+pub async fn recap_json(State(state): State<AppState>, Path(key): Path<String>) -> Result<Json<Value>, ApiError> {
     let mut conn = state.db.acquire().await?;
-    subject(&state, &mut conn, account).await?;
+    let (_, account) = subject(&state, &mut conn, &key).await?;
     let (share, set_id, _) = latest_recap(&mut conn, account).await?.ok_or_else(not_found)?;
     let r = recap::load(&mut conn, &share).await?.ok_or_else(not_found)?;
     let mut ids = vec![r.viewer];

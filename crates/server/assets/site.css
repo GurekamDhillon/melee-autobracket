@@ -1167,6 +1167,9 @@ a.tag:hover, a.tag:focus-visible, a.champ-tag:hover, a.champ-tag:focus-visible {
 /* the queue */
 .ld-state { font-size: 96px; margin-top: 10px; }
 .ld-code { font: 500 28px var(--f-mono); font-variant-ligatures: none; margin-top: 4px; overflow-wrap: anywhere; }
+/* The player's own stream overlay URLs (their ladder page): selectable mono text. */
+.ld-ov-head { margin-bottom: 14px; }
+.ld-url { margin: 4px 0 12px; font: 400 12px/1.4 var(--f-mono); font-variant-ligatures: none; color: var(--c-text-2); overflow-wrap: anywhere; user-select: all; }
 .ld-field { display: flex; gap: 8px; margin-top: 12px; }
 .ld-field input {
   flex: 1;

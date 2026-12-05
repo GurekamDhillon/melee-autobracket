@@ -39,12 +39,14 @@ pub fn router() -> Router<AppState> {
         .route("/r/{share_id}/{file}", get(recap_png))
         .route("/ladder/api/recaps/{share_id}", get(recap_json))
         .route("/ladder/api/recap/{share_id}/report", post(report_game))
-        // Stream overlays (OBS browser sources), by the player's account id.
-        .route("/overlay/{account}/scorebug", get(overlay::scorebug))
-        .route("/overlay/{account}/swing", get(overlay::swing))
-        .route("/overlay/{account}/recap", get(overlay::recap_page))
-        .route("/ladder/api/overlay/{account}", get(overlay::state_json))
-        .route("/ladder/api/overlay/{account}/recap", get(overlay::recap_json))
+        // Stream overlays (OBS browser sources), by the player's own overlay key.
+        .route("/overlay/{key}/scorebug", get(overlay::scorebug))
+        .route("/overlay/{key}/swing", get(overlay::swing))
+        .route("/overlay/{key}/recap", get(overlay::recap_page))
+        .route("/ladder/api/overlay/{key}", get(overlay::state_json))
+        .route("/ladder/api/overlay/{key}/recap", get(overlay::recap_json))
+        .route("/ladder/api/overlay-key", get(overlay::own_key))
+        .route("/ladder/api/overlay-key/rotate", post(overlay::rotate_key))
 }
 
 fn off() -> ApiError {

@@ -58,6 +58,49 @@
     return tr;
   }
 
+  // The stream overlays' URLs carry the player's own key: shown on their own page only, signed
+  // in. Rotate replaces the key at once (the old URLs stop working).
+  function overlayBox(key) {
+    const b = el("div", "ld-box");
+    b.id = "ld-overlays";
+    b.append(el("div", "t-label ld-ov-head", "Overlays"));
+    for (const [kind, label] of [["scorebug", "Scorebug"], ["swing", "Swing"], ["recap", "Recap"]]) {
+      b.append(el("div", "t-label", label), el("div", "ld-url", location.origin + "/overlay/" + key + "/" + kind));
+    }
+    const go = el("div", "ld-actions");
+    const rot = el("button", "btn", "Rotate");
+    rot.type = "button";
+    rot.addEventListener("click", async () => {
+      rot.disabled = true;
+      try {
+        const res = await fetch("/ladder/api/overlay-key/rotate", {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-ab-csrf": "1", accept: "application/json" },
+          body: "{}",
+        });
+        if (!res.ok) throw new Error(String(res.status));
+        b.replaceWith(overlayBox((await res.json()).key));
+      } catch (_) {
+        rot.textContent = "Failed";
+        rot.disabled = false;
+      }
+    });
+    go.append(rot);
+    b.append(go);
+    return b;
+  }
+
+  async function ownOverlays(account) {
+    try {
+      const m = await getJson("/ladder/api/me");
+      if (m.account_id !== account) return;
+      const k = await getJson("/ladder/api/overlay-key");
+      $("ld-side").append(overlayBox(k.key));
+    } catch (_) {
+      // Signed out, or no ladder: nothing to show.
+    }
+  }
+
   getJson("/ladder/api/players/" + encodeURIComponent(id)).then((p) => {
     document.getElementById("title").textContent = p.name;
     $("ld-where").textContent = "Ladder · " + p.season + (p.provisional ? " · Provisional" : "");
@@ -117,6 +160,8 @@
       }
       side.append(b);
     }
+
+    if (p.account_id !== undefined) ownOverlays(Number(p.account_id));
 
     const rows = $("ld-sets");
     for (const s of p.sets) rows.append(setRow(s));

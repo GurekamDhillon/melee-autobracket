@@ -1,8 +1,8 @@
-// Shared by the stream overlays (/overlay/{account}/{kind}): the account from the address,
+// Shared by the stream overlays (/overlay/{key}/{kind}): the overlay key from the address,
 // ?scale= (default 1), and the overlay JSON every 3 s. No navigation, no buttons.
 const OV = (function () {
-  const account = location.pathname.split("/").filter(Boolean)[1] || "";
-  const api = "/ladder/api/overlay/" + encodeURIComponent(account);
+  const key = location.pathname.split("/").filter(Boolean)[1] || "";
+  const api = "/ladder/api/overlay/" + encodeURIComponent(key);
   const POLL_MS = 3000;
   const raw = Number(new URLSearchParams(location.search).get("scale"));
   const scale = Number.isFinite(raw) && raw >= 0.25 && raw <= 4 ? raw : 1;
@@ -30,5 +30,5 @@ const OV = (function () {
   const rating = (r) => (typeof r === "number" && Number.isFinite(r) ? String(Math.round(r)) : "");
   const pct = (p) => Math.round(p * 100) + "%";
 
-  return { account, api, scale, poll, show, rating, pct };
+  return { key, api, scale, poll, show, rating, pct };
 })();

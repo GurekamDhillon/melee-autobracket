@@ -1,7 +1,7 @@
 //! A local server for looking at the stream overlays: Player One (account 1) against Player Two
-//! (account 2), one finished set with recaps and one set in progress at 0–1. Lines on stdin move
-//! it on: `swing` lands game 2 (Player One wins it with a big swing), `finish` lands game 3, ends
-//! the set 2–1, rates it and builds its recaps. `cargo run -p autobracket-server --example
+//! (account 2), one finished set with recaps, one set in progress at 0–1, and Player One's
+//! overlay key. Lines on stdin move it on: `swing` lands game 2 (Player One wins it with a big
+//! swing), `finish` lands game 3, ends the set 2–1, rates it and builds its recaps. `cargo run -p autobracket-server --example
 //! overlay_demo [port]`, then open the printed links. Everything lives in a temporary directory
 //! that goes when the process ends. Names and numbers are made up.
 
@@ -157,7 +157,16 @@ async fn main() {
     )
     .await;
     ratings(db, 1896.0, 1886.0).await;
-    println!("overlays for account 1: {0}/overlay/1/scorebug {0}/overlay/1/swing {0}/overlay/1/recap", app.url);
+    // Player One's overlay key, as their ladder page would make it.
+    let key = {
+        use rand::RngCore;
+        let mut b = [0u8; 16];
+        rand::thread_rng().fill_bytes(&mut b);
+        hex::encode(b)
+    };
+    exec(db, &format!("INSERT INTO overlay_keys (account_id, key, created_at) VALUES (1, '{key}', 1)")).await;
+    println!("overlay key of account 1: {key}");
+    println!("overlays for account 1: {0}/overlay/{key}/scorebug {0}/overlay/{key}/swing {0}/overlay/{key}/recap", app.url);
     // The recap page itself, for comparing (a local demo: the links are printed like recap_demo's).
     let shares: Vec<(i64, String)> = sqlx::query_as("SELECT account_id, share_id FROM recaps ORDER BY account_id")
         .fetch_all(db)

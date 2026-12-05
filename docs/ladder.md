@@ -150,7 +150,9 @@ account's Spectator ID. Its **Spectate Remote Control** feature (Launcher settin
 | GET/POST/DELETE | `/ladder/api/queue` | signed in | status / join (204; refusals carry `code`: 403 `not_member`, 409 `no_code`, `in_set` (+`set_id`), `cooldown` (+`until`)) / leave |
 | GET | `/r/{share_id}`, `/r/{share_id}/{panel}.png`, `/ladder/api/recaps/{share_id}` | anyone with the link | a recap (see [Recaps](#recaps)) |
 | POST | `/ladder/api/recap/{share_id}/report` `{"game_id"}` | the set's two players | 204 |
-| GET | `/overlay/{account}/scorebug`, `/overlay/{account}/swing`, `/overlay/{account}/recap`, `/ladder/api/overlay/{account}`, `/ladder/api/overlay/{account}/recap` | public | stream overlays (see [Stream overlays](#stream-overlays)) |
+| GET | `/overlay/{key}/scorebug`, `/overlay/{key}/swing`, `/overlay/{key}/recap`, `/ladder/api/overlay/{key}`, `/ladder/api/overlay/{key}/recap` | anyone with the key | stream overlays (see [Stream overlays](#stream-overlays)) |
+| GET | `/ladder/api/overlay-key` | signed in | `{"key"}`: the caller's own overlay key (made on first use) |
+| POST | `/ladder/api/overlay-key/rotate` | signed in | `{"key"}`: a new key; the old one is 404 at once |
 | GET | `/ladder/api/admin/reports` | organiser | the open game reports |
 | POST | `/ladder/api/admin/sets/{id}/resolve` `{"outcome": "a"\|"b"\|"void"}` | organiser | 204 |
 | POST | `/ladder/api/admin/seasons` `{"name"}` | organiser | `{"id"}` |
@@ -294,25 +296,30 @@ Routes:
 
 ## Stream overlays
 
-OBS browser sources, one URL per overlay, by the player's account id.
-
-- **Pages** (transparent background, fixed 1920×1080 design, no navigation, no buttons):
-  - `/overlay/{account}/scorebug`: names, ratings, set score, game number, best of, season. Current or last set (void sets skipped).
-  - `/overlay/{account}/swing`: pop-up for 8 s per new swing of 15% or more in the current set. Once per swing per page load. A swing already there at page load: not shown.
-  - `/overlay/{account}/recap`: the player's recap panels after a set, 6 s each, two cycles, then hidden until the next set. A recap already there at page load: not shown.
+- **URLs** (`{key}`: the player's overlay key, 32 hex digits; on their own ladder page only, signed in):
+  - `/overlay/{key}/scorebug`
+  - `/overlay/{key}/swing`
+  - `/overlay/{key}/recap`
+  - `/ladder/api/overlay/{key}`
+  - `/ladder/api/overlay/{key}/recap`
+  - `/ladder/api/overlay-key` (signed in, own)
+  - `/ladder/api/overlay-key/rotate` (POST, signed in, own)
 - **Parameters:**
-  - `scale`: optional, 0.25 to 4, default 1. Scales the 1920×1080 stage (e.g. `?scale=0.5` for a 960×540 source).
-- **OBS source size:** 1920×1080 (or 1920×1080 × `scale`).
-- **Poll:** `GET /ladder/api/overlay/{account}` every 3 s.
-  - `set`: `id`, `state`, `best_of`, `wins` (`[me, opponent]`), `season`, `me` and `opponent` (`account_id`, `name`, `rating`). `null` before a first set.
-  - `swing`: `id` (new per swing), `game_no`, `by_me`, `name`, `kind`, `delta`, `from`, `to` (the maker's win%). Current set only; `null` without one.
-  - `recap`: `id`, `set_id`, `version` of the latest set recap. `null` without one.
-- **Recap data:** `GET /ladder/api/overlay/{account}/recap`: `set_id`, `version`, `viewer`, `names`, `season`, `panels`, `cards`. 404 without a recap.
-- **Privacy:**
-  - No connect codes, no recap `share_id`.
-  - 404: ladder off, account not a linked ladder player, anonymised account.
-  - Anonymised opponent: `player {id}` (as on public recaps).
-- **Not yet:** live win% during a game (release 2).
+  - `scale`: optional, 0.25 to 4, default 1.
+- **OBS source size:** 1920×1080 (× `scale`).
+- **Pages:**
+  - scorebug: names, ratings, set score, game, best of, season.
+  - swing: 8 s per new swing ≥ 15% of the active set, queued, once each.
+  - recap: 6 s per panel, two cycles, after each finished set.
+- **`/ladder/api/overlay/{key}`** (polled every 3 s):
+  - `set`: `id`, `state`, `best_of`, `wins` (`[me, opponent]`), `season`, `me`, `opponent` (`account_id`, `name`, `rating`); `null` before a first set.
+  - `swings`: `id` (`{game}-{from_frame}-{to_frame}-{port}`), `game_no`, `by_me`, `name`, `kind`, `delta`, `from`, `to`; active set only, oldest first.
+  - `recap`: `id`, `set_id`, `version`; `null` without one.
+- **`/ladder/api/overlay/{key}/recap`:** `set_id`, `version`, `viewer`, `names`, `season`, `panels`, `cards`.
+- **404:** ladder off; unknown or rotated key; account id in place of a key; account not a linked ladder player; anonymised account; no recap (`…/recap` JSON).
+- **Never in an overlay:** connect codes, recap `share_id`.
+- **Anonymised opponent:** `player {id}`.
+- **Release 2:** live win% during a game.
 
 ## Operating the Launcher
 
