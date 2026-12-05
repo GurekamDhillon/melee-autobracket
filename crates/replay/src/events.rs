@@ -111,6 +111,58 @@ pub(crate) struct GameStart {
     pub is_teams: bool,
     /// Non-empty ports only.
     pub players: Vec<PlayerStart>,
+    pub random_seed: u32,
+    /// Online identity per non-empty port (3.9.0+ names and codes, 3.11.0+ uid); fields an
+    /// older replay lacks are empty.
+    pub online: Vec<crate::OnlineIdentity>,
+    /// 3.14.0+: the online match id (both players' copies carry the same one) and the game
+    /// number within it.
+    pub match_id: Option<String>,
+    pub game_number: Option<u32>,
+}
+
+/// Display name, connect code and Slippi uid blocks of Game Start (offsets from the command
+/// byte).
+const DISPLAY_NAMES: usize = 0x1A5;
+const DISPLAY_NAME_LEN: usize = 0x1F;
+const CONNECT_CODES: usize = 0x221;
+const CONNECT_CODE_LEN: usize = 0xA;
+const UIDS: usize = 0x249;
+const UID_LEN: usize = 0x1D;
+const MATCH_ID: usize = 0x2BE;
+const MATCH_ID_LEN: usize = 0x33;
+const GAME_NUMBER: usize = 0x2F1;
+const RANDOM_SEED: usize = 0x13D;
+
+/// A NUL-terminated Shift-JIS field as text: ASCII kept, the full-width `＃` (0x81 0x94) read
+/// as `#`, any other double-byte character as `?`. Empty when the field is absent.
+pub(crate) fn sjis_field(ev: &[u8], off: usize, len: usize) -> String {
+    let Some(field) = ev.get(off..off + len) else {
+        return String::new();
+    };
+    let mut out = String::new();
+    let mut i = 0;
+    while i < field.len() {
+        let b = field[i];
+        if b == 0 {
+            break;
+        }
+        if b < 0x80 {
+            if (0x20..0x7F).contains(&b) {
+                out.push(char::from(b));
+            }
+            i += 1;
+        } else if (0x81..=0x9F).contains(&b) || (0xE0..=0xFC).contains(&b) {
+            let next = field.get(i + 1).copied().unwrap_or(0);
+            out.push(if (b, next) == (0x81, 0x94) { '#' } else { '?' });
+            i += 2;
+        } else {
+            // Half-width katakana and stray bytes.
+            out.push('?');
+            i += 1;
+        }
+    }
+    out
 }
 
 /// The Game Info Block starts at 0x5 in the Game Start event.
@@ -140,7 +192,24 @@ pub(crate) fn game_start(ev: &[u8]) -> Option<GameStart> {
             });
         }
     }
+    let online = players
+        .iter()
+        .map(|p| {
+            let i = usize::from(p.port - 1);
+            crate::OnlineIdentity {
+                port: p.port,
+                display_name: sjis_field(ev, DISPLAY_NAMES + DISPLAY_NAME_LEN * i, DISPLAY_NAME_LEN),
+                code: sjis_field(ev, CONNECT_CODES + CONNECT_CODE_LEN * i, CONNECT_CODE_LEN),
+                uid: sjis_field(ev, UIDS + UID_LEN * i, UID_LEN),
+            }
+        })
+        .collect();
+    let match_id = Some(sjis_field(ev, MATCH_ID, MATCH_ID_LEN)).filter(|m| !m.is_empty());
     Some(GameStart {
+        random_seed: u32_at(ev, RANDOM_SEED).unwrap_or(0),
+        online,
+        game_number: match_id.as_ref().and_then(|_| u32_at(ev, GAME_NUMBER)),
+        match_id,
         version: bytes(ev, 0x1)?,
         is_teams: u8_at(ev, GAME_INFO + 0x8)? != 0,
         stage: u16_at(ev, GAME_INFO + 0xE)?,

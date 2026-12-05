@@ -50,6 +50,19 @@ pub struct GameEnd {
     pub lras_initiator: Option<u8>,
 }
 
+/// What Game Start says about a port's online player (Slippi 3.9.0+; the uid from 3.11.0).
+/// Empty strings when the replay predates a field or the game was offline. Written by the
+/// player's own client, so it identifies, it does not prove.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct OnlineIdentity {
+    /// 1-based.
+    pub port: u8,
+    pub display_name: String,
+    /// As written (`ABCD#123`); see [`normalize_code`].
+    pub code: String,
+    pub uid: String,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReplayFacts {
     pub slippi_version: [u8; 4],
@@ -74,6 +87,13 @@ pub struct ReplayFacts {
     /// for offline and console replays (see [`metadata_codes`]). Not part of the derived
     /// outcome and not covered by the engine: the file's writer says it.
     pub codes: Vec<(u8, String)>,
+    /// Game Start's random seed: the same in both players' copies of a netplay game.
+    pub random_seed: u32,
+    /// Game Start's online identities, one per non-empty port in port order.
+    pub online: Vec<OnlineIdentity>,
+    /// 3.14.0+: the online match id and game number (both copies agree); `None` offline.
+    pub match_id: Option<String>,
+    pub game_number: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -171,6 +191,10 @@ pub fn parse(file: &[u8]) -> Result<ReplayFacts, ReplayError> {
         end,
         finals,
         codes: metadata_codes(file),
+        random_seed: start.random_seed,
+        online: start.online,
+        match_id: start.match_id,
+        game_number: start.game_number,
     })
 }
 

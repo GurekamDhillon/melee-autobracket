@@ -561,12 +561,47 @@ fn connect_codes_come_from_the_metadata_by_port() {
     let b = SlpBuilder::new()
         .player(1, 2, PlayerKind::Human)
         .player(3, 9, PlayerKind::Human)
-        .code(3, "zain＃0")
-        .code(1, "MANG#1")
+        .code(3, "zest＃0")
+        .code(1, "MAPL#1")
         .frame(-123, 1, 4, 0.0)
         .frame(-123, 3, 4, 0.0);
     let f = parse(&b.build()).unwrap();
-    assert_eq!(f.codes, vec![(1, "MANG#1".to_string()), (3, "ZAIN#0".to_string())]);
+    assert_eq!(f.codes, vec![(1, "MAPL#1".to_string()), (3, "ZEST#0".to_string())]);
     // A file without codes has none.
     assert!(duel((0, 0.0), (1, 0.0), None).codes.is_empty());
+}
+
+#[test]
+fn game_start_online_identity_seed_and_match_id() {
+    let file = SlpBuilder::new()
+        .player(1, 2, PlayerKind::Human)
+        .player(2, 20, PlayerKind::Human)
+        .online(1, "Tester One", "TEST#001", "uid-one")
+        .online(2, "Tester Two", "TEST#002", "uid-two")
+        .seed(0xDEAD_BEEF)
+        .match_id("mode.direct-2026-12-04T00:00:00.00-0", 3)
+        .frame(100, 1, 4, 0.0)
+        .frame(100, 2, 0, 50.0)
+        .end(2, None)
+        .build();
+    let f = replay::parse(&file).unwrap();
+    assert_eq!(f.random_seed, 0xDEAD_BEEF);
+    assert_eq!(f.match_id.as_deref(), Some("mode.direct-2026-12-04T00:00:00.00-0"));
+    assert_eq!(f.game_number, Some(3));
+    assert_eq!(f.online.len(), 2);
+    assert_eq!(f.online[0].code, "TEST#001");
+    assert_eq!(f.online[1].uid, "uid-two");
+    assert_eq!(f.online[1].display_name, "Tester Two");
+}
+
+#[test]
+fn game_start_without_online_fields_reads_empty() {
+    let file = SlpBuilder::new()
+        .player(1, 2, PlayerKind::Human)
+        .player(2, 20, PlayerKind::Human)
+        .build();
+    let f = replay::parse(&file).unwrap();
+    assert_eq!(f.match_id, None);
+    assert_eq!(f.game_number, None);
+    assert!(f.online.iter().all(|o| o.code.is_empty() && o.uid.is_empty()));
 }

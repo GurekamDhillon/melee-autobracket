@@ -46,6 +46,9 @@ pub struct SlpBuilder {
     codes: Vec<(u8, String)>,
     own_export: bool,
     version: [u8; 4],
+    online: Vec<(u8, String, String, String)>,
+    seed: u32,
+    match_id: Option<(String, u32)>,
 }
 
 impl Default for SlpBuilder {
@@ -76,6 +79,9 @@ impl SlpBuilder {
             codes: Vec::new(),
             own_export: false,
             version: [3, 18, 0, 0],
+            online: Vec::new(),
+            seed: 0,
+            match_id: None,
         }
     }
     pub fn stage(mut self, stage: u16) -> Self {
@@ -148,6 +154,24 @@ impl SlpBuilder {
     pub fn code(mut self, port: u8, code: &str) -> Self {
         index(port);
         self.codes.push((port, code.to_string()));
+        self
+    }
+    /// Write `port`'s Game Start display name, connect code (`#` written full-width, as Slippi
+    /// does) and Slippi uid.
+    pub fn online(mut self, port: u8, name: &str, code: &str, uid: &str) -> Self {
+        index(port);
+        self.online
+            .push((port, name.to_string(), code.to_string(), uid.to_string()));
+        self
+    }
+    /// Game Start's random seed.
+    pub fn seed(mut self, seed: u32) -> Self {
+        self.seed = seed;
+        self
+    }
+    /// Game Start's match id and game number.
+    pub fn match_id(mut self, id: &str, game_number: u32) -> Self {
+        self.match_id = Some((id.to_string(), game_number));
         self
     }
     /// Write the metadata marker our own engine's exports carry (`gameplayCodes`).
@@ -298,6 +322,31 @@ impl SlpBuilder {
             ev[base + 0x62] = self.stocks;
         }
         ev[0x1A4] = 0x2; // major scene: VS mode
+        ev[0x13D..0x141].copy_from_slice(&self.seed.to_be_bytes());
+        let sjis = |text: &str| -> Vec<u8> {
+            let mut out = Vec::new();
+            for c in text.chars() {
+                if c == '#' {
+                    out.extend_from_slice(&[0x81, 0x94]);
+                } else {
+                    out.push(u8::try_from(c).expect("ASCII"));
+                }
+            }
+            out
+        };
+        for (port, name, code, uid) in &self.online {
+            let i = index(*port);
+            for (off, len, text) in [(0x1A5, 0x1F, name), (0x221, 0xA, code), (0x249, 0x1D, uid)] {
+                let bytes = sjis(text);
+                assert!(bytes.len() < len, "{text:?} too long");
+                ev[off + len * i..off + len * i + bytes.len()].copy_from_slice(&bytes);
+            }
+        }
+        if let Some((id, n)) = &self.match_id {
+            assert!(id.len() < 0x33);
+            ev[0x2BE..0x2BE + id.len()].copy_from_slice(id.as_bytes());
+            ev[0x2F1..0x2F5].copy_from_slice(&n.to_be_bytes());
+        }
         ev
     }
 }
