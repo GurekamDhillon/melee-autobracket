@@ -1091,6 +1091,8 @@ fn image_fixture(won: bool) -> (Vec<Card>, HashMap<i64, String>) {
         Card::Turning { game_no: 3, frame: low_f, p_winner: low_p, stocks_behind: 1, viewer_won_game: won },
         Card::Swing { game_no: 3, from_frame: low_f, to_frame: low_f + 1200, by_viewer: true, kind: winprob::SwingKind::Stock, delta: 0.31 },
         Card::Swing { game_no: 1, from_frame: 1200, to_frame: 1800, by_viewer: false, kind: winprob::SwingKind::Hit, delta: 0.22 },
+        Card::Opening { game_no: 3, frame: 4500, damage: 52.4, expected: 21.0, kill: true, best: true },
+        Card::Opening { game_no: 1, frame: 1340, damage: 6.0, expected: 24.7, kill: false, best: false },
         game_card(1, w1, Some(g1)),
         game_card(2, w2, Some(g2)),
         game_card(3, w3, if won { Some(g3) } else { None }),
@@ -1344,6 +1346,172 @@ fn huge_name_renders_quickly() {
     }
     let took = t.elapsed();
     assert!(took < std::time::Duration::from_secs(20), "{took:?}");
+}
+
+// ---- Task 17: the Openings panel and the danger line ----
+
+/// The text of every `<text>` element in `svg`, tags inside it dropped.
+fn svg_texts(svg: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for part in svg.split("<text").skip(1) {
+        let body = &part[part.find('>').unwrap() + 1..part.find("</text>").unwrap()];
+        let mut s = String::new();
+        let mut in_tag = false;
+        for c in body.chars() {
+            match c {
+                '<' => in_tag = true,
+                '>' => in_tag = false,
+                c if !in_tag => s.push(c),
+                _ => {}
+            }
+        }
+        out.push(s.replace("&amp;", "&"));
+    }
+    out
+}
+
+#[test]
+fn openings_panel_renders_with_credit() {
+    let (cards, names) = image_fixture(true);
+    let panels = recap::panels(&cards);
+    let p = panels.iter().find(|p| p.kind == PanelKind::Openings).expect("an Openings panel");
+    for size in [ImageSize::Story, ImageSize::Unfurl] {
+        let svg = image::panel_svg(&ctx(&cards, &names), p, size);
+        let texts = svg_texts(&svg);
+        let has = |t: &str| texts.iter().any(|x| x == t);
+        assert!(svg.contains("Data from Lunar Melee (lunarmelee.com)"), "{size:?}: the credit");
+        // Both damages, and what was expected of each.
+        for t in ["52%", "6%", "21%", "25%"] {
+            assert!(has(t), "{size:?}: {t} in {texts:?}");
+        }
+        // The best and the worst, each with its game and clock; the kill chip on the best only.
+        for t in ["BEST", "WORST", "G3 1:15", "G1 0:22", "Kill"] {
+            assert!(has(t), "{size:?}: {t} in {texts:?}");
+        }
+        assert_eq!(texts.iter().filter(|t| *t == "Kill").count(), 1, "{size:?}");
+        // Labels and numbers only.
+        for t in &texts {
+            assert!(!copy_rule::sentence_like(t), "{size:?}: {t}");
+        }
+        assert_eq!(png_dims(&image::render_png(&svg).unwrap()), size.dims());
+    }
+    // The best alone (no worse opening): one card, no "Worst".
+    let best_only: Vec<Card> = cards.iter().filter(|c| !matches!(c, Card::Opening { best: false, .. })).cloned().collect();
+    let panels = recap::panels(&best_only);
+    let p = panels.iter().find(|p| p.kind == PanelKind::Openings).unwrap();
+    let texts = svg_texts(&image::panel_svg(&ctx(&best_only, &names), p, ImageSize::Story));
+    assert!(texts.iter().any(|t| t == "BEST") && !texts.iter().any(|t| t == "WORST"), "{texts:?}");
+}
+
+#[test]
+fn result_panel_danger_line_only_when_present() {
+    let (mut cards, names) = image_fixture(true);
+    let danger_marks = |svg: &str| svg_texts(svg).iter().filter(|t| *t == "DANGER").count();
+    for style in [image::DangerStyle::Line, image::DangerStyle::Strip] {
+        for size in [ImageSize::Story, ImageSize::Unfurl] {
+            let p = &recap::panels(&cards)[0];
+            let svg = image::panel_svg_styled(&ctx(&cards, &names), p, size, style);
+            assert_eq!(danger_marks(&svg), 0, "{style:?} {size:?}: no danger without set_danger");
+            assert_eq!(svg.matches("<polyline").count(), 3, "{style:?} {size:?}: the three win% lines only");
+        }
+    }
+    if let Card::Result { set_danger, .. } = &mut cards[0] {
+        *set_danger = Some(vec![0.62, 0.48, 0.81]);
+    }
+    for style in [image::DangerStyle::Line, image::DangerStyle::Strip] {
+        for size in [ImageSize::Story, ImageSize::Unfurl] {
+            let p = &recap::panels(&cards)[0];
+            let svg = image::panel_svg_styled(&ctx(&cards, &names), p, size, style);
+            assert_eq!(danger_marks(&svg), 1, "{style:?} {size:?}: one danger label");
+            assert_eq!(svg.matches("<polyline").count(), 4, "{style:?} {size:?}: the danger line too");
+            assert!(svg.contains("lunarmelee.com"), "{style:?} {size:?}: the credit");
+            // Labels and numbers only, once the players' names are taken out.
+            for t in svg_texts(&svg) {
+                let t = t.replace("PLAYER ONE", "").replace("PLAYER FIVE", "");
+                assert!(!copy_rule::sentence_like(&t), "{t}");
+            }
+            assert_eq!(png_dims(&image::render_png(&svg).unwrap()), size.dims());
+        }
+    }
+    // The default style is the one the share images use.
+    let p = &recap::panels(&cards)[0];
+    assert_eq!(
+        image::panel_svg(&ctx(&cards, &names), p, ImageSize::Story),
+        image::panel_svg_styled(&ctx(&cards, &names), p, ImageSize::Story, image::DANGER_STYLE)
+    );
+    // Danger alone, with no win% chart, still draws and still carries the credit.
+    let plain: Vec<Card> = cards
+        .iter()
+        .map(|c| match c {
+            Card::Game { game_no, winner_side: Some(w), .. } => game_card(*game_no, *w, None),
+            c => c.clone(),
+        })
+        .collect();
+    for style in [image::DangerStyle::Line, image::DangerStyle::Strip] {
+        let svg = image::panel_svg_styled(&ctx(&plain, &names), &recap::panels(&plain)[0], ImageSize::Story, style);
+        assert_eq!(danger_marks(&svg), 1, "{style:?}");
+        assert!(svg.contains("lunarmelee.com"), "{style:?}");
+    }
+}
+
+/// The share image at `/r/{share}/{i}.png` is panel `i` of `panels()`, Openings included.
+#[tokio::test]
+async fn panel_index_includes_openings() {
+    let app = app().await;
+    let (a, b, _, share) = shared_set(&app).await;
+    let mut c = app.state.db.acquire().await.unwrap();
+    let mut r = recap::load(&mut c, &share).await.unwrap().unwrap();
+    let at = r.cards.iter().position(|c| matches!(c, Card::Game { .. })).unwrap();
+    r.cards.insert(at, Card::Opening { game_no: 2, frame: 900, damage: 48.0, expected: 20.0, kill: true, best: true });
+    r.cards.insert(at + 1, Card::Opening { game_no: 3, frame: 2000, damage: 4.0, expected: 22.0, kill: false, best: false });
+    sqlx::query("UPDATE recaps SET cards_json = ? WHERE share_id = ?")
+        .bind(serde_json::to_string(&r.cards).unwrap())
+        .bind(&share)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    let names = recap::names(&mut c, &[a, b]).await.unwrap();
+    let season = recap::set_info(&mut c, &share).await.unwrap().and_then(|i| i.season);
+    drop(c);
+    let panels = recap::panels(&r.cards);
+    let kinds: Vec<PanelKind> = panels.iter().map(|p| p.kind).collect();
+    assert_eq!(kinds, [PanelKind::Result, PanelKind::Swings, PanelKind::Openings, PanelKind::Games, PanelKind::Summary]);
+    let ctx = ImageCtx { cards: &r.cards, viewer: a, names: &names, season: season.as_deref() };
+    for (i, p) in panels.iter().enumerate() {
+        let res = get(&app, &format!("/r/{share}/{i}.png?size=unfurl")).await;
+        assert_eq!(res.status(), StatusCode::OK, "{i}");
+        let want = image::render_png(&image::panel_svg(&ctx, p, ImageSize::Unfurl)).unwrap();
+        assert!(res.bytes().await.unwrap() == want, "{i} is {:?}", p.kind);
+    }
+    let past = panels.len();
+    assert_eq!(get(&app, &format!("/r/{share}/{past}.png")).await.status(), StatusCode::NOT_FOUND);
+}
+
+/// Not a check: the hand-off renders for the danger pick. Both danger styles of the Result panel
+/// (with set_danger) and the Openings panel, at every size, into `$RECAP_SHOTS_DIR`.
+/// `cargo test ... -- --ignored render_danger_variants`.
+#[test]
+#[ignore]
+fn render_danger_variants() {
+    let dir = std::path::PathBuf::from(std::env::var("RECAP_SHOTS_DIR").expect("RECAP_SHOTS_DIR"));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (tag, won) in [("won", true), ("lost", false)] {
+        let (mut cards, names) = image_fixture(won);
+        if let Card::Result { set_danger, .. } = &mut cards[0] {
+            *set_danger = Some(vec![0.62, 0.48, 0.81]);
+        }
+        let panels = recap::panels(&cards);
+        for size in [ImageSize::Story, ImageSize::Unfurl] {
+            let sz = format!("{size:?}").to_lowercase();
+            for (style, letter) in [(image::DangerStyle::Line, "A"), (image::DangerStyle::Strip, "B")] {
+                let svg = image::panel_svg_styled(&ctx(&cards, &names), &panels[0], size, style);
+                std::fs::write(dir.join(format!("result-{letter}-{tag}-{sz}.png")), image::render_png(&svg).unwrap()).unwrap();
+            }
+            let p = panels.iter().find(|p| p.kind == PanelKind::Openings).unwrap();
+            let svg = image::panel_svg(&ctx(&cards, &names), p, size);
+            std::fs::write(dir.join(format!("openings-{tag}-{sz}.png")), image::render_png(&svg).unwrap()).unwrap();
+        }
+    }
 }
 
 #[tokio::test]
