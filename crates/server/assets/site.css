@@ -1527,3 +1527,79 @@ img.bc-stock { width: 18px; height: 18px; object-fit: contain; }
   .bc-go { margin-left: 0; }
   .bc-go .btn { flex: 1; justify-content: center; }
 }
+
+/* ---- The player's trading card (/ladder/players/{id}): a metallic frame by rank (copper, silver
+   for the top 10, gold for the top 3), the main's render from the art pack in a window, the card
+   number in the corner. The flip button covers the card; the back holds the season's record.
+   Tilt and a rainbow foil follow a fine pointer (custom properties set by script); still under
+   reduced motion and on touch. Without art the character's name stands in as type. ---- */
+.tc-top { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: end; gap: 20px 40px; }
+.tc-top > .ld-head { align-self: end; flex-direction: column; align-items: flex-start; gap: 28px; padding-bottom: 14px; }
+.tc-host { --tc-w: 300px; perspective: 1100px; padding: 6px 0 10px; }
+.tc-host[hidden] { display: none; }
+.tc-copper { --tc-frame: linear-gradient(140deg, #f6d9c4 0%, #c8693c 16%, #6e2c12 36%, #f0a77c 52%, #9c4521 70%, #ffdcc4 86%, #74321a 100%); --tc-glow: rgba(214, 112, 60, 0.55); --tc-pane: radial-gradient(75% 75% at 50% 32%, #e08452, #8c3b1b 55%, #2c1208); --tc-ink: #ffb98f; }
+.tc-silver { --tc-frame: linear-gradient(140deg, #f4f6fa 0%, #9aa3b1 16%, #4a515c 36%, #e9edf5 52%, #727b88 70%, #ffffff 86%, #59606b 100%); --tc-glow: rgba(200, 212, 232, 0.5); --tc-pane: radial-gradient(75% 75% at 50% 32%, #a9b6cb, #4d5869 55%, #161b22); --tc-ink: #dfe7f5; }
+.tc-gold { --tc-frame: linear-gradient(140deg, #fff3c4 0%, #e0a92e 16%, #7a4f0a 36%, #ffe08a 52%, #b8820f 70%, #fff6d0 86%, #8a5c0c 100%); --tc-glow: rgba(255, 196, 64, 0.6); --tc-pane: radial-gradient(75% 75% at 50% 32%, #ffd36e, #a8700c 55%, #2e1d04); --tc-ink: #ffd879; }
+.tc-tilt { --mx: 50%; --my: 30%; --rx: 0deg; --ry: 0deg; position: relative; width: var(--tc-w); aspect-ratio: 63 / 88; border-radius: 16px; transform: rotateX(var(--ry)) rotateY(var(--rx)); transform-style: preserve-3d; transition: transform 0.3s var(--ease); }
+.tc-tilt.lit { transition: transform 60ms linear; }
+.tc { position: absolute; inset: 0; transform-style: preserve-3d; }
+.tc-face { position: absolute; inset: 0; display: grid; border-radius: 16px; padding: 11px; backface-visibility: hidden; -webkit-backface-visibility: hidden; background: var(--tc-frame); box-shadow: 0 28px 56px rgba(0, 0, 0, 0.6), 0 0 34px -8px var(--tc-glow), inset 0 0 0 1px rgba(255, 255, 255, 0.18); color: var(--c-text); overflow: hidden; }
+/* the inner panel, a fine line pattern pressed into it */
+.tc-face::before { content: ""; position: absolute; inset: 11px; border-radius: 8px; background: repeating-linear-gradient(45deg, rgba(255, 255, 255, 0.035) 0 1px, transparent 1px 6px), linear-gradient(180deg, #181c22, #0d1014); z-index: 0; }
+.tc-face > * { position: relative; z-index: 1; min-width: 0; }
+.tc-front { grid-template-rows: auto 1fr auto auto; }
+.tc-back { grid-template-rows: auto auto 1fr auto; transform: rotateY(180deg); }
+.tc.flipped { transform: rotateY(180deg); }
+.tc-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; padding: 9px 12px 7px; }
+.tc-head b { font: 700 26px/1 var(--f-display); text-transform: uppercase; letter-spacing: 0.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tc-head .num { font: italic 700 26px/1 var(--f-display); color: var(--tc-ink); }
+.tc-win { margin: 0 10px; overflow: hidden; border-radius: 3px; background: var(--tc-pane); box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.7), 0 0 0 3px rgba(0, 0, 0, 0.6); min-height: 0; }
+img.tc-pic { position: absolute; left: 50%; top: -2%; width: 96%; height: auto; transform: translateX(-50%); filter: drop-shadow(0 10px 18px rgba(0, 0, 0, 0.55)); }
+/* No art: the character's name, huge and stacked, in the picture's place. */
+.tc-type { position: absolute; inset: auto 8px 4px; font: 700 64px/0.82 var(--f-display); text-transform: uppercase; overflow-wrap: anywhere; color: transparent; background: linear-gradient(180deg, rgba(255, 255, 255, 0.9), rgba(255, 255, 255, 0.15) 90%); -webkit-background-clip: text; background-clip: text; filter: drop-shadow(0 4px 14px rgba(0, 0, 0, 0.5)); }
+.tc-art .tc-type { display: none; }
+.tc-line { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 8px 10px 0; padding: 3px 8px; font: 600 12px var(--f-sans); color: var(--c-text); background: linear-gradient(90deg, rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0.04)); border-radius: 2px; }
+.tc-line span { display: flex; align-items: center; gap: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tc-line span + span { color: var(--c-text-2); font-weight: 500; }
+.tc-line img, .tc-mu img { width: 16px; height: 16px; object-fit: contain; }
+.tc-foot { display: flex; justify-content: space-between; align-items: flex-end; gap: 8px; padding: 8px 12px 9px; }
+.tc-foot > div { display: flex; align-items: baseline; gap: 8px; }
+.tc-big { font: italic 700 46px/0.8 var(--f-display); }
+.tc-cn { display: flex; align-items: center; gap: 6px; font: 500 11px var(--f-mono); color: var(--c-text-2); font-variant-ligatures: none; white-space: nowrap; }
+.tc-cn i { width: 8px; height: 8px; background: var(--tc-ink); transform: rotate(45deg); box-shadow: 0 0 6px var(--tc-glow); }
+/* the back */
+.tc-host .tc-facts { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 12px; margin: 6px 12px 0; padding: 12px 0 14px; border-block: 1px solid rgba(255, 255, 255, 0.1); }
+.tc-host .tc-facts dd { font: 700 34px/0.9 var(--f-display); margin-top: 3px; }
+.tc-mu { grid-column: 1 / -1; }
+.tc-host .tc-mu dd { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 22px; }
+.tc-mu-who { display: flex; align-items: center; gap: 6px; text-transform: uppercase; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.tc-mu-who img { align-self: center; }
+.tc-mu .num { color: var(--tc-ink); }
+.tc-form { align-self: end; margin: 12px 12px 4px; }
+.tc-chips { list-style: none; margin: 6px 0 0; padding: 0; display: grid; grid-template-columns: repeat(10, 1fr); gap: 3px; }
+.tc-chips li { font: 700 14px/22px var(--f-display); text-align: center; transform: skewX(-10deg); }
+.tc-chips .w { background: var(--tc-ink); color: #14100a; }
+.tc-chips .l { background: rgba(255, 255, 255, 0.06); color: var(--c-muted); box-shadow: inset 0 0 0 1px var(--c-line); }
+/* the flip: a button over the whole card */
+.tc-flip { position: absolute; inset: 0; z-index: 3; border: 0; padding: 0; margin: 0; background: none; border-radius: 16px; cursor: pointer; transform: translateZ(40px); }
+.tc-flip:focus-visible { outline: 2px solid var(--focus); outline-offset: 4px; }
+/* the foil: a rainbow film and a hot spot under the pointer */
+.tc-tilt::after { content: ""; position: absolute; inset: 0; z-index: 2; border-radius: 16px; pointer-events: none; opacity: 0; transform: translateZ(20px);
+  background: radial-gradient(circle at var(--mx) var(--my), rgba(255, 255, 255, 0.7), rgba(255, 255, 255, 0) 26%),
+    repeating-linear-gradient(115deg, #ff5a36 0%, #ffd36e 4%, #6effc8 8%, #6ec8ff 12%, #c86eff 16%, #ff5a36 20%);
+  background-size: 100% 100%, 300% 300%; background-position: center, var(--mx) var(--my); mix-blend-mode: color-dodge; }
+.tc-tilt.lit::after { opacity: 0.28; }
+@media (prefers-reduced-motion: no-preference) {
+  .tc { transition: transform 0.6s var(--ease); }
+  .tc-tilt::after { transition: opacity 0.35s; }
+}
+@media (prefers-reduced-motion: reduce), (hover: none) {
+  .tc-tilt { transform: none; }
+  .tc-tilt::after { display: none; }
+}
+.tc-top + .ld-stage { margin-top: 26px; }
+@media (max-width: 720px) {
+  .tc-top { grid-template-columns: minmax(0, 1fr); justify-items: center; }
+  .tc-top > .ld-head { justify-self: stretch; }
+  .tc-host { --tc-w: min(300px, 82vw); }
+}

@@ -338,6 +338,18 @@ async fn player(
     let set_ids: Vec<i64> = sets.iter().map(|s| s.0).collect();
     let set_mains = super::mains(&mut conn, super::MainsOf::Sets(&set_ids)).await?;
     let own_main = super::mains(&mut conn, super::MainsOf::Season(season)).await?.get(&(0, id)).copied();
+    let season_no: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ladder_seasons WHERE id <= ?")
+        .bind(season)
+        .fetch_one(&mut *conn)
+        .await?;
+    let peak: Option<f64> = sqlx::query_scalar(
+        "SELECT MAX(rating_after) FROM ladder_rating_history WHERE account_id = ? AND season_id = ?",
+    )
+    .bind(id)
+    .bind(season)
+    .fetch_one(&mut *conn)
+    .await?;
+    let best = best_matchup(&mut conn, id, season).await?;
     let mut recent = Vec::new();
     for (sid, a, b, st, wa, wb, winner, reason, ended) in sets {
         let (opp, mine, theirs) = if a == id { (b, wa, wb) } else { (a, wb, wa) };
@@ -370,6 +382,9 @@ async fn player(
         "account_id": id,
         "name": display_name(&mut conn, id).await?,
         "season": season_name,
+        "season_no": season_no,
+        "peak": peak,
+        "best_matchup": best,
         "rating": c.rating.rating,
         "rd": c.rating.rd,
         "wins": c.wins,
@@ -386,6 +401,53 @@ async fn player(
         "sets": recent,
     }));
     Ok(per_viewer(body, me.is_some()))
+}
+
+/// The fewest finished sets against one character before it can be a player's best matchup.
+pub const BEST_MATCHUP_MIN_SETS: i64 = 3;
+
+/// The character `account` beats most this season: over their finished sets, grouped by the
+/// opponent's main in that set, the best set win share among characters met at least
+/// [`BEST_MATCHUP_MIN_SETS`] times (ties: more sets, then the lower character id).
+/// `{"main": [char, costume], "wins": n, "sets": n}`, the costume the one met most; or null.
+async fn best_matchup(
+    conn: &mut sqlx::SqliteConnection,
+    account: i64,
+    season: i64,
+) -> Result<Value, sqlx::Error> {
+    let sets: Vec<(i64, i64, i64, Option<i64>)> = sqlx::query_as(
+        "SELECT id, a, b, winner FROM ladder_sets
+         WHERE season_id = ? AND state = 'done' AND (a = ? OR b = ?)",
+    )
+    .bind(season)
+    .bind(account)
+    .bind(account)
+    .fetch_all(&mut *conn)
+    .await?;
+    let ids: Vec<i64> = sets.iter().map(|s| s.0).collect();
+    let mains = super::mains(conn, super::MainsOf::Sets(&ids)).await?;
+    // Per character: (wins, sets, sets per costume).
+    let mut per: std::collections::BTreeMap<i64, (i64, i64, std::collections::BTreeMap<i64, i64>)> =
+        Default::default();
+    for (sid, a, b, winner) in sets {
+        let opp = if a == account { b } else { a };
+        let Some(&(ch, co)) = mains.get(&(sid, opp)) else { continue };
+        let e = per.entry(ch).or_default();
+        e.0 += i64::from(winner == Some(account));
+        e.1 += 1;
+        *e.2.entry(co).or_default() += 1;
+    }
+    let best = per
+        .iter()
+        .filter(|(_, e)| e.1 >= BEST_MATCHUP_MIN_SETS)
+        // Compare w1/s1 with w2/s2 exactly, then sets; iterate high to low ids so the lowest
+        // id wins full ties (max_by keeps the last maximum).
+        .rev()
+        .max_by(|x, y| (x.1 .0 * y.1 .1).cmp(&(y.1 .0 * x.1 .1)).then(x.1 .1.cmp(&y.1 .1)));
+    Ok(best.map_or(Value::Null, |(ch, (wins, n, costumes))| {
+        let co = costumes.iter().rev().max_by_key(|(_, k)| **k).map_or(0, |(c, _)| *c);
+        json!({"main": [ch, co], "wins": wins, "sets": n})
+    }))
 }
 
 /// One player of set `set` as the set API shows them; their recap's `share_id` only when they

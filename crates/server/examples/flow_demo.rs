@@ -39,15 +39,45 @@ use replay::PlayerKind;
 use sha2::{Digest, Sha256};
 
 /// The test accounts: id, tag, connect code linked at start (`None`: the tester links one).
-const ACCOUNTS: [(i64, &str, Option<&str>); 4] = [
+const ACCOUNTS: [(i64, &str, Option<&str>); 14] = [
     (1, "Maple", None),
     (2, "Zest", Some("ZEST#2")),
     (3, "Arbour", Some("ARBR#3")),
     (4, "Map1e", Some("MAPL#4")),
+    (5, "Quill", Some("QUIL#5")),
+    (6, "Tansy", Some("TANS#6")),
+    (7, "Brine", Some("BRIN#7")),
+    (8, "Pike", Some("PIKE#8")),
+    (9, "Larch", Some("LRCH#9")),
+    (10, "Cobalt", Some("COBA#10")),
+    (11, "Moss", Some("MOSS#11")),
+    (12, "Ember", Some("EMBR#12")),
+    (13, "Fennel", Some("FENL#13")),
+    (14, "Rook", Some("ROOK#14")),
 ];
 /// Each test account's character (external id) and costume, so pages with an art pack show
-/// art: Fox, Marth, Falco, Sheik. The tags stay invented.
-const MAINS: [(i64, u8, u8); 4] = [(1, 2, 1), (2, 9, 3), (3, 20, 2), (4, 19, 0)];
+/// art. Mains repeat (Fox, Falco, Marth, Sheik) so the cards' best matchups have a sample. The
+/// tags stay invented.
+const MAINS: [(i64, u8, u8); 14] = [
+    (1, 2, 1),
+    (2, 9, 3),
+    (3, 20, 2),
+    (4, 19, 0),
+    (5, 2, 0),
+    (6, 9, 0),
+    (7, 20, 0),
+    (8, 20, 1),
+    (9, 2, 2),
+    (10, 12, 0),
+    (11, 2, 3),
+    (12, 15, 0),
+    (13, 0, 0),
+    (14, 2, 0),
+];
+/// The seeded season's players from strongest to weakest: each plays the next four down, the
+/// stronger winning but for an upset every fourth pairing, so the board has a top 3, a top 10
+/// and a tail (the cards' gold, silver and copper frames).
+const STRENGTH: [i64; 13] = [5, 3, 6, 7, 8, 4, 9, 2, 10, 11, 12, 13, 14];
 const COOKIE: &str = "demo_as";
 const STAGE_BF: u16 = 31;
 
@@ -485,6 +515,9 @@ async fn main() {
                 // Nobody is timed out of a set while clicking around.
                 no_show_secs: 7 * 86_400,
                 idle_secs: 7 * 86_400,
+                // The seeded players are established after a few sets, so the board orders
+                // them by rating.
+                provisional_sets: 3,
                 ..LadderConfig::default()
             });
             cfg.art = std::env::var_os("ART_DIR")
@@ -511,15 +544,24 @@ async fn main() {
             exec(state, &format!("INSERT INTO ladder_links (account_id, code, linked_at) VALUES ({id}, '{code}', 1)")).await;
         }
     }
-    // One earlier set (Arbour beats Map1e) through the same queue and ingest, so the leaderboard
-    // and the recent sets have a row before the tester's own.
+    // A season of earlier sets through the same queue and ingest (STRENGTH), so the leaderboard,
+    // the recent sets and the players' cards have rows before the tester's own.
     let now = now_unix();
-    for id in [3, 4] {
-        ladder::queue::join(state, id, now).await.expect("join").expect("joined");
+    let mut k = 0;
+    for gap in 1..=4 {
+        for i in 0..STRENGTH.len() - gap {
+            let (hi, lo) = (STRENGTH[i], STRENGTH[i + gap]);
+            k += 1;
+            let winner = if k % 4 == 0 { lo } else { hi };
+            for id in [hi, lo] {
+                ladder::queue::join(state, id, now).await.expect("join").expect("joined");
+            }
+            // Late enough that the rating window covers any gap between the two.
+            ladder::queue::pair(state, now + 3600).await.expect("pair");
+            let seed = active_set(state, hi).await.expect("seed set");
+            play_out(state, seed, winner).await;
+        }
     }
-    ladder::queue::pair(state, now).await.expect("pair");
-    let seed = active_set(state, 3).await.expect("seed set");
-    play_out(state, seed, 3).await;
 
     let url = &app.url;
     println!("flow demo: {url}/demo");
