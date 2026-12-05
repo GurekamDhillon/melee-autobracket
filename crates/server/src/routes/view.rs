@@ -395,7 +395,7 @@ pub(crate) fn link_page(
         let block = format!("<script type=\"application/json\" id=\"link-data\">{json}</script>\n");
         html = html.replacen("</head>", &format!("{block}</head>"), 1);
     }
-    (
+    let mut res = (
         status,
         [
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
@@ -404,7 +404,10 @@ pub(crate) fn link_page(
         ],
         Html(html),
     )
-        .into_response()
+        .into_response();
+    // Its error answer is a page for a person: `json_errors` lets it through.
+    res.extensions_mut().insert(super::HtmlErrorPage);
+    res
 }
 
 /// `<meta>` tags, one per `(attribute, key, content)`, e.g. `("property", "og:title", t)`:

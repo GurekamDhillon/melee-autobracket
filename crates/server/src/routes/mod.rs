@@ -107,20 +107,23 @@ async fn method_not_allowed() -> ApiError {
 /// Longest plain-text error body carried over into the JSON one.
 const MAX_PLAIN_ERROR_BYTES: usize = 1024;
 
+/// Marks an error response that is a page meant for a person (the `/l/` twin's `Unsupported
+/// link`), so [`json_errors`] passes it through. Nothing else sets it: any other error, HTML or
+/// not, becomes JSON.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct HtmlErrorPage;
+
 /// Gives every error response the `{"error": "..."}` JSON body: one from a handler already
 /// has it; one from elsewhere (an extractor rejection, the rate limiter) gets its text, or
-/// the status's name when it has none.
+/// the status's name when it has none. Only a response marked [`HtmlErrorPage`] keeps its
+/// HTML.
 pub(crate) async fn json_errors(res: Response) -> Response {
     let is_json = res
         .headers()
         .get(header::CONTENT_TYPE)
         .is_some_and(|v| v.as_bytes().starts_with(b"application/json"));
-    // An HTML error is a page meant for a person (the `/l/` twin's `Unsupported link`).
-    let is_html = res
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .is_some_and(|v| v.as_bytes().starts_with(b"text/html"));
-    if !(res.status().is_client_error() || res.status().is_server_error()) || is_json || is_html {
+    let is_page = res.extensions().get::<HtmlErrorPage>().is_some();
+    if !(res.status().is_client_error() || res.status().is_server_error()) || is_json || is_page {
         return res;
     }
     let (mut parts, body) = res.into_parts();
@@ -243,4 +246,35 @@ fn parse_body<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, ApiError
             format!("invalid request body: {e}"),
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn html(status: StatusCode) -> Response {
+        (status, axum::response::Html("<p>gone</p>")).into_response()
+    }
+
+    async fn body(res: Response) -> String {
+        String::from_utf8(axum::body::to_bytes(res.into_body(), 4096).await.unwrap().to_vec()).unwrap()
+    }
+
+    /// An HTML error from anywhere but the `/l/` twin still becomes JSON.
+    #[tokio::test]
+    async fn unmarked_html_error_becomes_json() {
+        let res = json_errors(html(StatusCode::NOT_FOUND)).await;
+        assert_eq!(res.headers()[header::CONTENT_TYPE], "application/json");
+        assert_eq!(body(res).await, r#"{"error":"<p>gone</p>"}"#);
+    }
+
+    /// The twin's marked page keeps its HTML.
+    #[tokio::test]
+    async fn marked_html_error_page_passes() {
+        let mut res = html(StatusCode::NOT_FOUND);
+        res.extensions_mut().insert(HtmlErrorPage);
+        let res = json_errors(res).await;
+        assert!(res.headers()[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/html"));
+        assert_eq!(body(res).await, "<p>gone</p>");
+    }
 }
