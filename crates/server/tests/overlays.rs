@@ -343,6 +343,7 @@ async fn overlay_api_reports_current_set_and_latest_swing() {
     // The recap overlay's data: the panels and cards of a's recap, the names, no share id.
     let res = get(&app, &format!("/ladder/api/overlay/{ka}/recap")).await;
     assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()["cache-control"], "no-store");
     let text = res.text().await.unwrap();
     let r: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(r["set_id"], s);
@@ -402,6 +403,10 @@ async fn overlay_key_is_owner_only_and_rotates() {
     assert_eq!(get(&app, "/ladder/api/overlay-key").await.status(), StatusCode::UNAUTHORIZED);
     // Each player gets their own, the same one each time.
     let ka = key(&app, "a").await;
+    // The key's answers are never cached, and differ by who is signed in.
+    let res = app.web(&TestWeb::player("a")).get("/ladder/api/overlay-key").await;
+    assert_eq!(res.headers()["cache-control"], "no-store");
+    assert_eq!(res.headers()["vary"], "Cookie");
     assert_eq!(ka.len(), 32);
     assert!(ka.bytes().all(|c| c.is_ascii_hexdigit()));
     assert_eq!(key(&app, "a").await, ka);
@@ -422,6 +427,8 @@ async fn overlay_key_is_owner_only_and_rotates() {
     // Rotate: a new key at once; the old one is gone everywhere.
     let res = app.web(&TestWeb::player("a")).post_json("/ladder/api/overlay-key/rotate", &serde_json::json!({})).await;
     assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()["cache-control"], "no-store");
+    assert_eq!(res.headers()["vary"], "Cookie");
     let v: Value = res.json().await.unwrap();
     let new = v["key"].as_str().unwrap().to_owned();
     assert_ne!(new, ka);
@@ -430,7 +437,10 @@ async fn overlay_key_is_owner_only_and_rotates() {
         assert_eq!(get(&app, &path).await.status(), StatusCode::NOT_FOUND, "old {path}");
     }
     assert_eq!(get(&app, &format!("/overlay/{new}/scorebug")).await.status(), StatusCode::OK);
-    assert_eq!(get(&app, &format!("/ladder/api/overlay/{new}")).await.status(), StatusCode::OK);
+    // What a key unlocks is a bearer resource: never cached either.
+    let res = get(&app, &format!("/ladder/api/overlay/{new}")).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()["cache-control"], "no-store");
     assert_eq!(key(&app, "b").await, kb, "b's key is untouched");
     // Rotating needs sign-in.
     let res = reqwest::Client::new()

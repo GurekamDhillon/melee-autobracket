@@ -12,7 +12,8 @@
 use axum::extract::{Path, State};
 use rand::RngCore;
 use axum::http::StatusCode;
-use axum::response::Response;
+use axum::http::header;
+use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::{json, Value};
 use sqlx::SqliteConnection;
@@ -33,6 +34,20 @@ fn not_found() -> ApiError {
     ApiError::new(StatusCode::NOT_FOUND, "no such overlay")
 }
 
+/// `body` as JSON that no cache keeps: an overlay key or what it unlocks is a bearer secret.
+/// `per_user`: the answer depends on who is signed in (`Vary: Cookie`).
+fn private_json(body: Value, per_user: bool) -> Response {
+    let mut res = (
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(body),
+    )
+        .into_response();
+    if per_user {
+        res.headers_mut().insert(header::VARY, header::HeaderValue::from_static("Cookie"));
+    }
+    res
+}
+
 /// A new overlay key: 128 random bits as 32 lowercase hex digits.
 fn new_key() -> String {
     let mut b = [0u8; 16];
@@ -46,7 +61,7 @@ fn is_key(s: &str) -> bool {
 }
 
 /// `GET /ladder/api/overlay-key` (signed in): the caller's own overlay key, made on first use.
-pub async fn own_key(State(state): State<AppState>, user: WebUser) -> Result<Json<Value>, ApiError> {
+pub async fn own_key(State(state): State<AppState>, user: WebUser) -> Result<Response, ApiError> {
     state.cfg.ladder.as_ref().ok_or_else(not_found)?;
     let mut tx = begin_write(&state.db).await?;
     sqlx::query("INSERT OR IGNORE INTO overlay_keys (account_id, key, created_at) VALUES (?, ?, ?)")
@@ -60,12 +75,12 @@ pub async fn own_key(State(state): State<AppState>, user: WebUser) -> Result<Jso
         .fetch_one(&mut *tx)
         .await?;
     tx.commit().await?;
-    Ok(Json(json!({"key": key})))
+    Ok(private_json(json!({"key": key}), true))
 }
 
 /// `POST /ladder/api/overlay-key/rotate` (signed in): a new overlay key for the caller; the old
 /// one stops working at once.
-pub async fn rotate_key(State(state): State<AppState>, user: WebUser) -> Result<Json<Value>, ApiError> {
+pub async fn rotate_key(State(state): State<AppState>, user: WebUser) -> Result<Response, ApiError> {
     state.cfg.ladder.as_ref().ok_or_else(not_found)?;
     let key = new_key();
     sqlx::query(
@@ -77,7 +92,7 @@ pub async fn rotate_key(State(state): State<AppState>, user: WebUser) -> Result<
     .bind(now_unix())
     .execute(&state.db)
     .await?;
-    Ok(Json(json!({"key": key})))
+    Ok(private_json(json!({"key": key}), true))
 }
 
 /// The ladder's config and the account behind overlay key `key`: the ladder is on, the key is
@@ -205,7 +220,7 @@ async fn latest_recap(conn: &mut SqliteConnection, account: i64) -> Result<Optio
 /// ratings; `swings`: every swing of at least 15% in that set while it is active (empty
 /// otherwise), oldest first, each with an `id`; `recap`: the set and version of the player's
 /// latest recap.
-pub async fn state_json(State(state): State<AppState>, Path(key): Path<String>) -> Result<Json<Value>, ApiError> {
+pub async fn state_json(State(state): State<AppState>, Path(key): Path<String>) -> Result<Response, ApiError> {
     let mut conn = state.db.acquire().await?;
     let (cfg, account) = subject(&state, &mut conn, &key).await?;
     let now = now_unix();
@@ -251,13 +266,13 @@ pub async fn state_json(State(state): State<AppState>, Path(key): Path<String>) 
         .map_or(Value::Null, |(_, set_id, version)| {
             json!({"id": format!("{set_id}-{version}"), "set_id": set_id, "version": version})
         });
-    Ok(Json(json!({"set": set, "swings": swings, "recap": recap})))
+    Ok(private_json(json!({"set": set, "swings": swings, "recap": recap}), false))
 }
 
 /// `GET /ladder/api/overlay/{key}/recap`: the player's latest set recap for the recap
 /// overlay, as the recap viewer's API gives it but without its share id or game ids: the
 /// names, the season, the panels and the cards. 404 when the player has none.
-pub async fn recap_json(State(state): State<AppState>, Path(key): Path<String>) -> Result<Json<Value>, ApiError> {
+pub async fn recap_json(State(state): State<AppState>, Path(key): Path<String>) -> Result<Response, ApiError> {
     let mut conn = state.db.acquire().await?;
     let (_, account) = subject(&state, &mut conn, &key).await?;
     let (share, set_id, _) = latest_recap(&mut conn, account).await?.ok_or_else(not_found)?;
@@ -272,7 +287,7 @@ pub async fn recap_json(State(state): State<AppState>, Path(key): Path<String>) 
         .map(|(id, n)| (id.to_string(), Value::String(n)))
         .collect();
     let season = recap::set_info(&mut conn, &share).await?.and_then(|i| i.season);
-    Ok(Json(json!({
+    Ok(private_json(json!({
         "set_id": set_id,
         "version": r.version,
         "viewer": r.viewer,
@@ -280,5 +295,5 @@ pub async fn recap_json(State(state): State<AppState>, Path(key): Path<String>) 
         "season": season,
         "panels": recap::panels(&r.cards),
         "cards": r.cards,
-    })))
+    }), false))
 }
