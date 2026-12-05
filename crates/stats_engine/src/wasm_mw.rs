@@ -37,6 +37,16 @@
 //!   ([`ADDED`], or [`UNREADABLE`] for empty or bad bytes, and the game is not offered again).
 //! - The summary then carries `"model"` and `"play"` ([`crate::year::play::PlayYear`]).
 //!
+//! The site models (danger, punish, the habits table), before the frame pass:
+//!
+//! - `mw_set_site_model(kind_ptr, kind_len, ptr, len)` loads one into the same models as the
+//!   recap's `sm_set_model` ([`crate::wasm`]): 1 when it loads, else 0 (an empty buffer
+//!   unloads that kind, and also answers 0). The page loads them in every instance, its own
+//!   included (the habits table shrinks the year's counts there).
+//! - With any of them loaded, the frame pass's bytes carry each game's results
+//!   ([`GameFrames::to_bytes`] version 2) and `play` gains `"models"`
+//!   ([`crate::year::play::YearModels`]); with none, the document is exactly as before.
+//!
 //! Nothing here does I/O: the bytes come from the page and the JSON goes back to it.
 
 use std::sync::{Arc, Mutex};
@@ -179,7 +189,8 @@ pub fn summary_json(code: &str, year: i32) -> String {
             _ => None,
         })
         .collect();
-    let play = play::play_year(&read, code, year);
+    let site = crate::wasm::site_models();
+    let play = play::play_year_with(&read, code, year, site.as_deref().and_then(|m| m.pop.as_ref()));
     format!(
         "{{\"unreadable\":{},\"overview\":{},\"summary\":{},\"model\":{},\"play\":{}}}",
         st.unreadable,
@@ -246,6 +257,25 @@ pub fn set_model(b: &[u8]) -> i32 {
     i32::from(ok)
 }
 
+/// Loads site model `kind` (see the module docs): 1 when it loads, else 0.
+///
+/// # Safety
+/// Each pointer must be valid for reads of its length (or null with length 0).
+#[no_mangle]
+pub unsafe extern "C" fn mw_set_site_model(kind_ptr: *const u8, kind_len: usize, ptr: *const u8, len: usize) -> i32 {
+    let kind = String::from_utf8_lossy(bytes(kind_ptr, kind_len)).into_owned();
+    set_site_model(&kind, bytes(ptr, len))
+}
+
+/// [`mw_set_site_model`] on slices.
+pub fn set_site_model(kind: &str, b: &[u8]) -> i32 {
+    if b.is_empty() {
+        crate::wasm::clear_model(kind);
+        return 0;
+    }
+    crate::wasm::set_model(kind, b)
+}
+
 /// 1 when win% weights are loaded.
 #[no_mangle]
 pub extern "C" fn mw_has_model() -> i32 {
@@ -310,7 +340,8 @@ pub fn add_frames(index: u32, file: &[u8]) -> i32 {
     if index as usize >= state().frames.len() {
         return UNREADABLE;
     }
-    let read = play::analyse_file(file, model().as_deref());
+    let site = crate::wasm::site_models();
+    let read = play::analyse_file_with_models(file, model().as_deref(), site.as_deref());
     let mut st = state();
     let Some(slot) = st.frames.get_mut(index as usize) else {
         return UNREADABLE;
@@ -326,7 +357,8 @@ pub fn add_frames(index: u32, file: &[u8]) -> i32 {
 
 /// The frame pass on one whole replay, as bytes for [`put_frames`] (empty when unreadable).
 pub fn analyse(file: &[u8]) -> Vec<u8> {
-    analyse_with(file, play::analyse_file)
+    let site = crate::wasm::site_models();
+    analyse_with(file, |f, m| play::analyse_file_with_models(f, m, site.as_deref()))
 }
 
 /// [`analyse`] with the reader given; the lock is not held while it runs.

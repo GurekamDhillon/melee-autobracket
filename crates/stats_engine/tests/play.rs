@@ -180,6 +180,7 @@ fn year() -> Vec<(GameFacts, GameFrames)> {
                 ],
                 series: line(&[(-123, 0.5), (60, 0.2), (120, 0.9)]),
                 swings: vec![swing(1, 0.3)],
+                models: None,
             },
         ),
         (
@@ -188,6 +189,7 @@ fn year() -> Vec<(GameFacts, GameFrames)> {
                 sides: [side(1, &[700], Some(100)), side(2, &[400, 800], None)],
                 series: line(&[(-123, 0.5), (60, 0.1), (120, 0.8)]),
                 swings: vec![swing(1, 0.5), swing(2, 0.2)],
+                models: None,
             },
         ),
         (
@@ -196,6 +198,7 @@ fn year() -> Vec<(GameFacts, GameFrames)> {
                 sides: [side(1, &[5], Some(5000)), side(2, &[1], None)],
                 series: line(&[(-123, 0.5), (60, 0.01), (120, 0.99)]),
                 swings: vec![swing(1, 0.9)],
+                models: None,
             },
         ),
         (
@@ -204,6 +207,7 @@ fn year() -> Vec<(GameFacts, GameFrames)> {
                 sides: [side(1, &[200], None), side(2, &[], Some(50))],
                 series: None,
                 swings: vec![],
+                models: None,
             },
         ),
     ]

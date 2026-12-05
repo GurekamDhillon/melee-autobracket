@@ -41,6 +41,21 @@ fn models() -> Arc<Models> {
     state().models.clone().unwrap_or_default()
 }
 
+/// The loaded models, shared with Moonwalk's frame pass (`mw_set_site_model` loads into them
+/// too); `None` while none is loaded.
+pub(crate) fn site_models() -> Option<Arc<Models>> {
+    state().models.clone().filter(|m| m.any())
+}
+
+/// Unloads model `kind` (Moonwalk's `mw_set_site_model` with an empty buffer); false for an
+/// unknown kind.
+pub(crate) fn clear_model(kind: &str) -> bool {
+    let mut m = (*models()).clone();
+    let ok = m.clear(kind);
+    state().models = Some(Arc::new(m));
+    ok
+}
+
 /// A buffer of `len` bytes for the page to fill; give it back with [`sm_free`].
 #[no_mangle]
 pub extern "C" fn sm_alloc(len: usize) -> *mut u8 {

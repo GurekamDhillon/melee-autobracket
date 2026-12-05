@@ -232,6 +232,22 @@ impl Models {
         }
     }
 
+    /// Unloads model `kind`; false for an unknown kind.
+    pub fn clear(&mut self, kind: &str) -> bool {
+        match kind {
+            "danger" => self.danger = None,
+            "punish" => self.punish = None,
+            "habits" => self.pop = None,
+            _ => return false,
+        }
+        true
+    }
+
+    /// Whether any model is loaded.
+    pub fn any(&self) -> bool {
+        self.danger.is_some() || self.punish.is_some() || self.pop.is_some()
+    }
+
     /// `kind -> id` of every loaded model.
     pub fn ids(&self) -> BTreeMap<String, String> {
         let mut ids = BTreeMap::new();

@@ -197,3 +197,51 @@ fn frame_pass_flow() {
     assert_eq!(unsafe { mw_set_model(std::ptr::null(), 0) }, 0);
     assert_eq!(mw_has_model(), 0);
 }
+
+/// The frame pass's bytes: version 1 (no site models) exactly as before, version 2 with them;
+/// both read back to the same `GameFrames`.
+#[test]
+fn gameframes_bytes_roundtrip_with_and_without_models() {
+    use stats_engine::year::play::{analyse, analyse_with_models, GameFrames};
+    use stats_engine::Models;
+    let frames = stats_engine::testkit::demo_game(90.0, 4);
+    let model = stats_engine::winprob::WinProb::from_bytes(&stats_engine::testkit::winprob_model_bytes(0)).unwrap();
+
+    // Without site models: version 1, `models` None.
+    let plain = analyse(&frames, Some(&model));
+    assert!(plain.models.is_none());
+    let b = plain.to_bytes();
+    assert_eq!(b[0], 1);
+    assert_eq!(GameFrames::from_bytes(&b), Some(plain.clone()));
+    assert_eq!(analyse_with_models(&frames, Some(&model), None), plain);
+
+    // With them: version 2; the same body, then the models (the danger line left out, its
+    // time and peak kept).
+    let mut m = Models::default();
+    m.set("danger", &stats_engine::testkit::demo_danger()).unwrap();
+    m.set("punish", &stats_engine::testkit::demo_punish()).unwrap();
+    m.set("habits", stats_engine::testkit::demo_habits_pop(&[(1, 18)]).as_bytes()).unwrap();
+    let with = analyse_with_models(&frames, Some(&model), Some(&m));
+    let gm = with.models.as_ref().expect("models");
+    assert!(gm.danger.is_none());
+    assert!(gm.danger_time.is_some() && gm.danger_peak.is_some());
+    assert!(gm.openings.iter().any(|o| o.expected.is_some()));
+    assert_eq!(gm.ids.len(), 3);
+    let b2 = with.to_bytes();
+    assert_eq!(b2[0], 2);
+    assert_eq!(&b2[1..b.len()], &b[1..], "the body is version 1's");
+    assert_eq!(GameFrames::from_bytes(&b2), Some(with.clone()));
+    // Every shorter prefix and a longer one are refused.
+    for n in [b.len(), b2.len() - 1, b2.len() / 2 + b.len() / 2] {
+        assert_eq!(GameFrames::from_bytes(&b2[..n]), None, "{n}");
+    }
+    let mut long = b2.clone();
+    long.push(0);
+    assert_eq!(GameFrames::from_bytes(&long), None);
+
+    // A full GameModels (its danger line too) also round-trips.
+    let mut full = with.clone();
+    full.models = Some(stats_engine::analyse_frames(&m, &frames));
+    assert!(full.models.as_ref().unwrap().danger.is_some());
+    assert_eq!(GameFrames::from_bytes(&full.to_bytes()), Some(full));
+}

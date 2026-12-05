@@ -4,6 +4,16 @@
 //!
 //! One player, `MOON#123`, plays a year of netplay against a pool of made-up opponents. Frames
 //! are sparse (every seventh), so files are a few hundred KB, like short real ones.
+//!
+//!     cargo run -p stats_engine --example synthetic -- <out dir> <count> <seed> models
+//!
+//! writes a year for the site models instead ([`year_models_each`]): every frame, with hits,
+//! techs, ledge, getup and shield situations (`stats_engine::testkit::demo_game`), 1–5 minutes
+//! a game; and
+//!
+//!     cargo run -p stats_engine --example synthetic -- <out dir> weights
+//!
+//! writes the synthetic site models for it (`danger.bin`, `punish.bin`, `habits_pop.json`).
 
 use replay::testkit::SlpBuilder;
 use replay::PlayerKind;
@@ -37,15 +47,35 @@ impl Rng {
 const STAGES: [u16; 6] = [31, 32, 8, 3, 2, 28];
 const MINE: [u8; 4] = [2, 20, 9, 19];
 
-#[allow(dead_code)] // the regression test includes this file for `year` alone
+#[allow(dead_code)] // the regression test includes this file for `year` and `year_models_each`
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let out = std::path::PathBuf::from(args.get(1).expect("out dir"));
     let count: u32 = args.get(2).map_or(400, |s| s.parse().unwrap());
     let seed: u64 = args.get(3).map_or(7, |s| s.parse().unwrap());
+    std::fs::create_dir_all(&out).unwrap();
+    if args.get(2).map(String::as_str) == Some("weights") {
+        // The synthetic site models for that year: hand-made danger and punish weights and a
+        // made-up habits table for every pair it plays (internal ids). Never real ones.
+        std::fs::write(out.join("danger.bin"), stats_engine::testkit::demo_danger()).unwrap();
+        std::fs::write(out.join("punish.bin"), stats_engine::testkit::demo_punish()).unwrap();
+        let pairs: Vec<(u8, u8)> = MINE
+            .iter()
+            .flat_map(|&a| [9u8, 2, 20, 19, 15, 0, 12, 13].map(|b| (INTERNAL[a as usize], INTERNAL[b as usize])))
+            .collect();
+        std::fs::write(out.join("habits_pop.json"), stats_engine::testkit::demo_habits_pop(&pairs)).unwrap();
+        return;
+    }
+    if args.get(4).map(String::as_str) == Some("models") {
+        let mut n = 0;
+        year_models_each(count, seed, |file| {
+            std::fs::write(out.join(format!("Game_{n:05}.slp")), file).unwrap();
+            n += 1;
+        });
+        return;
+    }
     // Frames written: every `stride`-th (default 7).
     let stride: i32 = args.get(4).map_or(7, |s| s.parse().unwrap());
-    std::fs::create_dir_all(&out).unwrap();
     for (n, file) in year(count, seed, stride).into_iter().enumerate() {
         std::fs::write(out.join(format!("Game_{n:05}.slp")), file).unwrap();
     }
@@ -153,4 +183,68 @@ pub fn year(count: u32, seed: u64, stride: i32) -> Vec<Vec<u8>> {
         files.push(b.build());
     }
     files
+}
+
+/// External character id to the internal id the frames carry.
+const INTERNAL: [u8; 26] = [2, 3, 1, 24, 4, 5, 6, 17, 0, 18, 16, 8, 9, 12, 10, 15, 13, 14, 19, 7, 22, 20, 21, 26, 23, 25];
+
+/// `count` replays for the site models, one at a time to `each` (a year of them does not fit
+/// in memory at once): `MOON#123` against the same made-up pool as [`year`], every frame
+/// written, from [`stats_engine::testkit::demo_game`] (1–5 minutes; hits, techs, ledge, getup
+/// and shield situations). Never real data.
+pub fn year_models_each(count: u32, seed: u64, mut each: impl FnMut(Vec<u8>)) {
+    let mut rng = Rng(seed);
+    let opponents: Vec<(String, String, u8)> = (0..48)
+        .map(|i| {
+            let tag: String = (0..4)
+                .map(|k| char::from(b'A' + ((i * 7 + k * 3) % 26) as u8))
+                .collect();
+            (
+                format!("{tag}#{}", 10 + i * 13),
+                format!("Player {}", i + 1),
+                [9, 2, 20, 19, 15, 0, 12, 13][i as usize % 8],
+            )
+        })
+        .collect();
+    let opp_weights: Vec<u32> = (0..opponents.len() as u32)
+        .map(|i| 60 / (i + 1) + 1)
+        .collect();
+    let month_weights = [6, 7, 9, 12, 10, 7, 6, 8, 11, 13, 9, 4];
+    for n in 0..count {
+        let month = rng.pick(&month_weights) + 1;
+        let at = format!(
+            "2026-{month:02}-{:02}T{:02}:{:02}:{:02}Z",
+            rng.below(28) + 1,
+            rng.below(24),
+            rng.below(60),
+            rng.below(60)
+        );
+        let (code, name, their_char) = &opponents[rng.pick(&opp_weights)];
+        let my_char = MINE[rng.pick(&[60, 22, 12, 6])];
+        let me = 1 + rng.below(2) as u8;
+        let them = 3 - me;
+        let secs = 60 + rng.below(240);
+        let frames = stats_engine::testkit::demo_game(secs as f32, n + seed as u32);
+        let mut b = SlpBuilder::new()
+            .stage(STAGES[rng.pick(&[30, 22, 18, 14, 10, 6])])
+            .player(me, my_char, PlayerKind::Human)
+            .player(them, *their_char, PlayerKind::Human)
+            .seed(rng.next())
+            .start_at(&at)
+            .online(me, "Moon", "MOON#123", "synthetic-uid-moon")
+            .online(them, name, code, &format!("synthetic-uid-{n}"))
+            .code(me, "MOON#123")
+            .code(them, code);
+        // Side 0 is port 1.
+        let chars = if me == 1 { [my_char, *their_char] } else { [*their_char, my_char] };
+        for fs in &frames {
+            let mut p = fs.p;
+            for (s, pl) in p.iter_mut().enumerate() {
+                pl.port = s as u8 + 1;
+                pl.char_id = INTERNAL[chars[s] as usize];
+            }
+            b = b.frame_state(fs.frame, 1, p[0]).frame_state(fs.frame, 2, p[1]);
+        }
+        each(b.end(2, None).build());
+    }
 }
