@@ -16,6 +16,7 @@ mod admin;
 mod admin_web;
 mod events;
 pub(crate) mod hooks;
+mod links;
 mod live;
 mod me;
 pub(crate) mod overlay;
@@ -43,6 +44,8 @@ pub fn router() -> Router<AppState> {
         .route("/assets/fonts/{file}", get(view::font))
         .route("/moonwalk", get(view::moonwalk))
         .route("/assets/moonwalk.wasm", get(view::moonwalk_wasm))
+        .route("/l/", get(links::twin))
+        .route("/l/{*rest}", get(links::twin))
         .route("/v1/stream", get(stream::stream))
         .route("/v1/players", post(players::register))
         .route("/v1/players/slippi", post(players::set_slippi_code))
@@ -112,7 +115,12 @@ pub(crate) async fn json_errors(res: Response) -> Response {
         .headers()
         .get(header::CONTENT_TYPE)
         .is_some_and(|v| v.as_bytes().starts_with(b"application/json"));
-    if !(res.status().is_client_error() || res.status().is_server_error()) || is_json {
+    // An HTML error is a page meant for a person (the `/l/` twin's `Unsupported link`).
+    let is_html = res
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .is_some_and(|v| v.as_bytes().starts_with(b"text/html"));
+    if !(res.status().is_client_error() || res.status().is_server_error()) || is_json || is_html {
         return res;
     }
     let (mut parts, body) = res.into_parts();

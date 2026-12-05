@@ -9,6 +9,8 @@ pub const LABELS: &[&str] = &[
     "Moonwalk",
     "Data from Lunar Melee (lunarmelee.com)",
     "Character renders and stock icons: Melee CSProject",
+    // the melee:// twin page's button (owner's task brief, Dec 4)
+    "Open in game",
     // names
     "Mr. Game & Watch",
     "Fountain of Dreams",

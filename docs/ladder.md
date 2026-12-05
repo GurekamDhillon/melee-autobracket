@@ -294,6 +294,19 @@ Routes:
   `{"reports": [{id, game_id, account_id, name, created_at, set_id, game_no, game_state}]}`.
   There is no admin page for them yet.
 
+## melee:// twin links (`/l/`)
+
+- `GET /l/{rest}[?{query}]` ↔ `melee://v1/{rest}[?{query}]` (standard: `docs/rust-port/notes/melee-links.md`, game repo)
+- `/l/replay?sha256=<64 hex>[&start=<frame>][&end=<frame>|&t=1m23s]`: Replay, View, auto-open
+- `/l/replay?session=<match id>&game=<n>[&tb=<n>][&start..]`: Replay, View, auto-open
+- `/l/replay?url=https%3A%2F%2F...[&sha256=<64 hex>][&start..]`: Replay, Download, button only
+- `/l/ladder/set/mrs:<id>`: Ladder set, Network, button only; `View set` → `/ladder/sets/<id>` (numeric id, ladder on)
+- `/l/recap/<share_id>`: Recap, View, auto-open; `View recap` → `/r/<share_id>` (32-hex id, ladder on)
+- `/l/spectate?code=ABCD-123`: Spectate, Network, button only
+- valid: 200, `Open in game` → the canonical `melee://v1/...` rebuilt from typed fields, `Cache-Control: public, max-age=300`
+- anything else: 404 `Unsupported link`, nothing echoed, `Cache-Control: no-store`
+- code: `crates/server/src/routes/links.rs`; page: `assets/pages/link.{html,js,css}`; tests: `crates/server/tests/links.rs`
+
 ## Stream overlays
 
 - **URLs** (`{key}`: the player's overlay key, 32 hex digits; on their own ladder page only, signed in):

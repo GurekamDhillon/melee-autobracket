@@ -137,6 +137,12 @@ const SOURCES: &[(&str, &str, &str, &str)] = &[
         include_str!("../../assets/pages/moonwalk.html"),
         include_str!("../../assets/pages/moonwalk.js"),
     ),
+    (
+        "link",
+        "Link",
+        include_str!("../../assets/pages/link.html"),
+        include_str!("../../assets/pages/link.js"),
+    ),
 ];
 
 /// The stream overlays' document (`/overlay/{account}/{kind}`, OBS browser sources): a
@@ -180,9 +186,13 @@ const OVERLAY_SOURCES: &[(&str, &str, &str, &str, bool)] = &[
     ),
 ];
 
+/// The `melee://` twin page's styles (`/l/`).
+const LINK_CSS: &str = include_str!("../../assets/pages/link.css");
+
 /// Pages with styles of their own, appended to the shared stylesheet in the page's one
 /// `<style>` block (so its hash pins both).
-const PAGE_CSS: &[(&str, &str)] = &[("recap", RECAP_CSS), ("moonwalk", MOONWALK_CSS)];
+const PAGE_CSS: &[(&str, &str)] =
+    &[("recap", RECAP_CSS), ("moonwalk", MOONWALK_CSS), ("link", LINK_CSS)];
 
 /// A finished page and the policy that pins its inline blocks.
 struct Page {
@@ -344,6 +354,53 @@ fn served(p: &Page, csp: String, extra_head: &str) -> Response {
         [
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
             (header::CONTENT_SECURITY_POLICY, csp),
+        ],
+        Html(html),
+    )
+        .into_response()
+}
+
+/// The `melee://` twin page (`/l/`): its heading and tab say `label` (a fixed label of the
+/// server's, never request text), and `data` (the typed link, already validated) rides in a
+/// JSON data block before `</head>` with `<`, `>` and `&` escaped, so it can close no tag. A
+/// data block is not script: the policy's hashes, which pin the page's one inline script and
+/// style, are unchanged.
+pub(crate) fn link_page(
+    status: StatusCode,
+    label: &'static str,
+    data: Option<&serde_json::Value>,
+    cache: &'static str,
+) -> Response {
+    let Some(p) = PAGES.get("link") else {
+        return ApiError::internal("no page named link").into_response();
+    };
+    let label = escape_attr(label);
+    let mut html = p
+        .html
+        .replacen("<title>Link · melee.rs</title>", &format!("<title>{label} · melee.rs</title>"), 1)
+        .replacen("<h1 id=\"title\">Link</h1>", &format!("<h1 id=\"title\">{label}</h1>"), 1)
+        .replacen(
+            "<span class=\"ld-num ld-big\" id=\"lk-label\">Link</span>",
+            &format!("<span class=\"ld-num ld-big\" id=\"lk-label\">{label}</span>"),
+            1,
+        );
+    if let Some(data) = data {
+        let json = data
+            .to_string()
+            .replace('<', "\\u003c")
+            .replace('>', "\\u003e")
+            .replace('&', "\\u0026")
+            .replace('\u{2028}', "\\u2028")
+            .replace('\u{2029}', "\\u2029");
+        let block = format!("<script type=\"application/json\" id=\"link-data\">{json}</script>\n");
+        html = html.replacen("</head>", &format!("{block}</head>"), 1);
+    }
+    (
+        status,
+        [
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
+            (header::CONTENT_SECURITY_POLICY, p.csp.clone()),
+            (header::CACHE_CONTROL, cache.to_owned()),
         ],
         Html(html),
     )

@@ -1,0 +1,24 @@
+/* ---- the melee link twin (/l/): the shared title row, then one panel of fields ---- */
+.lk-panel { max-width: 46rem; margin-top: 24px; }
+.lk-fields { margin: 0; }
+.lk-row {
+  display: grid;
+  grid-template-columns: 8.5rem minmax(0, 1fr);
+  gap: var(--sp-4);
+  align-items: baseline;
+  padding-block: var(--sp-3);
+  border-top: 1px solid var(--c-rule-soft);
+}
+.lk-row:first-child { border-top: 0; padding-top: 0; }
+.lk-row dt { margin: 0; }
+.lk-val {
+  margin: 0;
+  font: 400 14px/1.5 var(--f-mono);
+  font-variant-ligatures: none;
+  color: var(--c-text);
+  overflow-wrap: anywhere;
+}
+@media (max-width: 40rem) {
+  .lk-row { grid-template-columns: 1fr; gap: var(--sp-1); }
+  .lk .ld-actions .btn { flex: 1 1 100%; }
+}
