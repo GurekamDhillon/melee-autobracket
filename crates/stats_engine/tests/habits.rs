@@ -103,10 +103,10 @@ fn oos_wavedash_vs_jump() {
 
 #[test]
 fn oos_up_b_known_and_unknown_char() {
-    // Fox Firefox hold, via jump cancel and direct.
-    let via_jump = vec![(0xB5, 10), (0x18, 3), (0x161, 10)];
+    // Fox Firefox (decomp hold 0x161; real games first enter 0x162), via jump cancel and direct.
+    let via_jump = vec![(0xB5, 10), (0x18, 3), (0x162, 10)];
     assert_eq!(one(FOX, &via_jump).oos, [0, 0, 1, 0, 0, 0, 0]);
-    let direct = vec![(0xB5, 10), (0x161, 10)];
+    let direct = vec![(0xB5, 10), (0x162, 10)];
     assert_eq!(one(FOX, &direct).oos, [0, 0, 1, 0, 0, 0, 0]);
     // Marth's up-B id means nothing to Fox: a jump after KneeBend; direct is not counted.
     let marth_id = vec![(0xB5, 10), (0x18, 3), (0x16F, 10)];
@@ -152,6 +152,11 @@ fn shrink_with_zero_n_returns_prior() {
     assert_eq!(shrink(&[0, 0], None, SHRINK_K), None);
     close(shrink(&[3, 1], None, SHRINK_K), &[0.75, 0.25]);
     assert_eq!(SHRINK_K, 10.0);
+}
+
+#[test]
+fn shrink_rejects_wrong_length_prior() {
+    assert_eq!(shrink(&[1, 0], Some(&[1, 2, 3]), 10.0), None);
 }
 
 #[test]

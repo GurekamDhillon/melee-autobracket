@@ -49,14 +49,17 @@ impl Add for HabitCounts {
 /// on from there; the `SpecialHi*` members are listed here, without the landing, fall
 /// and bound states that follow the move. Doctor Mario, Falco and Ganondorf share Mario's,
 /// Fox's and Captain Falcon's states. Nana is not a player character, and characters not
-/// listed never count up-B.
+/// listed never count up-B. Checked against the decomp enums: Sheik 0x163-0x168 and Pikachu
+/// 0x161-0x166 hold only their own SpecialHi states. Ice Climbers' Up-B is Belay (Squall
+/// Hammer is side-B); their `SpecialHi_0..5` states at 0x169-0x16E were never seen entered
+/// in real games and are left out.
 const UP_B: &[(u8, &[(u16, u16)])] = &[
     (0, &[(0x15B, 0x15C)]),                    // Mario
     (1, &[(0x161, 0x164)]),                    // Fox
     (2, &[(0x161, 0x164)]),                    // Captain Falcon: Falcon Dive, catch, throw
     (7, &[(0x163, 0x168)]),                    // Sheik
     (9, &[(0x169, 0x169), (0x16B, 0x16B)]),    // Peach: parasol start, ground and air
-    (10, &[(0x15B, 0x164), (0x169, 0x16E)]),   // Ice Climbers: Squall Hammer
+    (10, &[(0x15B, 0x164)]),                   // Ice Climbers: Belay (decomp SpecialHi start/throw)
     (12, &[(0x161, 0x166)]),                   // Pikachu: Quick Attack
     (13, &[(0x161, 0x162)]),                   // Samus: Screw Attack
     (14, &[(0x16C, 0x16D)]),                   // Yoshi: Egg Toss
@@ -193,11 +196,14 @@ pub fn habits(frames: &[FrameState]) -> [HabitCounts; 2] {
 /// A raw split blended with a prior's split: `(c_i + k*p_i) / (n + k)`.
 ///
 /// With no prior it is the raw split, `None` when there is nothing to split; with no
-/// counts it is the prior's split. A prior of the wrong length or with no counts is
-/// treated as absent.
+/// counts it is the prior's split. A prior with no counts is treated as absent; a prior
+/// of the wrong length is a caller bug and gives `None`.
 pub fn shrink(counts: &[u32], prior: Option<&[u32]>, k: f32) -> Option<Vec<f32>> {
     let n: f32 = counts.iter().map(|&c| c as f32).sum();
-    let prior = prior.filter(|p| p.len() == counts.len() && p.iter().any(|&x| x > 0));
+    if prior.is_some_and(|p| p.len() != counts.len()) {
+        return None;
+    }
+    let prior = prior.filter(|p| p.iter().any(|&x| x > 0));
     match prior {
         None if n == 0.0 => None,
         None => Some(counts.iter().map(|&c| c as f32 / n).collect()),
