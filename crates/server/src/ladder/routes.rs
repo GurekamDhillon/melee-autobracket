@@ -763,9 +763,9 @@ async fn recap_json(
     })))
 }
 
-/// A replay's stored name: hex only, so it is safe as a file name.
+/// A replay's stored name: hex digits only (a SHA-256), so it is safe as a file name.
 fn is_sha(s: &str) -> bool {
-    !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric())
+    !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// `account`'s rating quartile among the season's rated players (those with a set): 0 for the

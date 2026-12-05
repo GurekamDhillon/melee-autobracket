@@ -1,6 +1,6 @@
 //! Runs `tests/engine_js.mjs` (the stats engine's page glue on the committed wasm, under Node):
 //! worker death, a throwing job and the job timeout must each reject that job, and the pool
-//! must go on. Skipped, with a note, where Node is not installed.
+//! must go on. Without Node it fails on CI (`CI` set) and is skipped, with a note, elsewhere.
 
 use std::path::Path;
 use std::process::Command;
@@ -15,6 +15,7 @@ fn engine_js_pool_survives_dead_workers() {
     {
         Ok(out) => out,
         Err(e) => {
+            assert!(std::env::var_os("CI").is_none(), "engine.js test needs node on CI: {e}");
             eprintln!("engine.js test skipped: node is not available ({e})");
             return;
         }

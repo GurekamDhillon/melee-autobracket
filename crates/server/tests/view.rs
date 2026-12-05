@@ -1257,7 +1257,7 @@ async fn engine_wasm_is_compressed_on_request() {
 // ---- the recap's model tabs (Danger, Openings, Habits) -------------------------------------
 
 /// Runs `tests/recap_models.mjs` case `case` (the model tabs' logic, recap-models.js, under
-/// Node). Skipped, with a note, where Node is not installed.
+/// Node). Without Node it fails on CI (`CI` set) and is skipped, with a note, elsewhere.
 fn recap_models_js(case: &str) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let out = match std::process::Command::new("node")
@@ -1268,6 +1268,7 @@ fn recap_models_js(case: &str) {
     {
         Ok(out) => out,
         Err(e) => {
+            assert!(std::env::var_os("CI").is_none(), "recap_models.mjs needs node on CI: {e}");
             eprintln!("recap_models.mjs skipped: node is not available ({e})");
             return;
         }
@@ -1308,21 +1309,39 @@ async fn recap_tabs_hide_game_without_frames() {
     let db = &app.state.db;
     let set: i64 = sqlx::query_scalar("SELECT id FROM ladder_sets").fetch_one(db).await.unwrap();
     // Game 1's replay is on disk; game 2's is not.
-    sqlx::query("UPDATE ladder_games SET replay_sha256 = 'y' WHERE game_no = 2").execute(db).await.unwrap();
+    sqlx::query("UPDATE ladder_games SET replay_sha256 = 'a0' || game_no").execute(db).await.unwrap();
     let path = app.state.cfg.replay_dir.join("ladder").join(set.to_string());
     std::fs::create_dir_all(&path).unwrap();
-    std::fs::write(path.join("x.slp"), b"synthetic").unwrap();
+    std::fs::write(path.join("a01.slp"), b"synthetic").unwrap();
     let r = recap_api(&app, &share).await;
     assert_eq!(
         r["frames"],
         serde_json::json!([format!("/ladder/api/sets/{set}/frames/1"), null])
     );
     assert_eq!(r["ports"], serde_json::json!([1, 1]));
+    // A stored name that is not a hash is never made into a path.
+    sqlx::query("UPDATE ladder_games SET replay_sha256 = 'zz01' WHERE game_no = 1").execute(db).await.unwrap();
+    std::fs::write(path.join("zz01.slp"), b"synthetic").unwrap();
+    assert_eq!(recap_api(&app, &share).await["frames"], serde_json::json!([null, null]));
     // A set that is no longer finished gives no frames at all.
     sqlx::query("UPDATE ladder_sets SET state = 'disputed'").execute(db).await.unwrap();
     let r = recap_api(&app, &share).await;
     assert_eq!(r["frames"], serde_json::json!([null, null]));
     recap_models_js("framesGate");
+}
+
+/// The Population column is the viewer's own matchup and rating band, or a dash: never the
+/// all-ratings cell the shrinkage falls back to. Without the table there is no column.
+#[test]
+fn recap_population_is_the_exact_cell() {
+    recap_models_js("population");
+    let (_, page) = autobracket_server::routes::assembled_pages()
+        .into_iter()
+        .find(|(name, _)| *name == "recap")
+        .expect("the recap page");
+    // The page takes the population from that lookup, and no longer from sm_shrink.
+    assert!(page.contains("RecapModels.popShares(M.pop, h.pair, R.band)"));
+    assert!(page.contains("const withPop = RecapModels.hasPop(M);"));
 }
 
 /// `band` is the viewer's rating quartile among the season's rated players (0..3), `null`

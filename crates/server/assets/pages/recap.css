@@ -263,17 +263,44 @@
 .rd-key { display: inline-flex; align-items: center; gap: 7px; }
 .rd-key::before { content: ""; width: 14px; height: 3px; border-radius: 2px; background: var(--c-text-2); }
 .rd-key-acc::before { background: var(--c-accent); }
-.rd-key-grid::before { height: 10px; background: #22272e; }
+.rd-key-exp::before { height: 10px; background: var(--c-chart); }
 .rd-mgame { margin-top: 20px; }
 .rd-mgame + .rd-mgame { border-top: 1px solid var(--c-rule); padding-top: 18px; }
 .rd-mgame .rd-chart { margin-top: 8px; }
-.rd-chart.rd-danger { margin-top: 6px; }
+.rd-chart.rd-danger { margin-top: 16px; }
 .rd-mfacts { margin-top: 10px; }
 .rc .rd-chip-acc { color: var(--c-accent); border-color: var(--c-accent); }
 .rd-habits { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 32px; }
-.rd-hgroup .rd-table { margin-top: 18px; }
+.rd-hgroup .rd-table { margin-top: 18px; table-layout: fixed; }
+/* the same columns in every group: the option, then %, n and Population at fixed widths */
+.rd-hgroup .rd-table th:nth-child(1) { width: 40%; }
+.rd-hgroup .rd-table th:nth-child(n+2) { width: 20%; }
+/* the phone: the model tabs in the Table view; cards stacked, charts full width, tables scroll */
+.rc-mtabs { display: flex; gap: 2px; overflow-x: auto; margin-top: 18px; border-bottom: 1px solid var(--c-rule); }
+.rc .rc-mtab {
+  padding: 9px 12px;
+  margin-bottom: -1px;
+  border-bottom: 2px solid transparent;
+  color: var(--c-text-2);
+  font: 600 13px var(--f-sans);
+  white-space: nowrap;
+}
+.rc .rc-mtab[aria-selected="true"] { color: var(--c-text); border-bottom-color: var(--c-accent); }
+.rc-mpanel { margin-top: 16px; }
+.rc-mpanel > * + * { margin-top: 16px; }
+.rc-mcards { display: flex; flex-direction: column; gap: 10px; }
+.rc-mpanel .rd-box { padding: 14px 16px; }
+.rc-mpanel .rd-facts dd { font-size: 26px; }
+.rc-mchart { display: block; width: 100%; height: auto; margin-top: 6px; overflow: visible; }
+.rc-mchart text { font: 10px var(--f-mono); font-variant-ligatures: none; }
+.rc-mpanel .rd-mgame { margin-top: 12px; }
+.rc-mpanel .rd-mgame + .rd-mgame { padding-top: 12px; }
+.rc-mpanel .rd-habits { grid-template-columns: minmax(0, 1fr); gap: 0; }
+.rc-mpanel .rd-table { margin-top: 10px; }
 /* a long openings table scrolls in place, its header kept */
 .rd-tall { max-height: 520px; overflow-y: auto; }
+.rc-mpanel .rd-tall { max-height: 420px; }
+.rc-mpanel .rd-tall thead th { background: var(--c-bg); }
 .rd-tall thead th { position: sticky; top: 0; background: var(--c-raised); }
 .rd-hgroup .rd-table th:first-child { color: var(--c-text-2); }
 @media (min-width: 1024px) and (max-width: 1279px) {

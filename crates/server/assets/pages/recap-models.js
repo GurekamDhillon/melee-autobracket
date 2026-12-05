@@ -32,7 +32,7 @@ const RecapModels = (function () {
   }
 
   // What the worker has given so far: one entry per analysed game, in game order.
-  const state = () => ({ games: [], habits: null });
+  const state = () => ({ games: [], habits: null, pop: null });
 
   // Game `index`'s GameModels; left out when the viewer's port (and so their side) is unknown.
   function add(M, R, index, gm) {
@@ -148,8 +148,27 @@ const RecapModels = (function () {
 
   // The rating band sm_shrink takes.
   const band = (R) => (typeof R.band === "number" && R.band >= 0 && R.band <= 3 ? R.band : NO_BAND);
-  // Whether the Habits tab has population numbers: only with the habits table.
-  const hasPop = (R) => !!ids(R).habits;
+  // Whether the Habits tab has population numbers: only once the habits table has loaded.
+  const hasPop = (M) => !!(M.pop && typeof M.pop === "object" && M.pop.cells);
+
+  // The population's split per group for the viewer's own cell: their pair (internal ids) and
+  // their rating band, exactly. A group whose cell is missing or under the table's min_n is
+  // null (a dash); there is no fallback to the all-ratings cell, nor for an unrated viewer.
+  function popShares(table, pair, b) {
+    const out = {};
+    for (const grp of GROUPS) out[grp.key] = null;
+    if (!table || !table.cells || !pair || typeof b !== "number" || b < 0 || b > 3) return out;
+    const cell = table.cells[pair[0] + "-" + pair[1] + "-" + b];
+    if (!cell) return out;
+    const min = typeof table.min_n === "number" ? table.min_n : 0;
+    for (const grp of GROUPS) {
+      const c = cell[grp.key];
+      if (!Array.isArray(c) || c.length !== grp.options.length) continue;
+      const n = c.reduce((a, x) => a + x, 0);
+      if (n > 0 && n >= min) out[grp.key] = c.map((x) => x / n);
+    }
+    return out;
+  }
 
   // The model tabs this recap has now, in order. Danger and Openings need their model's id;
   // Habits needs none.
@@ -162,5 +181,5 @@ const RecapModels = (function () {
     return out;
   }
 
-  return { GROUPS, NO_BAND, jobs, state, add, danger, openings, habitCounts, habitRows, band, hasPop, tabs };
+  return { GROUPS, NO_BAND, jobs, state, add, danger, openings, habitCounts, habitRows, band, hasPop, popShares, tabs };
 })();

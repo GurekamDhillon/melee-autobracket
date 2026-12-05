@@ -46,11 +46,14 @@ function noModels() {
   // A recap from before the models pass has no `models` at all.
   const old = { frames: ["/f/1"], ports: [1], cards: [card(1)] };
   assert.deepEqual(RecapModels.tabs(old, M), ["habits"]);
-  assert.equal(RecapModels.hasPop(old), false);
+  // No Population column until the habits table has loaded (an id alone is not enough).
+  assert.equal(RecapModels.hasPop(M), false);
   // With the models, all three, in order.
   const withM = { ...R, models: MODELS };
   assert.deepEqual(RecapModels.tabs(withM, M), ["danger", "openings", "habits"]);
-  assert.equal(RecapModels.hasPop(withM), true);
+  assert.equal(RecapModels.hasPop(M), false, "the id is there, the table failed to load");
+  M.pop = { version: "t", bands: [1, 2, 3], min_n: 10, cells: {} };
+  assert.equal(RecapModels.hasPop(M), true);
   // Nothing analysed yet: no model tab.
   assert.deepEqual(RecapModels.tabs(withM, RecapModels.state()), []);
 }
@@ -130,7 +133,32 @@ function numbers() {
   assert.equal(RecapModels.band({}), 255);
 }
 
-const CASES = { noModels, framesGate, numbers };
+// The Population column: the viewer's exact (pair, band) cell or a dash, never the "all" cell.
+function population() {
+  const cell = (n) => ({ tech: [n, n, n, n], oos: [n, 0, 0, 0, 0, 0, 0], ledge: [0, 0, 0, 0, 0], getup: [n, n, 0, 0] });
+  const table = { version: "t", bands: [1, 2, 3], min_n: 200,
+    cells: { "1-18-all": cell(1000), "1-18-2": cell(40), "1-18-3": cell(100) } };
+  const P = RecapModels.popShares;
+  // Band 2's cell is under min_n in every group (160, 40, 0, 80): all dashes, though "all" is full.
+  assert.deepEqual(P(table, [1, 18], 2), { tech: null, oos: null, ledge: null, getup: null });
+  // Band 3: tech has 400 (shown), oos 100 and getup 200 (200 is enough), ledge none.
+  const b3 = P(table, [1, 18], 3);
+  assert.deepEqual(b3.tech, [0.25, 0.25, 0.25, 0.25]);
+  assert.equal(b3.oos, null);
+  assert.equal(b3.ledge, null);
+  assert.deepEqual(b3.getup, [0.5, 0.5, 0, 0]);
+  // No band (unrated), a band with no cell, another pair, no table: dashes, never "all".
+  for (const [pair, b] of [[[1, 18], 255], [[1, 18], null], [[1, 18], 0], [[18, 1], 3]]) {
+    assert.deepEqual(P(table, pair, b), { tech: null, oos: null, ledge: null, getup: null }, JSON.stringify([pair, b]));
+  }
+  assert.deepEqual(P(null, [1, 18], 3), { tech: null, oos: null, ledge: null, getup: null });
+  // Into the rows: the dash where the cell is missing.
+  const rows = RecapModels.habitRows({ tech: [1, 0, 0, 0], oos: [0, 0, 0, 0, 0, 0, 0], ledge: [0, 0, 0, 0, 0], getup: [0, 0, 0, 0] },
+    { tech: [0.4, 0.2, 0.2, 0.2], oos: null, ledge: null, getup: null }, P(table, [1, 18], 2));
+  assert.equal(rows.tech[0].pop, null);
+}
+
+const CASES = { noModels, framesGate, numbers, population };
 for (const [name, f] of Object.entries(CASES)) {
   if (which === "all" || which === name) f();
 }
