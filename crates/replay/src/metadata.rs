@@ -208,7 +208,7 @@ mod tests {
 
     #[test]
     fn reads_codes_by_port() {
-        let m = b"{U\x07startAtSU\x04xxxxU\x07players{U\x010{U\x05names{U\x07netplaySU\x03AbcU\x04codeSU\x07abcd#12}U\x0acharacters{U\x012l\x00\x00\x00\x10}}U\x012{U\x05names{U\x04codeSU\x07MANG#0\xef}}}}";
+        let m = b"{U\x07startAtSU\x04xxxxU\x07players{U\x010{U\x05names{U\x07netplaySU\x03AbcU\x04codeSU\x07abcd#12}U\x0acharacters{U\x012l\x00\x00\x00\x10}}U\x012{U\x05names{U\x04codeSU\x07MAPL#0\xef}}}}";
         let c = metadata_codes(&file(m));
         assert_eq!(c, vec![(1, "ABCD#12".to_string())]);
     }

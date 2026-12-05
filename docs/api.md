@@ -135,7 +135,7 @@ method       POST
 path         /v1/players
 time         1763200000
 nonce        000102030405060708090a0b0c0d0e0f
-body         {"tag":"Mango","invite":null}
+body         {"tag":"Maple","invite":null}
 body sha256  75b3ccf624edbf047501905d78082bcf831e3d40a78c50112916d6d64db6a91c
 x-ab-key     d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a
 x-ab-sig     d5e64034507c78a9938b1fe15b48130f5e3716eadc4eb23f5562f9ea2bafa5e4dd0f4e7ab07296bc552409902e7f4c7debafee185cad08e016c1acb0c1ff5b02
@@ -164,7 +164,7 @@ x-ab-time: 1763200000
 x-ab-nonce: 000102030405060708090a0b0c0d0e0f
 x-ab-sig: d5e64034507c78a9938b1fe15b48130f5e3716eadc4eb23f5562f9ea2bafa5e4dd0f4e7ab07296bc552409902e7f4c7debafee185cad08e016c1acb0c1ff5b02
 
-{"tag":"Mango","invite":null}
+{"tag":"Maple","invite":null}
 ```
 
 (A real server would refuse this exact request today as clock skew: its time is in 2025.)
@@ -205,7 +205,7 @@ A client polling `GET /v1/me/next` every 2 seconds uses 0.5 requests per second.
 
 | Field | Rule |
 |---|---|
-| tag | 2-16 characters of `A-Z a-z 0-9 _`; unique regardless of case (`Mango` and `MANGO` are one tag) |
+| tag | 2-16 characters of `A-Z a-z 0-9 _`; unique regardless of case (`Maple` and `MAPLE` are one tag) |
 | `engine_build`, `x-ab-build` | at most 64 printable characters |
 | event name | at most 80 printable characters |
 | event `description` | at most 280 printable characters; empty or whitespace is stored as null |
@@ -320,7 +320,7 @@ absent. In requests, a field marked optional may be left out.
 
 <!-- checked: RegisterReq -->
 ```json
-{"tag": "Mango", "invite": "ABCDEFGHJKLM"}
+{"tag": "Maple", "invite": "ABCDEFGHJKLM"}
 ```
 
 ### SlippiCodeReq
@@ -337,7 +337,7 @@ port (README, "Any client mode"). Without one, that event falls back to the port
 
 <!-- checked: SlippiCodeReq -->
 ```json
-{"code": "MANG#0"}
+{"code": "MAPL#0"}
 ```
 
 ### SignupReq
@@ -514,7 +514,7 @@ and no page's HTML carries the URL (it reaches the page through this route).
     "banned_characters": [],
     "allowed_gecko": []
   },
-  "tags": ["Mango", "Armada"],
+  "tags": ["Maple", "Arbour"],
   "bracket": {
     "format": "SingleElim",
     "entrants": 2,
@@ -561,7 +561,7 @@ live relay ingest, see [Live relay](#live-relay); null otherwise; older servers 
 {
   "Play": {
     "set_id": 0,
-    "opponent_tag": "Armada",
+    "opponent_tag": "Arbour",
     "role": "Host",
     "relay": "relay.example.org:51600",
     "room_code": "KQ7X",
@@ -703,10 +703,10 @@ An open organiser queue item.
   "reason": "no-show",
   "verdict": null,
   "resim": null,
-  "detail": "reported by slot 1 (Armada): nobody joined room KQ7X",
+  "detail": "reported by slot 1 (Arbour): nobody joined room KQ7X",
   "evidence": null,
-  "reporter_tag": "Armada",
-  "tags": ["Mango", "Armada"]
+  "reporter_tag": "Arbour",
+  "tags": ["Maple", "Arbour"]
 }
 ```
 
@@ -756,9 +756,9 @@ strictly higher, so equal ranks share a place (single elimination gives 1, 2, 3,
     "created_at": 1763200000
   },
   "placings": [
-    {"place": 1, "tag": "Mango"},
-    {"place": 2, "tag": "Armada"},
-    {"place": 3, "tag": "Zain"},
+    {"place": 1, "tag": "Maple"},
+    {"place": 2, "tag": "Arbour"},
+    {"place": 3, "tag": "Zest"},
     {"place": 3, "tag": "Cody"}
   ]
 }
@@ -788,7 +788,7 @@ Counting rules, shared with [PlayerProfile](#playerprofile):
 
 <!-- checked: PlayerSummary -->
 ```json
-{"tag": "Mango", "events": 1, "titles": 1, "sets": [2, 0]}
+{"tag": "Maple", "events": 1, "titles": 1, "sets": [2, 0]}
 ```
 
 ### PlayerProfile
@@ -808,7 +808,7 @@ the event is complete; `seed` is the entrant's index in the event's `tags` (0 = 
 <!-- checked: PlayerProfile -->
 ```json
 {
-  "tag": "Mango",
+  "tag": "Maple",
   "since": 1763100000,
   "events": [
     {
@@ -828,7 +828,7 @@ the event is complete; `seed` is the entrant's index in the event's `tags` (0 = 
     }
   ],
   "head_to_head": [
-    {"tag": "Armada", "sets": [1, 0], "games": [2, 1]},
+    {"tag": "Arbour", "sets": [1, 0], "games": [2, 1]},
     {"tag": "Cody", "sets": [1, 0], "games": [2, 0]}
   ]
 }

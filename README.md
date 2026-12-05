@@ -215,7 +215,7 @@ Each player needs the `melee` engine binary and their own NTSC 1.02 disc image.
 
 ```sh
 autobracket-client init --melee /path/to/melee --iso /path/to/melee.iso --match fox
-autobracket-client register --server https://bracket.example.org --tag Mango
+autobracket-client register --server https://bracket.example.org --tag Maple
 autobracket-client signup 1
 # After the organiser starts the event:
 autobracket-client play 1
@@ -417,7 +417,7 @@ What changes in such an event:
 
   ```sh
   autobracket-upload --key player.key keygen                       # once; prints the public key
-  autobracket-upload --server https://bracket.example.org --key player.key register --tag Mango
+  autobracket-upload --server https://bracket.example.org --key player.key register --tag Maple
   autobracket-upload --server https://bracket.example.org --key player.key signup 7 --build slippi
   autobracket-upload --server https://bracket.example.org --key player.key next 7
   autobracket-upload --server https://bracket.example.org --key player.key     upload --event 7 --set 3 --game 1 Game_20261122T200000.slp
@@ -428,7 +428,7 @@ What changes in such an event:
   empty) and what `upload` sends as `x-ab-build`.
 
 **Connect codes.** A player registers a Slippi connect code on their key (`autobracket-upload
-register --tag Mango --code MANG#0`, or later `autobracket-upload code MANG#0`; `POST
+register --tag Maple --code MAPL#0`, or later `autobracket-upload code MAPL#0`; `POST
 /v1/players/slippi`, signed like every request). Codes are stored upper case, unique across the
 server (so unique within every event), and checked for shape (`ABCD#123`).
 

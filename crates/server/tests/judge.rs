@@ -630,15 +630,15 @@ fn codes(a: &str, b: &str) -> [Option<String>; 2] {
 #[test]
 fn codes_map_players_on_any_ports_and_slot_order_decides_the_winner() {
     use autobracket_server::judge::pre_judge_coded;
-    // Slot 0 is MANG#0 on port 3, slot 1 is ZAIN#0 on port 2; port 3 wins.
-    let f = coded("zain#0", "MANG#0", (2, 3), 3);
-    let (pre, map) = pre_judge_coded([Some(&f), Some(&f)], &any_client(), &codes("MANG#0", "ZAIN#0"));
+    // Slot 0 is MAPL#0 on port 3, slot 1 is ZEST#0 on port 2; port 3 wins.
+    let f = coded("zest#0", "MAPL#0", (2, 3), 3);
+    let (pre, map) = pre_judge_coded([Some(&f), Some(&f)], &any_client(), &codes("MAPL#0", "ZEST#0"));
     assert!(matches!(pre, Pre::NeedsResim { winner_port: 3, .. }), "{pre:?}");
     assert!(map.by_code);
     assert_eq!(map.ports, [3, 2]);
     assert_eq!(map.slot_of(3), 0);
     // Same file, the players the other way round in the bracket: the winner is slot 1.
-    let (_, map) = pre_judge_coded([Some(&f), Some(&f)], &any_client(), &codes("ZAIN#0", "MANG#0"));
+    let (_, map) = pre_judge_coded([Some(&f), Some(&f)], &any_client(), &codes("ZEST#0", "MAPL#0"));
     assert_eq!(map.slot_of(3), 1);
 }
 
@@ -646,7 +646,7 @@ fn codes_map_players_on_any_ports_and_slot_order_decides_the_winner() {
 fn wrong_codes_are_illegal_codes() {
     use autobracket_server::judge::pre_judge_coded;
     let f = coded("ABCD#1", "EFGH#2", (1, 2), 1);
-    let (pre, map) = pre_judge_coded([Some(&f), Some(&f)], &any_client(), &codes("MANG#0", "ZAIN#0"));
+    let (pre, map) = pre_judge_coded([Some(&f), Some(&f)], &any_client(), &codes("MAPL#0", "ZEST#0"));
     assert_eq!(pre, illegal("codes"));
     assert!(map.note.contains("connect codes"));
 }
@@ -656,30 +656,30 @@ fn missing_codes_fall_back_to_the_port_rule_with_a_reason() {
     use autobracket_server::judge::pre_judge_coded;
     // The replay has no codes: ports 1 and 2 still work.
     let f = coded("", "", (1, 2), 2);
-    let (pre, map) = pre_judge_coded([Some(&f), Some(&f)], &any_client(), &codes("MANG#0", "ZAIN#0"));
+    let (pre, map) = pre_judge_coded([Some(&f), Some(&f)], &any_client(), &codes("MAPL#0", "ZEST#0"));
     assert!(matches!(pre, Pre::NeedsResim { winner_port: 2, .. }));
     assert!(!map.by_code && map.note.contains("no connect codes"), "{map:?}");
     // ...but ports 1 and 3 do not.
     let f = coded("", "", (1, 3), 3);
-    let (pre, map) = pre_judge_coded([Some(&f), Some(&f)], &any_client(), &codes("MANG#0", "ZAIN#0"));
+    let (pre, map) = pre_judge_coded([Some(&f), Some(&f)], &any_client(), &codes("MAPL#0", "ZEST#0"));
     assert_eq!(pre, illegal("players"));
     assert!(map.note.contains("port rule"));
     // A slot without a registered code: the same.
-    let f = coded("MANG#0", "ZAIN#0", (1, 3), 3);
-    let (pre, map) = pre_judge_coded([Some(&f), Some(&f)], &any_client(), &[Some("MANG#0".into()), None]);
+    let f = coded("MAPL#0", "ZEST#0", (1, 3), 3);
+    let (pre, map) = pre_judge_coded([Some(&f), Some(&f)], &any_client(), &[Some("MAPL#0".into()), None]);
     assert_eq!(pre, illegal("players"));
     assert!(map.note.contains("slot 1 has no registered"), "{map:?}");
     // Only one code in the replay: port rule.
-    let f = coded("MANG#0", "", (1, 2), 1);
-    let (_, map) = pre_judge_coded([Some(&f), Some(&f)], &any_client(), &codes("MANG#0", "ZAIN#0"));
+    let f = coded("MAPL#0", "", (1, 2), 1);
+    let (_, map) = pre_judge_coded([Some(&f), Some(&f)], &any_client(), &codes("MAPL#0", "ZEST#0"));
     assert!(!map.by_code && map.note.contains("only one"), "{map:?}");
 }
 
 #[test]
 fn codes_do_nothing_without_any_client() {
     use autobracket_server::judge::pre_judge_coded;
-    let f = coded("MANG#0", "ZAIN#0", (1, 3), 3);
-    let (pre, _) = pre_judge_coded([Some(&f), Some(&f)], &Ruleset::default(), &codes("MANG#0", "ZAIN#0"));
+    let f = coded("MAPL#0", "ZEST#0", (1, 3), 3);
+    let (pre, _) = pre_judge_coded([Some(&f), Some(&f)], &Ruleset::default(), &codes("MAPL#0", "ZEST#0"));
     assert_eq!(pre, illegal("players"));
 }
 
