@@ -273,14 +273,16 @@ pub async fn player(
 }
 
 /// `GET /moonwalk`: a player's year from their own replays, parsed in the browser by
-/// [`MOONWALK_WASM`]. Its policy alone gains `'wasm-unsafe-eval'` (compiling wasm); it still
-/// connects to nothing but this server, and the page fetches nothing but the wasm.
+/// [`MOONWALK_WASM`]. Its policy alone gains `'wasm-unsafe-eval'` (compiling wasm) and
+/// `worker-src blob:` (the frame pass's workers); it still connects to nothing but this server,
+/// and the page fetches nothing but the wasm.
 pub async fn moonwalk() -> Response {
     page_with_csp("moonwalk", |p| moonwalk_csp(&p.csp))
 }
 
 fn moonwalk_csp(base: &str) -> String {
-    base.replacen("script-src ", "script-src 'wasm-unsafe-eval' ", 1)
+    // The frame pass runs in workers the page's own script makes from blob: URLs.
+    base.replacen("script-src ", "script-src 'wasm-unsafe-eval' ", 1) + "; worker-src blob:"
 }
 
 /// The Moonwalk parser: `crates/moonwalk` built for `wasm32-unknown-unknown` and committed
@@ -439,8 +441,25 @@ mod tests {
             csp.starts_with("default-src 'none'; script-src 'wasm-unsafe-eval' 'sha256-"),
             "{csp}"
         );
-        assert_eq!(csp.replace("'wasm-unsafe-eval' ", ""), *base);
+        assert_eq!(
+            csp.replace("'wasm-unsafe-eval' ", "")
+                .replace("; worker-src blob:", ""),
+            *base
+        );
         assert!(csp.contains("connect-src 'self';"), "{csp}");
+    }
+
+    /// Moonwalk's frame pass runs in workers made from blob: URLs (its script, so it still
+    /// only runs code the page's hash pins); no other page may start a worker.
+    #[test]
+    fn only_moonwalk_starts_blob_workers() {
+        for (name, page) in PAGES.iter() {
+            assert!(!page.csp.contains("worker-src"), "{name}: {}", page.csp);
+        }
+        let csp = moonwalk_csp(&PAGES["moonwalk"].csp);
+        assert_eq!(csp.matches("worker-src").count(), 1, "{csp}");
+        assert!(csp.ends_with("; worker-src blob:"), "{csp}");
+        assert!(csp.contains("script-src 'wasm-unsafe-eval' 'sha256-"), "{csp}");
     }
 
     /// The Moonwalk script sends nothing anywhere: its one network call fetches the parser.
@@ -495,6 +514,8 @@ mod tests {
             "mw_game_count",
             "mw_frame_targets",
             "mw_add_frames",
+            "mw_analyse",
+            "mw_put_frames",
             "memory",
         ] {
             assert!(

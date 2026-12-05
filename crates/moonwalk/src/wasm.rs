@@ -30,6 +30,10 @@
 //!   most frequent) that the frame pass has not read yet (`mw_result_len()` is its length).
 //! - `mw_add_frames(index, ptr, len)` takes one of them whole: [`ADDED`], or [`UNREADABLE`]
 //!   (not a 1v1 with per-frame data; it is not offered again).
+//! - In a worker: `mw_analyse(ptr, len)` reads a whole replay in that instance (with its own
+//!   model) and writes the frames as bytes ([`GameFrames::to_bytes`]; `mw_result_len()`, 0 when
+//!   unreadable); the page's instance takes them with `mw_put_frames(index, ptr, len)`
+//!   ([`ADDED`], or [`UNREADABLE`] for empty or bad bytes, and the game is not offered again).
 //! - The summary then carries `"model"` and `"play"` ([`crate::play::PlayYear`]).
 //!
 //! Nothing here does I/O: the bytes come from the page and the JSON goes back to it.
@@ -291,6 +295,49 @@ pub fn add_frames(index: u32, file: &[u8]) -> i32 {
     } else {
         UNREADABLE
     }
+}
+
+/// The frame pass on one whole replay, as bytes for [`put_frames`] (empty when unreadable).
+pub fn analyse(file: &[u8]) -> Vec<u8> {
+    let st = state();
+    play::analyse_file(file, st.model.as_ref()).map_or_else(Vec::new, |g| g.to_bytes())
+}
+
+/// [`analyse`]; the bytes are the result (`mw_result_len()` long).
+///
+/// # Safety
+/// `ptr` must be valid for reads of `len` bytes (or null with length 0).
+#[no_mangle]
+pub unsafe extern "C" fn mw_analyse(ptr: *const u8, len: usize) -> *const u8 {
+    let out = analyse(bytes(ptr, len));
+    let mut st = state();
+    st.out = out;
+    st.out.as_ptr()
+}
+
+/// Game `index`'s frames from [`analyse`]'s bytes.
+pub fn put_frames(index: u32, b: &[u8]) -> i32 {
+    let mut st = state();
+    let Some(slot) = st.frames.get_mut(index as usize) else {
+        return UNREADABLE;
+    };
+    match GameFrames::from_bytes(b) {
+        Some(g) => {
+            *slot = Frames::Done(g);
+            ADDED
+        }
+        None => {
+            *slot = Frames::Failed;
+            UNREADABLE
+        }
+    }
+}
+
+/// # Safety
+/// `ptr` must be valid for reads of `len` bytes (or null with length 0).
+#[no_mangle]
+pub unsafe extern "C" fn mw_put_frames(index: u32, ptr: *const u8, len: usize) -> i32 {
+    put_frames(index, bytes(ptr, len))
 }
 
 /// # Safety

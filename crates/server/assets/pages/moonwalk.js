@@ -16,8 +16,10 @@
   const HEAD = 64 * 1024;
   const TAIL = 128 * 1024;
   const READERS = 6;
-  // The frame pass reads whole files; the parser takes one at a time anyway.
+  // The frame pass reads whole files in workers (each its own parser and model), so the page
+  // stays live; without workers it falls back to this thread, a few files at a time.
   const FRAME_READERS = 3;
+  const MAX_WORKERS = 4;
   const ADDED = 0, NEED_WHOLE = 1;
   const EMPTY = new Uint8Array(0);
 
@@ -95,13 +97,15 @@
   // ---- the parser ---------------------------------------------------------------------------
 
   let wasm = null;
+  let wasmModule = null; // compiled once; the frame pass's workers instantiate it
   async function loadWasm() {
     if (wasm) return wasm;
     // The single-file build (tools/moonwalk_standalone.py) carries the parser as base64 and
     // makes no request at all.
     const embedded = $("mw-wasm");
     if (embedded) {
-      wasm = (await WebAssembly.instantiate(base64Bytes(embedded), {})).instance.exports;
+      wasmModule = await WebAssembly.compile(base64Bytes(embedded));
+      wasm = (await WebAssembly.instantiate(wasmModule, {})).exports;
       setModel();
       return wasm;
     }
@@ -115,6 +119,7 @@
       module = await WebAssembly.instantiate(await res.arrayBuffer(), {});
     }
     wasm = module.instance.exports;
+    wasmModule = module.module;
     setModel();
     return wasm;
   }
@@ -129,16 +134,19 @@
   // Win% weights, only in a single-file build made with `--model`. Without them there is no
   // win% on the page.
   let modelOn = false;
+  let modelBytes = null;
   function setModel() {
     const holder = $("mw-model");
     if (!holder || !wasm.mw_set_model) return;
     try {
-      const [p, n] = put(base64Bytes(holder));
+      modelBytes = base64Bytes(holder);
+      const [p, n] = put(modelBytes);
       modelOn = wasm.mw_set_model(p, n) === 1;
       wasm.mw_free(p, n);
     } catch (_) {
       modelOn = false;
     }
+    if (!modelOn) modelBytes = null;
   }
 
   function put(bytes) {
@@ -183,6 +191,110 @@
     const status = wasm.mw_add_frames(i, p, n);
     wasm.mw_free(p, n);
     return status;
+  }
+
+  // A worker's answer for game `i`: its frames as bytes (empty: unreadable).
+  function putFrames(i, bytes) {
+    const [p, n] = put(bytes || EMPTY);
+    wasm.mw_put_frames(i, p, n);
+    wasm.mw_free(p, n);
+  }
+
+  // The worker: its own parser instance (and model). For each game it is sent, it reads the
+  // file whole and answers with the frames as bytes. It reads files and nothing else.
+  const WORKER_SOURCE = `"use strict";
+let w = null;
+function put(bytes) {
+  const n = bytes.byteLength;
+  const p = w.mw_alloc(n) >>> 0;
+  new Uint8Array(w.memory.buffer, p, n).set(bytes);
+  return [p, n];
+}
+onmessage = async (e) => {
+  const m = e.data;
+  if (m.type === "init") {
+    w = (await WebAssembly.instantiate(m.module, {})).exports;
+    if (m.model) {
+      const [p, n] = put(m.model);
+      w.mw_set_model(p, n);
+      w.mw_free(p, n);
+    }
+    postMessage({ type: "ready" });
+    return;
+  }
+  let out = null;
+  try {
+    const [p, n] = put(new Uint8Array(await m.file.arrayBuffer()));
+    const r = w.mw_analyse(p, n) >>> 0;
+    w.mw_free(p, n);
+    const len = w.mw_result_len() >>> 0;
+    if (len) out = new Uint8Array(w.memory.buffer, r, len).slice();
+  } catch (_) { out = null; }
+  postMessage({ type: "game", index: m.index, bytes: out }, out ? [out.buffer] : []);
+};`;
+
+  let pool = null;
+  // Up to MAX_WORKERS ready workers (null when workers are not available here).
+  async function workers() {
+    if (pool !== null) return pool;
+    pool = [];
+    if (typeof Worker === "undefined" || !wasmModule || !wasm.mw_put_frames) return pool;
+    let url;
+    try {
+      url = URL.createObjectURL(new Blob([WORKER_SOURCE], { type: "text/javascript" }));
+    } catch (_) {
+      return pool;
+    }
+    const n = Math.max(1, Math.min(MAX_WORKERS, (navigator.hardwareConcurrency || 2) - 1));
+    const made = await Promise.all(Array.from({ length: n }, () => new Promise((resolve) => {
+      let wk;
+      try {
+        wk = new Worker(url);
+      } catch (_) {
+        resolve(null);
+        return;
+      }
+      const timer = setTimeout(() => resolve(null), 10000);
+      wk.onerror = () => {
+        clearTimeout(timer);
+        resolve(null);
+      };
+      wk.onmessage = (e) => {
+        if (e.data && e.data.type === "ready") {
+          clearTimeout(timer);
+          resolve(wk);
+        }
+      };
+      wk.postMessage({ type: "init", module: wasmModule, model: modelBytes });
+    })));
+    pool = made.filter(Boolean);
+    return pool;
+  }
+
+  // Games `list` through the workers, one game per worker at a time.
+  function viaWorkers(ws, list, step) {
+    let next = 0;
+    let left = list.length;
+    return new Promise((resolve) => {
+      const feed = (wk) => {
+        if (next >= list.length) return;
+        const i = list[next++];
+        wk.postMessage({ type: "game", index: i, file: files[i] });
+      };
+      for (const wk of ws) {
+        wk.onerror = null;
+        wk.onmessage = (e) => {
+          const m = e.data;
+          if (!m || m.type !== "game") return;
+          putFrames(m.index, m.bytes);
+          step();
+          left -= 1;
+          if (left === 0) resolve();
+          else feed(wk);
+        };
+        feed(wk);
+      }
+    });
   }
 
   // The player's UTC offset for every day from 2018 to next year (06:00 UTC of each day), so
@@ -297,26 +409,37 @@
     let drawn = 0;
     const tick = () => {
       $("mw-fill").style.width = ((100 * done) / Math.max(1, total)).toFixed(1) + "%";
-      $("mw-count").textContent = "Frames · " + num(done) + " / " + num(total);
+      $("mw-count").textContent = (modelOn ? "Moments " : "Stocks ") + num(done) + " / " + num(total);
       drawn = done;
     };
+    const step = () => {
+      done += 1;
+      if (done - drawn >= 5 || done === total) tick();
+    };
+    let used = 0;
     if (total) {
       $("mw-progress").hidden = false;
       tick();
-      let next = 0;
-      async function reader() {
-        while (next < list.length) {
-          const i = list[next++];
-          try {
-            addFrames(i, new Uint8Array(await files[i].arrayBuffer()));
-          } catch (_) { /* a file that went away: no frame stats from it */ }
-          done += 1;
-          if (done - drawn >= 10 || done === total) tick();
+      const ws = await workers();
+      used = ws.length;
+      if (ws.length) {
+        await viaWorkers(ws, list, step);
+      } else {
+        let next = 0;
+        async function reader() {
+          while (next < list.length) {
+            const i = list[next++];
+            try {
+              addFrames(i, new Uint8Array(await files[i].arrayBuffer()));
+            } catch (_) { /* a file that went away: no frame stats from it */ }
+            step();
+          }
         }
+        await Promise.all(Array.from({ length: FRAME_READERS }, reader));
       }
-      await Promise.all(Array.from({ length: FRAME_READERS }, reader));
       $("mw-progress").hidden = true;
     }
+    document.body.dataset.mwWorkers = String(used);
     framing = false;
     document.body.dataset.mwFrameGames = String(total);
     document.body.dataset.mwFramesMs = String(Math.round(performance.now() - started));

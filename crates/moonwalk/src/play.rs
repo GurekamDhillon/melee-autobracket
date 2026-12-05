@@ -7,15 +7,17 @@
 use std::collections::BTreeMap;
 
 use replay::FrameState;
-use winprob::{Series, Swing, WinProb};
+use winprob::{Series, Swing, SwingKind, WinProb};
 
 use crate::stats::{js, list, opt_bool, opt_js, GameFacts, Player};
 
-/// The win% line's sampling, in frames (the ladder's recaps use 10; a year of games in the
-/// browser needs fewer evaluations, and half a second still finds each game's low).
-pub const EVERY: usize = 30;
+/// The win% line's sampling, in frames: every 10, as the ladder's recaps.
+pub const EVERY: usize = 10;
 /// The smallest swing kept, as on the ladder.
 pub const SWING_MIN_DELTA: f32 = 0.08;
+/// A stock lost counts as taken by the opponent only if its player took damage in the last
+/// this many frames (8 s) before losing it; otherwise it was a self-destruct.
+pub const TAKEN_WINDOW: i32 = 480;
 
 /// One player's stocks in one game, in frames from frame 0.
 #[derive(Debug, Clone, PartialEq)]
@@ -23,6 +25,8 @@ pub struct Side {
     pub port: u8,
     /// How long each stock lost lasted, in order.
     pub lost: Vec<i32>,
+    /// For each stock lost: whether its player took damage in the [`TAKEN_WINDOW`] before.
+    pub damaged: Vec<bool>,
     /// The stock still alive at the end, and how long it had lasted.
     pub last: Option<i32>,
 }
@@ -42,23 +46,36 @@ pub struct GameFrames {
 pub fn analyse(frames: &[FrameState], model: Option<&WinProb>) -> GameFrames {
     let side = |i: usize| {
         let mut lost = Vec::new();
+        let mut damaged = Vec::new();
         let mut start = 0;
         let mut stocks: Option<u8> = None;
+        let mut percent = 0.0f32;
+        let mut hurt: Option<i32> = None;
         let mut end = 0;
         for f in frames.iter().filter(|f| f.frame >= 0) {
             let now = f.p[i].stocks;
             if let Some(before) = stocks {
                 if now < before {
                     lost.push(f.frame - start);
+                    damaged.push(hurt.is_some_and(|h| f.frame - h <= TAKEN_WINDOW));
                     start = f.frame;
+                    hurt = None;
+                } else if f.p[i].percent > percent {
+                    hurt = Some(f.frame);
                 }
             }
             stocks = Some(now);
+            percent = f.p[i].percent;
             end = f.frame;
         }
         let port = frames.first().map_or(0, |f| f.p[i].port);
         let last = stocks.filter(|&s| s > 0).map(|_| end - start);
-        Side { port, lost, last }
+        Side {
+            port,
+            lost,
+            damaged,
+            last,
+        }
     };
     let series = model.and_then(|m| m.series(frames, EVERY));
     let swings = series
@@ -79,6 +96,146 @@ pub fn analyse_file(file: &[u8], model: Option<&WinProb>) -> Option<GameFrames> 
         return None;
     }
     Some(analyse(&frames, model))
+}
+
+// ---- bytes, for a worker to hand a game's frames to the page's instance ---------------------
+
+const FRAMES_V1: u8 = 1;
+
+struct Reader<'a>(&'a [u8]);
+
+impl Reader<'_> {
+    fn take(&mut self, n: usize) -> Option<&[u8]> {
+        if self.0.len() < n {
+            return None;
+        }
+        let (a, b) = self.0.split_at(n);
+        self.0 = b;
+        Some(a)
+    }
+    fn u8(&mut self) -> Option<u8> {
+        Some(self.take(1)?[0])
+    }
+    fn u32(&mut self) -> Option<u32> {
+        Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
+    }
+    fn i32(&mut self) -> Option<i32> {
+        Some(i32::from_le_bytes(self.take(4)?.try_into().ok()?))
+    }
+    fn f32(&mut self) -> Option<f32> {
+        Some(f32::from_le_bytes(self.take(4)?.try_into().ok()?))
+    }
+    /// A count, bounded by the bytes left (each item at least `min` bytes).
+    fn count(&mut self, min: usize) -> Option<usize> {
+        let n = self.u32()? as usize;
+        (n.checked_mul(min)? <= self.0.len()).then_some(n)
+    }
+}
+
+impl GameFrames {
+    /// A compact little-endian form (see [`GameFrames::from_bytes`]).
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut b = vec![FRAMES_V1];
+        let n = |b: &mut Vec<u8>, n: usize| b.extend_from_slice(&(n as u32).to_le_bytes());
+        for s in &self.sides {
+            b.push(s.port);
+            n(&mut b, s.lost.len());
+            for (l, d) in s.lost.iter().zip(&s.damaged) {
+                b.extend_from_slice(&l.to_le_bytes());
+                b.push(u8::from(*d));
+            }
+            match s.last {
+                Some(l) => {
+                    b.push(1);
+                    b.extend_from_slice(&l.to_le_bytes());
+                }
+                None => b.push(0),
+            }
+        }
+        match &self.series {
+            Some(s) => {
+                b.push(1);
+                b.push(s.lower_port);
+                n(&mut b, s.points.len());
+                for (f, p) in &s.points {
+                    b.extend_from_slice(&f.to_le_bytes());
+                    b.extend_from_slice(&p.to_le_bytes());
+                }
+            }
+            None => b.push(0),
+        }
+        n(&mut b, self.swings.len());
+        for w in &self.swings {
+            b.extend_from_slice(&w.from_frame.to_le_bytes());
+            b.extend_from_slice(&w.to_frame.to_le_bytes());
+            b.push(w.by_port);
+            b.push(u8::from(w.kind == SwingKind::Stock));
+            b.extend_from_slice(&w.delta.to_le_bytes());
+        }
+        b
+    }
+
+    /// [`GameFrames::to_bytes`] read back; `None` unless the bytes are exactly one.
+    pub fn from_bytes(b: &[u8]) -> Option<GameFrames> {
+        let mut r = Reader(b);
+        if r.u8()? != FRAMES_V1 {
+            return None;
+        }
+        let mut side = || -> Option<Side> {
+            let port = r.u8()?;
+            let n = r.count(5)?;
+            let (mut lost, mut damaged) = (Vec::with_capacity(n), Vec::with_capacity(n));
+            for _ in 0..n {
+                lost.push(r.i32()?);
+                damaged.push(r.u8()? != 0);
+            }
+            let last = match r.u8()? {
+                0 => None,
+                1 => Some(r.i32()?),
+                _ => return None,
+            };
+            Some(Side {
+                port,
+                lost,
+                damaged,
+                last,
+            })
+        };
+        let sides = [side()?, side()?];
+        let series = match r.u8()? {
+            0 => None,
+            1 => {
+                let lower_port = r.u8()?;
+                let n = r.count(8)?;
+                let mut points = Vec::with_capacity(n);
+                for _ in 0..n {
+                    points.push((r.i32()?, r.f32()?));
+                }
+                Some(Series { lower_port, points })
+            }
+            _ => return None,
+        };
+        let n = r.count(14)?;
+        let mut swings = Vec::with_capacity(n);
+        for _ in 0..n {
+            swings.push(Swing {
+                from_frame: r.i32()?,
+                to_frame: r.i32()?,
+                by_port: r.u8()?,
+                kind: match r.u8()? {
+                    0 => SwingKind::Hit,
+                    1 => SwingKind::Stock,
+                    _ => return None,
+                },
+                delta: r.f32()?,
+            });
+        }
+        r.0.is_empty().then_some(GameFrames {
+            sides,
+            series,
+            swings,
+        })
+    }
 }
 
 /// Which game a stat or moment comes from, from the player's side.
@@ -142,7 +299,7 @@ pub struct PlayYear {
     pub stocks_taken: u32,
     /// The average life of the player's stocks lost, in frames.
     pub avg_stock: Option<f64>,
-    /// The shortest stock the opponent lost.
+    /// The shortest stock the opponent lost after taking damage (self-destructs left out).
     pub fastest_taken: Option<StockFact>,
     /// The player's longest stock, lost or still alive at the end.
     pub longest_survived: Option<StockFact>,
@@ -208,7 +365,13 @@ pub fn play_year(games: &[(&GameFacts, &GameFrames)], code: &str, year: Option<i
         out.stocks_taken += their.lost.len() as u32;
         lost_sum += my.lost.iter().map(|&x| i64::from(x)).sum::<i64>();
         let gref = || game_ref(g, me);
-        if let Some(&fast) = their.lost.iter().min() {
+        let taken = their
+            .lost
+            .iter()
+            .zip(&their.damaged)
+            .filter(|(_, &hit)| hit)
+            .map(|(&l, _)| l);
+        if let Some(fast) = taken.min() {
             if out.fastest_taken.as_ref().is_none_or(|s| fast < s.frames) {
                 out.fastest_taken = Some(StockFact {
                     frames: fast,

@@ -1,6 +1,6 @@
 //! Frame stats and win% moments: per game from the frames, then the player's year.
 
-use moonwalk::play::{analyse, play_year, GameFrames, Side};
+use moonwalk::play::{analyse, play_year, GameFrames, Side, TAKEN_WINDOW};
 use moonwalk::stats::{GameFacts, Player};
 use replay::{FrameState, PlayerFrame};
 use winprob::{Series, Swing, SwingKind, WinProb};
@@ -49,6 +49,44 @@ fn last_stock_lost_has_no_open_stock() {
     assert_eq!(g.sides[0].lost, vec![100, 100, 100, 600]);
     assert_eq!(g.sides[0].last, None);
     assert_eq!(g.sides[1].last, Some(900));
+}
+
+/// A stock counts as taken only when its player took damage in the last [`TAKEN_WINDOW`] frames
+/// before losing it; otherwise it was a self-destruct.
+#[test]
+fn self_destructs_are_marked() {
+    let mut fs = frames(2000, [&[], &[300, 1200, 1900]]);
+    for f in &mut fs {
+        // Port 2 is hit from 200 to 290 (then loses a stock at 300), and from 1000 to 1100, more
+        // than the window before its loss at 1900 only if the window is shorter than 800.
+        if (200..290).contains(&f.frame) || (1000..1100).contains(&f.frame) {
+            f.p[1].percent = (f.frame % 100) as f32;
+        }
+    }
+    let g = analyse(&fs, None);
+    assert_eq!(g.sides[1].lost, vec![300, 900, 700]);
+    // 300: hit 10 frames before. 1200: hit 100 frames before. 1900: last hit 800 frames before.
+    assert!(TAKEN_WINDOW < 800 && TAKEN_WINDOW > 100);
+    assert_eq!(g.sides[1].damaged, vec![true, true, false]);
+    assert!(g.sides[0].damaged.is_empty());
+}
+
+#[test]
+fn frames_roundtrip_through_bytes() {
+    let wp = WinProb::from_bytes(&winprob::synthetic_model_bytes()).unwrap();
+    let mut fs = frames(1500, [&[300, 900], &[600]]);
+    for f in &mut fs {
+        f.p[0].percent = (f.frame.max(0) % 300) as f32;
+        f.p[1].percent = (f.frame.max(0) % 600) as f32 / 3.0;
+    }
+    for model in [None, Some(&wp)] {
+        let g = analyse(&fs, model);
+        let b = g.to_bytes();
+        assert_eq!(GameFrames::from_bytes(&b), Some(g.clone()));
+        assert_eq!(GameFrames::from_bytes(&b[..b.len() - 1]), None);
+    }
+    assert_eq!(GameFrames::from_bytes(b""), None);
+    assert_eq!(GameFrames::from_bytes(b"junk"), None);
 }
 
 #[test]
@@ -103,6 +141,7 @@ fn side(port: u8, lost: &[i32], last: Option<i32>) -> Side {
     Side {
         port,
         lost: lost.to_vec(),
+        damaged: vec![true; lost.len()],
         last,
     }
 }
@@ -131,7 +170,14 @@ fn year() -> Vec<(GameFacts, GameFrames)> {
         (
             facts("2026-03-01T10:00:00", 1, 1),
             GameFrames {
-                sides: [side(1, &[600], Some(900)), side(2, &[100, 200, 300], None)],
+                sides: [
+                    side(1, &[600], Some(900)),
+                    // The 50-frame stock was a self-destruct: not counted as taken fastest.
+                    Side {
+                        damaged: vec![true, false, true, true],
+                        ..side(2, &[100, 50, 200, 300], None)
+                    },
+                ],
                 series: line(&[(-123, 0.5), (60, 0.2), (120, 0.9)]),
                 swings: vec![swing(1, 0.3)],
             },
@@ -175,8 +221,8 @@ fn frame_stats_for_the_year() {
     assert_eq!(p.games, 3);
     // Mine: A [600], B [400, 800], D [200].
     assert_eq!(p.stocks_lost, 4);
-    // Theirs: A [100, 200, 300], B [700], D [].
-    assert_eq!(p.stocks_taken, 4);
+    // Theirs: A [100, 50 (a self-destruct), 200, 300], B [700], D [].
+    assert_eq!(p.stocks_taken, 5);
     assert_eq!(p.avg_stock, Some(500.0));
     let fastest = p.fastest_taken.unwrap();
     assert_eq!(fastest.frames, 100);
@@ -250,7 +296,7 @@ fn json_shape() {
     for key in [
         "\"games\":3",
         "\"stocksLost\":4",
-        "\"stocksTaken\":4",
+        "\"stocksTaken\":5",
         "\"avgStock\":500",
         "\"fastestTaken\":{\"frames\":100,",
         "\"longestSurvived\":{\"frames\":900,",

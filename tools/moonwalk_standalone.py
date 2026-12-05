@@ -12,7 +12,8 @@ The file carries, inline:
 
 The shared site script is replaced by the one helper the page uses (`AB.el`), so the file holds no
 request code beyond the server page's own wasm fetch, which never runs here. A CSP meta tag allows
-the inline code and data: images and fonts, and forbids every connection (`connect-src 'none'`).
+the inline code, data: images and fonts, and the frame pass's blob: workers, and forbids every
+connection (`connect-src 'none'`).
 
 `--art <dir>` embeds an art pack (`manifest.json`, `<internal id>/<costume>/{css,stock}.png`) as
 data: URLs, every costume by default, so panels show the costume actually played (portraits
@@ -120,7 +121,7 @@ def build(art_dir=None, costumes="all", raw=False, model=None):
     art = art_json(art_dir, costumes, raw) if art_dir else None
     csp = ("default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; "
            "style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; "
-           "base-uri 'none'; form-action 'none'")
+           "worker-src blob:; base-uri 'none'; form-action 'none'")
     shim = ("const AB = { el(tag, cls, text) { const e = document.createElement(tag); "
             "if (cls) e.className = cls; if (text !== undefined && text !== null) "
             "e.textContent = String(text); return e; } };")
