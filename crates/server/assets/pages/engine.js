@@ -6,7 +6,9 @@
 //   Engine.pool(n, init, opts) -> Promise<pool>: up to n workers (at most hardwareConcurrency - 1),
 //                                each with its own instance; init is a list of calls run first in
 //                                every instance, e.g. [["sm_set_model", "danger", bytes]];
-//                                opts.jobTimeoutMs (default 60 s) bounds one job
+//                                opts.jobTimeoutMs (default 60 s) bounds one job; with opts.noMain
+//                                a pool without workers rejects jobs ("no workers") instead of
+//                                running them on the main thread
 //   Engine.submit(pool, job)  -> Promise<result>: one job {fn, args, out}, queued for the next free
 //                                worker. It rejects when the job throws, its worker dies or the
 //                                job times out; that worker is then replaced. Without workers it
@@ -175,6 +177,7 @@ const Engine = (() => {
     const p = {
       wasm, module, init, workers: [], queue: [], spawning: 0, src: null,
       jobMs: (opts && opts.jobTimeoutMs) || 60000,
+      noMain: !!(opts && opts.noMain),
     };
     if (typeof Worker === "undefined") return p;
     try {
@@ -194,7 +197,9 @@ const Engine = (() => {
 
   function submit(p, job) {
     if (p.closed) return Promise.reject(new Error("pool closed"));
-    if (!p.workers.length && !p.spawning) return onMain(p, job);
+    if (!p.workers.length && !p.spawning) {
+      return p.noMain ? Promise.reject(new Error("no workers")) : onMain(p, job);
+    }
     return new Promise((resolve, reject) => {
       p.queue.push({ job, resolve, reject });
       pump(p);
@@ -253,7 +258,10 @@ const Engine = (() => {
       if (fresh) p.workers.push(fresh);
       if (!p.workers.length && !p.spawning) {
         // No worker could be made: the rest run on the main thread.
-        for (const t of p.queue.splice(0)) onMain(p, t.job).then(t.resolve, t.reject);
+        for (const t of p.queue.splice(0)) {
+          if (p.noMain) t.reject(new Error("no workers"));
+          else onMain(p, t.job).then(t.resolve, t.reject);
+        }
         return;
       }
       pump(p);

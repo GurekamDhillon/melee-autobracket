@@ -153,16 +153,22 @@ fn play_year_has_models_sections_with_synthetic_weights() {
     // Danger: the player's time in danger per month, weighted by time.
     let months = m["danger_by_month"].as_array().expect("danger_by_month");
     assert!(!months.is_empty());
-    let mut games = 0;
+    let (mut games, mut points, mut over) = (0, 0.0, 0.0);
     for row in months {
         assert!(row["month"].as_str().unwrap().starts_with("2026-"), "{row}");
         let share = row["time_share"].as_f64().unwrap();
         assert!((0.0..=1.0).contains(&share), "{row}");
         games += row["games"].as_u64().unwrap();
+        // Each month's weight (its danger points), so months pool into quarters exactly.
+        let p = row["points"].as_u64().expect("points") as f64;
+        assert!(p > 0.0, "{row}");
+        points += p;
+        over += p * share;
     }
     assert_eq!(games, 40);
     let total = m["danger_time"].as_f64().unwrap();
     assert!(total > 0.0 && total < 1.0, "{total}");
+    assert!((over / points - total).abs() < 0.002, "{} vs {total}", over / points);
     // Openings: the player's conversions the punish model valued, and their sums.
     let o = &m["openings"];
     assert!(o["n"].as_u64().unwrap() > 40, "{o}");

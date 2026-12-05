@@ -154,6 +154,10 @@ async function main() {
   const res = await within(Engine.run(bare, [job, { fn: "sm_analyse_blob", args: [file] }], null), "main-thread run");
   assert.ok(res[0].ok && JSON.parse(res[0].result).danger);
   assert.ok(res[1].ok && JSON.parse(res[1].result).lower_port === 1);
+  // With noMain, a pool without workers never runs a job on the main thread: it rejects.
+  const strict = await Engine.pool(2, init, { noMain: true });
+  assert.equal(strict.workers.length, 0);
+  await assert.rejects(within(Engine.submit(strict, job), "noMain job"), /no workers/);
   globalThis.Worker = saved;
 
   for (const w of live) w.terminate();

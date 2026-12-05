@@ -71,8 +71,10 @@ fn main() {
     let count: u32 = args.get(2).map_or(400, |s| s.parse().unwrap());
     let seed: u64 = args.get(3).map_or(7, |s| s.parse().unwrap());
     if args.get(4).map(String::as_str) == Some("models") {
+        // An optional fifth argument spreads the games over that many years, ending in 2026.
+        let years: u32 = args.get(5).map_or(1, |s| s.parse().unwrap());
         let mut n = 0;
-        year_models_each(count, seed, |file| {
+        years_models_each(count, seed, years, |file| {
             std::fs::write(out.join(format!("Game_{n:05}.slp")), file).unwrap();
             n += 1;
         });
@@ -196,7 +198,12 @@ const INTERNAL: [u8; 26] = [2, 3, 1, 24, 4, 5, 6, 17, 0, 18, 16, 8, 9, 12, 10, 1
 /// in memory at once): `MOON#123` against the same made-up pool as [`year`], every frame
 /// written, from [`stats_engine::testkit::demo_game`] (1–5 minutes; hits, techs, ledge, getup
 /// and shield situations). Never real data.
-pub fn year_models_each(count: u32, seed: u64, mut each: impl FnMut(Vec<u8>)) {
+pub fn year_models_each(count: u32, seed: u64, each: impl FnMut(Vec<u8>)) {
+    years_models_each(count, seed, 1, each);
+}
+
+/// As [`year_models_each`], over `years` years ending in 2026 (1: the same games as it).
+pub fn years_models_each(count: u32, seed: u64, years: u32, mut each: impl FnMut(Vec<u8>)) {
     let mut rng = Rng(seed);
     let opponents: Vec<(String, String, u8)> = (0..48)
         .map(|i| {
@@ -216,8 +223,9 @@ pub fn year_models_each(count: u32, seed: u64, mut each: impl FnMut(Vec<u8>)) {
     let month_weights = [6, 7, 9, 12, 10, 7, 6, 8, 11, 13, 9, 4];
     for n in 0..count {
         let month = rng.pick(&month_weights) + 1;
+        let year = if years > 1 { 2027 - years + rng.below(years) } else { 2026 };
         let at = format!(
-            "2026-{month:02}-{:02}T{:02}:{:02}:{:02}Z",
+            "{year}-{month:02}-{:02}T{:02}:{:02}:{:02}Z",
             rng.below(28) + 1,
             rng.below(24),
             rng.below(60),

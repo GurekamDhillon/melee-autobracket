@@ -85,7 +85,8 @@
   const habitsOf = () => {
     const m = modelsOf();
     const s = m && m.habits && m.habits.splits;
-    return s && HABITS.some((g) => Array.isArray(s[g.key])) ? m.habits : null;
+    // Only with the habits table: its population, for the pair named above the column.
+    return s && m.habits.pop && m.habits.pair && HABITS.some((g) => Array.isArray(s[g.key])) ? m.habits : null;
   };
 
   // ---- the parser ---------------------------------------------------------------------------
@@ -152,7 +153,9 @@
             got = {};
           }
         }
-        return SITE_KINDS.filter((k) => got[k] && got[k].length).map((k) => ["mw_set_site_model", k, got[k]]);
+        // Only the kinds this page's instance took (a corrupt file loads nothing).
+        return SITE_KINDS.filter((k) => got[k] && got[k].length && call("mw_set_site_model", [k, got[k]], "int") === 1)
+          .map((k) => ["mw_set_site_model", k, got[k]]);
       })();
     }
     return siteLoading;
@@ -186,7 +189,8 @@
     const gen = runGen;
     const site = await siteModels();
     const init = (modelBytes ? [["mw_set_model", modelBytes]] : []).concat(site);
-    const made = await Engine.pool(MAX_WORKERS, init, { jobTimeoutMs: GAME_TIMEOUT });
+    // noMain: a pool without workers never reads games on this thread (the page stays responsive).
+    const made = await Engine.pool(MAX_WORKERS, init, { jobTimeoutMs: GAME_TIMEOUT, noMain: true });
     document.body.dataset.mwSite = site.map((c) => c[1]).join(",");
     // A new run began while the workers started: they are not its pool.
     if (gen !== runGen) Engine.close(made);
@@ -355,7 +359,7 @@
     view.yearPicked = false;
     view.card = 0;
     $("mw-progress").hidden = true;
-    for (const k of ["mwMs", "mwFiles", "mwFramesMs", "mwFrameGames", "mwWorkers", "mwModel", "mwSite"]) delete document.body.dataset[k];
+    for (const k of ["mwMs", "mwFiles", "mwFramesMs", "mwFrameGames", "mwWorkers", "mwModel", "mwSite", "mwNotLoaded"]) delete document.body.dataset[k];
   }
 
   // The frame pass for the code shown: its games read whole, then the page redrawn.
@@ -393,9 +397,16 @@
       const p = await workers();
       if (run.dead) return;
       used = p.workers.length;
-      await viaPool(p, list, step, run);
-      if (run.dead) return;
-      $("mw-progress").hidden = true;
+      if (used) {
+        await viaPool(p, list, step, run);
+        if (run.dead) return;
+        $("mw-progress").hidden = true;
+      } else {
+        // No worker got ready: the frame pass stays off, said in place of the count.
+        $("mw-fill").style.width = "0%";
+        $("mw-count").textContent = "Not loaded";
+        document.body.dataset.mwNotLoaded = "1";
+      }
     }
     currentRun = null;
     framing = false;
@@ -758,12 +769,12 @@
         grid.append(stat("Games", num(m.danger_by_month.reduce((n, r) => n + r.games, 0))),
           stat("Months", num(m.danger_by_month.length)));
         const foot = el("div", "mw-foot");
-        foot.append(dangerChart(m.danger_by_month, 360, 170));
+        foot.append(dangerChart(m.danger_by_month, 360, 170, "mw-danger-side"));
         c.push(grid, foot);
         return c;
       },
       side() {
-        return [sideHead("Time in danger", yearLabel()), dangerTable(dangerOf())];
+        return [sideHead("Time in danger", yearLabel()), dangerTable(dangerOf(), "mw-danger-side")];
       },
     },
     {
@@ -776,11 +787,13 @@
         const grid = el("div", "mw-grid mw-small");
         grid.append(stat("vs expected", overOf(o), "mw-acc"), stat("Avg actual", avgOf(o.actual, o)),
           stat("Avg expected", avgOf(o.expected, o)));
-        c.push(grid);
+        const foot = el("div", "mw-foot");
+        foot.append(openingsBars(o, "mw-openings-side"));
+        c.push(grid, foot);
         return c;
       },
       side() {
-        return [sideHead("Openings", yearLabel()), openingsTable(openingsOf())];
+        return [sideHead("Openings", yearLabel()), openingsTable(openingsOf(), "mw-openings-side")];
       },
     },
     {
@@ -790,12 +803,15 @@
       card() {
         const h = habitsOf();
         const c = [el("div", "mw-label", "Habits · " + yearLabel())];
-        const grid = el("div", "mw-grid mw-small");
+        const grid = el("div", "mw-grid mw-small mw-grid-3");
         for (const g of HABITS) {
-          const top = habitRows(h, g).reduce((b, r) => (r.p !== null && (!b || r.p > b.p) ? r : b), null);
-          grid.append(stat(g.label, top ? top.option : "–"), stat("%", top ? pctOf0(top.p) : "–"));
+          const top = topHabit(habitRows(h, g));
+          grid.append(stat(g.label, top ? top.option : "–"), stat("%", top ? pctOf0(top.p) : "–"),
+            stat("Population", top ? pctOf0(top.pop) : "–", "mw-t2"));
         }
-        c.push(grid);
+        const foot = el("div", "mw-foot");
+        foot.append(el("div", "mw-label", pairHead(h)));
+        c.push(grid, foot);
         return c;
       },
       side() {
@@ -1008,54 +1024,120 @@
     return (v > 0 ? "+" : v < 0 ? MINUS : "") + Math.abs(v) + "%";
   };
 
-  // Time in danger per month as labelled bars (full height 100%): each bar's percent above it,
-  // its month below.
-  // One year shows its twelve months (an empty month has no bar).
-  function dangerChart(rows, W, H) {
+  // The danger chart's bars. A year: its twelve months (an empty month has no bar). All time:
+  // every month from the first to the last, or quarters past 24 months, so nothing is dropped;
+  // a quarter pools its months by their danger points (as the year's own share).
+  function dangerBars(rows) {
     const byMonth = new Map(rows.map((m) => [m.month, m]));
-    const list = view.year
-      ? Array.from({ length: 12 }, (_, i) => {
+    const bar = (m) => ({ year: m.month.slice(0, 4), label: MONTHS[Number(m.month.slice(5, 7)) - 1], games: m.games, share: m.time_share });
+    const empty = (k) => ({ month: k, games: 0, points: 0, time_share: 0 });
+    if (view.year) {
+      return Array.from({ length: 12 }, (_, i) => {
         const k = view.year + "-" + String(i + 1).padStart(2, "0");
-        return byMonth.get(k) || { month: k, games: 0, time_share: 0 };
-      })
-      : rows.slice(-24);
-    const top = 26, base = H - 28;
-    const s = svg("svg", { viewBox: "0 0 " + W + " " + H, class: "mw-wide-chart", role: "img", "aria-label": "Time in danger" });
-    s.append(svg("line", { x1: 0, y1: base + 0.5, x2: W, y2: base + 0.5, stroke: "#2a3038" }));
-    const slot = W / Math.max(1, list.length), bw = Math.min(54, slot * 0.62);
-    list.forEach((m, i) => {
-      const x = i * slot + (slot - bw) / 2;
-      if (m.games) {
-        // A share: the full height is 100%.
-        const hh = Math.max(3, (base - top) * Math.min(1, m.time_share));
-        s.append(svg("rect", { x: x.toFixed(1), y: (base - hh).toFixed(1), width: bw.toFixed(1), height: hh.toFixed(1), rx: 3, fill: CHART }));
-        s.append(svgText(x + bw / 2, base - hh - 7, pctOf0(m.time_share), { class: "mw-chart-n" }));
+        return bar(byMonth.get(k) || empty(k));
+      });
+    }
+    if (!rows.length) return [];
+    const months = [];
+    let y = Number(rows[0].month.slice(0, 4)), mo = Number(rows[0].month.slice(5, 7));
+    const last = rows[rows.length - 1].month;
+    for (let k = rows[0].month; k <= last; k = y + "-" + String(mo).padStart(2, "0")) {
+      months.push(byMonth.get(k) || empty(k));
+      mo += 1;
+      if (mo > 12) {
+        mo = 1;
+        y += 1;
       }
-      s.append(svgText(x + bw / 2, base + 19, MONTHS[Number(m.month.slice(5, 7)) - 1], { class: "mw-chart-x" }));
+    }
+    if (months.length <= 24) return months.map(bar);
+    const quarters = new Map();
+    for (const m of months) {
+      const k = m.month.slice(0, 4) + "-Q" + (Math.floor((Number(m.month.slice(5, 7)) - 1) / 3) + 1);
+      const q = quarters.get(k) || { year: k.slice(0, 4), label: k.slice(5), games: 0, w: 0, over: 0 };
+      const w = typeof m.points === "number" ? m.points : m.games;
+      q.games += m.games;
+      q.w += w;
+      q.over += w * m.time_share;
+      quarters.set(k, q);
+    }
+    return [...quarters.values()].map((q) => ({ year: q.year, label: q.label, games: q.games, share: q.w ? q.over / q.w : 0 }));
+  }
+
+  // Time in danger as labelled bars: each bar's percent above it, its month (or quarter) below,
+  // and in All time the year under the first label of each year. The scale runs to the highest
+  // bar rounded up to the next 10%, labelled on the left. Labels are thinned to every n-th bar
+  // where they would overlap (every bar's value is in the table, `tableId`).
+  function dangerChart(rows, W, H, tableId) {
+    const list = dangerBars(rows);
+    const left = 34, top = 26, base = H - (view.year ? 28 : 44);
+    const attrs = { viewBox: "0 0 " + W + " " + H, class: "mw-wide-chart", role: "img", "aria-label": DANGER };
+    if (tableId) attrs["aria-describedby"] = tableId;
+    const s = svg("svg", attrs);
+    const highest = Math.max(0, ...list.map((b) => (b.games ? b.share : 0)));
+    const max = Math.min(1, Math.max(1, Math.ceil(highest * 10 - 1e-6)) / 10);
+    for (const f of [0, 0.5, 1]) {
+      const y = base - (base - top) * f;
+      if (f) s.append(svg("line", { x1: left, y1: y.toFixed(1), x2: W, y2: y.toFixed(1), stroke: "#1b1f24", "stroke-dasharray": "4 6" }));
+      s.append(svgText(0, y + 4, pctOf0(max * f), { class: "mw-chart-x", "text-anchor": "start" }));
+    }
+    s.append(svg("line", { x1: left, y1: base + 0.5, x2: W, y2: base + 0.5, stroke: "#2a3038" }));
+    const slot = (W - left) / Math.max(1, list.length), bw = Math.min(54, slot * 0.62);
+    // 13px mono text in the chart's units: about 7.8 a character, and a little air.
+    const chars = Math.max(4, ...list.map((b) => b.label.length));
+    const every = Math.max(1, Math.ceil((chars * 7.8 + 3) / slot));
+    let yearShown = "";
+    list.forEach((b, i) => {
+      const x = left + i * slot + (slot - bw) / 2;
+      const hh = b.games ? Math.max(3, ((base - top) * Math.min(b.share, max)) / max) : 0;
+      if (hh) s.append(svg("rect", { x: x.toFixed(1), y: (base - hh).toFixed(1), width: bw.toFixed(1), height: hh.toFixed(1), rx: 3, fill: CHART }));
+      if (i % every) return;
+      if (b.games) s.append(svgText(x + bw / 2, base - hh - 7, pctOf0(b.share), { class: "mw-chart-n" }));
+      s.append(svgText(x + bw / 2, base + 19, b.label, { class: "mw-chart-x" }));
+      if (!view.year && b.year !== yearShown) {
+        s.append(svgText(x + bw / 2, base + 35, b.year, { class: "mw-chart-x" }));
+        yearShown = b.year;
+      }
     });
     return s;
   }
 
-  function dangerTable(m) {
-    return table(["Month", "Games", "Time in danger"],
+  function dangerTable(m, id) {
+    const t = table(["Month", "Games", "Time in danger"],
       m.danger_by_month.map((r) => [monthLabel(r.month), num(r.games), pctOf0(r.time_share)]), [1, 2]);
+    if (id) t.id = id;
+    return t;
+  }
+
+  // A table too wide for a phone scrolls sideways in a box a keyboard can reach.
+  function scrollBox(t, label) {
+    const box = el("div", "mw-scroll");
+    box.tabIndex = 0;
+    box.setAttribute("role", "region");
+    box.setAttribute("aria-label", label);
+    box.append(t);
+    return box;
   }
 
   // Per opening: the year's sums over its openings.
   const avgOf = (sum, o) => (o.n ? (sum / o.n).toFixed(1) + "%" : "–");
 
-  function openingsTable(o) {
-    return table(["Openings", "Actual", "Expected", "Avg actual", "Avg expected", "vs expected"],
-      [[num(o.n), dmg(o.actual), dmg(o.expected), avgOf(o.actual, o), avgOf(o.expected, o), overOf(o)]], [0, 1, 2, 3, 4, 5]);
+  function openingsTable(o, id) {
+    const t = table(["Openings", "vs expected", "Avg actual", "Avg expected", "Actual", "Expected"],
+      [[num(o.n), overOf(o), avgOf(o.actual, o), avgOf(o.expected, o), dmg(o.actual), dmg(o.expected)]], [0, 1, 2, 3, 4, 5]);
+    if (id) t.id = id;
+    return scrollBox(t, "Openings");
   }
 
-  // Actual against expected damage per opening as two labelled bars.
-  function openingsBars(o) {
+  // Actual against expected damage per opening as two labelled bars (name and value in text;
+  // the tracks are drawing only, the numbers also in the table `tableId`).
+  function openingsBars(o, tableId) {
     const box = el("div", "mw-wrank mw-obars");
+    if (tableId) box.setAttribute("aria-describedby", tableId);
     const top = Math.max(o.actual, o.expected, 1e-9);
     [["Avg actual", o.actual, true], ["Avg expected", o.expected, false]].forEach(([label, v, hot]) => {
       const row = el("div", "mw-wrank-row" + (hot ? " first" : ""));
       const track = el("div", "mw-wrank-track");
+      track.setAttribute("aria-hidden", "true");
       const fill = el("div", "mw-wrank-fill" + (hot ? "" : " mw-fill-exp"));
       fill.style.width = ((100 * Math.max(0, v)) / top).toFixed(1) + "%";
       track.append(fill);
@@ -1064,6 +1146,15 @@
     });
     return box;
   }
+
+  // The pair the population is of, as characters: "Population · Fox vs Marth".
+  function pairHead(h) {
+    const a = INTERNAL.indexOf(h.pair[0]), b = INTERNAL.indexOf(h.pair[1]);
+    return "Population · " + (a >= 0 && b >= 0 ? charName(a) + " vs " + charName(b) : "–");
+  }
+
+  // A group's most chosen option.
+  const topHabit = (rows) => rows.reduce((b, r) => (r.p !== null && (!b || r.p > b.p) ? r : b), null);
 
   // One group's rows: the option, its share pulled towards the population (the year's), its
   // count, and the population's own share (null without the habits table).
@@ -1083,9 +1174,10 @@
   function habitTables(h, cls) {
     const grid = el("div", cls);
     const withPop = !!h.pop;
+    if (withPop) grid.append(el("div", "mw-label mw-hpair", pairHead(h)));
     for (const g of HABITS) {
       const rows = habitRows(h, g);
-      const top = rows.reduce((b, r) => (r.p !== null && (!b || r.p > b.p) ? r : b), null);
+      const top = topHabit(rows);
       const t = el("table", "mw-table mw-htable");
       const tr = el("tr");
       const head = [g.label, "%", "n"];
@@ -1095,15 +1187,16 @@
       thead.append(tr);
       const tb = el("tbody");
       for (const r of rows) {
-        const row = el("tr");
+        // The top option: accent colour and bold (a second cue besides colour).
+        const row = el("tr", r === top ? "mw-top" : null);
         row.append(el("td", null, r.option), el("td", "n" + (r === top ? " mw-acc" : ""), r.p === null ? "–" : pctOf0(r.p)),
           el("td", "n", num(r.n)));
         if (withPop) row.append(el("td", "n mw-t2", r.pop === null ? "–" : pctOf0(r.pop)));
         tb.append(row);
       }
       t.append(thead, tb);
-      const box = el("div", "mw-hgroup");
-      box.append(t);
+      const box = scrollBox(t, g.label);
+      box.classList.add("mw-hgroup");
       grid.append(box);
     }
     return grid;
@@ -1396,7 +1489,7 @@
         const least = rows.reduce((b, r) => (!b || r.time_share < b.time_share ? r : b), null);
         return [
           panelHead(DANGER + " · " + yearLabel(), num(rows.reduce((n, r) => n + r.games, 0)) + " games"),
-          dangerChart(rows, 900, 300),
+          dangerChart(rows, 900, 300, "mw-danger-desk"),
           facts([
             ["Time in danger", pctOf0(m.danger_time), yearLabel(), "mw-acc"],
             ["Highest", most ? pctOf0(most.time_share) : "–", most ? monthLabel(most.month) : ""],
@@ -1405,7 +1498,7 @@
         ];
       },
       table() {
-        return dangerTable(dangerOf());
+        return dangerTable(dangerOf(), "mw-danger-desk");
       },
       win: () => true,
     },
@@ -1414,7 +1507,7 @@
         const o = openingsOf();
         return [
           panelHead("Openings · " + yearLabel(), num(o.n)),
-          openingsBars(o),
+          openingsBars(o, "mw-openings-desk"),
           facts([
             ["Openings", num(o.n), ""],
             ["vs expected", overOf(o), "", "mw-acc"],
@@ -1424,7 +1517,7 @@
         ];
       },
       table() {
-        return openingsTable(openingsOf());
+        return openingsTable(openingsOf(), "mw-openings-desk");
       },
       win: () => true,
     },

@@ -546,6 +546,8 @@ pub struct PlayYear {
 pub struct MonthDanger {
     pub month: String,
     pub games: u32,
+    /// The month's danger points (its weight when months are pooled).
+    pub points: u64,
     /// The share of the month's danger points at or above the line, every game's points
     /// counted (so longer games weigh more), as the recap's set total.
     pub time_share: f32,
@@ -693,6 +695,7 @@ impl ModelsAcc {
                     .map(|(month, &(games, pts, over))| MonthDanger {
                         month: month.clone(),
                         games,
+                        points: pts as u64,
                         time_share: ratio(pts, over),
                     })
                     .collect()
@@ -964,9 +967,10 @@ impl YearModels {
         format!(
             "{{\"danger_by_month\":{},\"danger_time\":{},\"openings\":{},\"habits\":{{\"counts\":{{\"tech\":{},\"oos\":{},\"ledge\":{},\"getup\":{}}},\"pair\":{},\"splits\":{},\"pop\":{}}}}}",
             self.danger_by_month.as_ref().map_or("null".to_string(), |m| list(m, |m| format!(
-                "{{\"month\":{},\"games\":{},\"time_share\":{}}}",
+                "{{\"month\":{},\"games\":{},\"points\":{},\"time_share\":{}}}",
                 js(&m.month),
                 m.games,
+                m.points,
                 p3(m.time_share)
             ))),
             self.danger_time.map_or("null".to_string(), p3),
