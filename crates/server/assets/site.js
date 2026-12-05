@@ -270,6 +270,56 @@ const AB = (function () {
   const charName = (id) => CHARS[id] || "Character " + id;
   const stageName = (id) => STAGES[id] || "Stage " + id;
 
+  // ---- character art (only with a server-configured art pack) --------------------------------
+
+  // The pack's manifest, when the server put one in the page (`#ab-art`); else null, and every
+  // page shows names alone, exactly as without art.
+  const ART = (() => {
+    const holder = $("ab-art");
+    if (!holder) return null;
+    try {
+      const m = JSON.parse(holder.textContent);
+      return m && typeof m.chars === "object" ? m : null;
+    } catch (_) {
+      return null;
+    }
+  })();
+  // External character id (Game Start) to the internal id the pack is keyed by.
+  const INTERNAL = [2, 3, 1, 24, 4, 5, 6, 17, 0, 18, 16, 8, 9, 12, 10, 15, 13, 14, 19, 7, 22, 20, 21, 26, 23, 25];
+  // A `[character, costume]` pair's picture: `kind` "stock" (icon) or "css" (portrait), in the
+  // costume played if the pack has it, else costume 0; null without art or for an unknown
+  // character.
+  function art(main, kind, cls) {
+    if (!ART || !Array.isArray(main)) return null;
+    const id = INTERNAL[main[0]];
+    const c = id === undefined ? null : ART.chars[String(id)];
+    if (!c || !Array.isArray(c.costumes) || !c.costumes.length) return null;
+    const want = Number(main[1]) || 0;
+    const costume = c.costumes.includes(want) ? want : c.costumes.includes(0) ? 0 : c.costumes[0];
+    const img = el("img", "ab-" + kind + (cls ? " " + cls : ""));
+    img.alt = "";
+    img.decoding = "async";
+    const file = kind === "css" ? kind : "stock";
+    img.src = "/art/" + id + "/" + costume + "/" + file + ".png";
+    return img;
+  }
+  // The art's source, shown wherever its pictures are.
+  function artCredit(cls) {
+    const p = el("p", "ab-credit" + (cls ? " " + cls : ""));
+    const a = el("a", null, "Character renders and stock icons: Melee CSProject");
+    // The server writes the link (art::CREDIT_URL) into the block, never the pack.
+    if (ART && typeof ART.credit_url === "string") a.href = ART.credit_url;
+    a.rel = "noreferrer";
+    a.target = "_blank";
+    p.append(a);
+    return p;
+  }
+  // Adds the credit at the end of `host` once, when the page shows any art.
+  function creditIfArt(host, cls) {
+    if (!ART || !host || host.querySelector(":scope > .ab-credit")) return;
+    if (document.querySelector("img.ab-stock, img.ab-css")) host.append(artCredit(cls));
+  }
+
   // ---- the Signal pieces every page draws with ---------------------------------------------
 
   // A signed whole number: +12, −7, ±0.
@@ -375,6 +425,7 @@ const AB = (function () {
     statusTag, nextUp,
     fmtWhen, fmtDate, knownTime, eventDate, eventHref, playerHref,
     poll, markNav, spark, showQueue, charName, stageName, CHARS, STAGES,
+    ART, art, artCredit, creditIfArt,
     signed, stat, errorLabel, shortWhen,
   };
 })();

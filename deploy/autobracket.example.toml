@@ -102,3 +102,8 @@ allowed_gecko = []
 # [ladder.discord]
 # guild_id = "<server id>"
 # bot_token_file = "/etc/autobracket/discord-bot-token"
+
+# Character art on the ladder's pages and overlays, from a private art pack (built with
+# tools/moonwalk_art_pack.py; never inside the repo). Absent: names only.
+# [art]
+# dir = "/srv/autobracket/art-pack/art"

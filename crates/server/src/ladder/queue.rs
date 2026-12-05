@@ -57,6 +57,8 @@ pub enum Status {
         best_of: u8,
         /// `[me, opponent]`.
         wins: [i64; 2],
+        /// The opponent's `[character, costume]` (external id) this season, if any game counted.
+        opponent_main: Option<[i64; 2]>,
     },
     Cooldown {
         until: i64,
@@ -138,7 +140,16 @@ pub async fn status(state: &AppState, account: i64, now: i64) -> Result<Status, 
         } else {
             (a, code_a, [wb, wa])
         };
+        let season: i64 = sqlx::query_scalar("SELECT season_id FROM ladder_sets WHERE id = ?")
+            .bind(id)
+            .fetch_one(&mut *conn)
+            .await?;
+        let opponent_main = super::mains(&mut conn, super::MainsOf::Season(season))
+            .await?
+            .get(&(0, opp))
+            .map(|m| [m.0, m.1]);
         return Ok(Status::Matched {
+            opponent_main,
             set_id: id,
             opponent: super::display_name(&mut conn, opp).await?,
             opponent_code: opp_code,

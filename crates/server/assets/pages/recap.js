@@ -681,6 +681,21 @@
       document.title = title;
       $("title").textContent = title;
     }
+    // The hero: both players' portraits, viewer first, with a pack only.
+    const mains = Array.isArray(R.mains) ? R.mains : [];
+    const opp = t ? t.opponent : null;
+    const pics = [AB.art(mains[0], "css"), AB.art(mains[1], "css")];
+    if (pics[0] || pics[1]) {
+      const hero = el("div", "ab-hero ab-hero-recap");
+      [[pics[0], R.viewer, t && t.won], [pics[1], opp, t && !t.won]].forEach(([pic, who, won]) => {
+        const fig = el("div", "ab-hero-side" + (won ? " ab-won" : ""));
+        if (pic) fig.append(pic);
+        if (who !== null) fig.append(el("span", "rc-label", name(who)));
+        hero.append(fig);
+      });
+      $("main").prepend(hero);
+      AB.creditIfArt($("main"));
+    }
     $("rc-png").hidden = true;
     // Share, PNG and Queue again sit in the top bar, in place of its QUEUE.
     $("bar-end").prepend($("rc-head-actions"));

@@ -59,7 +59,7 @@ fn cfg(state: &AppState) -> Result<&super::LadderConfig, ApiError> {
 
 async fn page_if(State(state): State<AppState>, name: &'static str) -> Result<Response, ApiError> {
     cfg(&state)?;
-    Ok(page(name))
+    Ok(crate::art::with_art(&state, page(name)).await)
 }
 
 /// `GET /ladder/api/on`: 204 while a ladder is configured (404 otherwise, like every route
@@ -89,6 +89,11 @@ fn per_viewer(body: impl IntoResponse, signed_in: bool) -> Response {
     res
 }
 
+/// A [`super::mains`] entry as JSON: `[character, costume]` or null.
+pub(crate) fn main_json(m: Option<&(i64, i64)>) -> Value {
+    m.map_or(Value::Null, |m| json!([m.0, m.1]))
+}
+
 /// `GET /ladder/api/leaderboard`: the season's top [`board::PAGE`] players by conservative
 /// rating (plus the signed-in viewer's row when lower), with the season's counts (players,
 /// finished sets, players queued) and its latest finished sets. A fixed number of queries.
@@ -105,7 +110,11 @@ async fn leaderboard(
         .bind(season)
         .fetch_one(&mut *conn)
         .await?;
-    let page = board::page(&mut conn, cfg, season, now, me).await?;
+    let mut page = board::page(&mut conn, cfg, season, now, me).await?;
+    let season_mains = super::mains(&mut conn, super::MainsOf::Season(season)).await?;
+    for r in page.rows.iter_mut() {
+        r.main = season_mains.get(&(0, r.account_id)).map(|m| [m.0, m.1]);
+    }
     let sets: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM ladder_sets WHERE season_id = ? AND state = 'done'")
             .bind(season)
@@ -127,14 +136,16 @@ async fn leaderboard(
     .await?;
     let ids: Vec<i64> = latest.iter().flat_map(|l| [l.1, l.2]).collect();
     let hidden = crate::anonymise::anonymised_among(&mut conn, &ids).await?;
-    let named = |id: i64, name: Option<String>| {
+    let set_ids: Vec<i64> = latest.iter().map(|l| l.0).collect();
+    let set_mains = super::mains(&mut conn, super::MainsOf::Sets(&set_ids)).await?;
+    let named = |set: i64, id: i64, name: Option<String>| {
         let name = name.filter(|_| !hidden.contains(&id)).unwrap_or_else(|| format!("player {id}"));
-        json!({"account_id": id, "name": name})
+        json!({"account_id": id, "name": name, "main": main_json(set_mains.get(&(set, id)))})
     };
     let recent: Vec<Value> = latest
         .into_iter()
         .map(|(id, a, b, wa, wb, winner, na, nb)| {
-            json!({"id": id, "a": named(a, na), "b": named(b, nb), "wins": [wa, wb], "winner": winner})
+            json!({"id": id, "a": named(id, a, na), "b": named(id, b, nb), "wins": [wa, wb], "winner": winner})
         })
         .collect();
     let body = Json(json!({
@@ -255,6 +266,9 @@ async fn player(
     .bind(id)
     .fetch_all(&mut *conn)
     .await?;
+    let set_ids: Vec<i64> = sets.iter().map(|s| s.0).collect();
+    let set_mains = super::mains(&mut conn, super::MainsOf::Sets(&set_ids)).await?;
+    let own_main = super::mains(&mut conn, super::MainsOf::Season(season)).await?.get(&(0, id)).copied();
     let mut recent = Vec::new();
     for (sid, a, b, st, wa, wb, winner, reason, ended) in sets {
         let (opp, mine, theirs) = if a == id { (b, wa, wb) } else { (a, wb, wa) };
@@ -270,6 +284,7 @@ async fn player(
             "id": sid,
             "opponent": display_name(&mut conn, opp).await?,
             "opponent_id": opp,
+            "opponent_main": main_json(set_mains.get(&(sid, opp))),
             "score": format!("{mine}-{theirs}"),
             "wins": [mine, theirs],
             "result": result,
@@ -290,6 +305,7 @@ async fn player(
         "losses": c.losses,
         "sets_played": c.sets,
         "provisional": c.provisional(cfg),
+        "main": main_json(own_main.as_ref()),
         "rank": rank,
         "last_delta": history.first().map(|h| h.3 - h.1),
         "rating_history": line,
@@ -308,6 +324,7 @@ async fn set_side(
     set: i64,
     account: i64,
     own: bool,
+    main: Option<&(i64, i64)>,
 ) -> Result<Value, sqlx::Error> {
     let rated = set_rating(conn, set, account).await?;
     let share_id = if own { set_recap(conn, set, account).await?.0 } else { None };
@@ -317,6 +334,7 @@ async fn set_side(
         "rating_before": rated.map(|r| r.0),
         "rating_after": rated.map(|r| r.1),
         "share_id": share_id,
+        "main": main_json(main),
     }))
 }
 
@@ -342,17 +360,18 @@ async fn set(
     let Some((a, b, st, best_of, wa, wb, winner, reason, created, ended)) = row else {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "no such set"));
     };
-    type GameRow = (Option<i64>, String, Option<String>, i64, i64, i64, i64, i64, Option<i64>, Option<i64>, Option<i64>, String, String);
+    type GameRow = (Option<i64>, String, Option<String>, i64, i64, i64, i64, i64, Option<i64>, Option<i64>, Option<i64>, String, String, Option<i64>, Option<i64>);
     let games: Vec<GameRow> = sqlx::query_as(
         "SELECT game_no, state, reason, seen_a, seen_b, stage, char_a, char_b, winner_side,
-                stocks_a, stocks_b, client, replay_sha256
+                stocks_a, stocks_b, client, replay_sha256, costume_a, costume_b
          FROM ladder_games WHERE set_id = ? ORDER BY first_seen_at, id",
     )
     .bind(id)
     .fetch_all(&mut *conn)
     .await?;
-    let side_a = set_side(&mut conn, id, a, me == Some(a)).await?;
-    let side_b = set_side(&mut conn, id, b, me == Some(b)).await?;
+    let set_mains = super::mains(&mut conn, super::MainsOf::Sets(&[id])).await?;
+    let side_a = set_side(&mut conn, id, a, me == Some(a), set_mains.get(&(id, a))).await?;
+    let side_b = set_side(&mut conn, id, b, me == Some(b), set_mains.get(&(id, b))).await?;
     let body = Json(json!({
         "id": id,
         "a": side_a,
@@ -368,6 +387,7 @@ async fn set(
             "game_no": g.0, "state": g.1, "reason": g.2, "seen_a": g.3 == 1, "seen_b": g.4 == 1,
             "stage": g.5, "char_a": g.6, "char_b": g.7, "winner": g.8, "stocks_a": g.9,
             "stocks_b": g.10, "client": g.11, "replay_sha256": g.12,
+            "costume_a": g.13, "costume_b": g.14,
         })).collect::<Vec<_>>(),
     }));
     Ok(per_viewer(body, me.is_some()))
@@ -630,7 +650,7 @@ async fn recap_page(
         ("name", "twitter:title", &title),
         ("name", "twitter:image", &image),
     ]);
-    let mut res = page_with_head("recap", &head);
+    let mut res = crate::art::with_art(&state, page_with_head("recap", &head)).await;
     unlisted(&mut res);
     Ok(res)
 }
@@ -666,9 +686,23 @@ async fn recap_json(
         "players": info.as_ref().map(|i| [i.players.0, i.players.1]),
         "game_ids": info.as_ref().map(|i| i.game_ids.clone()).unwrap_or_default(),
         "game_frames": info.as_ref().map(|i| i.game_frames.clone()).unwrap_or_default(),
+        "mains": recap_mains(&mut conn, info.as_ref(), r.viewer).await?,
         "panels": recap::panels(&r.cards),
         "cards": r.cards,
     })))
+}
+
+/// The set's two players' `[character, costume]` in the set, viewer first (null when unknown).
+pub(crate) async fn recap_mains(
+    conn: &mut sqlx::SqliteConnection,
+    info: Option<&recap::SetInfo>,
+    viewer: i64,
+) -> Result<Value, sqlx::Error> {
+    let Some(info) = info else { return Ok(Value::Null) };
+    let m = super::mains(conn, super::MainsOf::Sets(&[info.set_id])).await?;
+    let (a, b) = info.players;
+    let opp = if viewer == a { b } else { a };
+    Ok(json!([main_json(m.get(&(info.set_id, viewer))), main_json(m.get(&(info.set_id, opp)))]))
 }
 
 #[derive(Deserialize)]

@@ -19,6 +19,7 @@ use tower_governor::GovernorLayer;
 
 pub mod accounts;
 pub mod anonymise;
+pub mod art;
 pub mod audit;
 pub mod auth;
 pub mod config;

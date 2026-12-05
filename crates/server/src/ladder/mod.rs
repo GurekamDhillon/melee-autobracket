@@ -254,3 +254,63 @@ impl ladder_viewer::WatchPolicy for OnePerSet {
         *wanted == code
     }
 }
+
+/// Which games [`mains`] counts.
+pub enum MainsOf<'a> {
+    /// The season's counted games.
+    Season(i64),
+    /// Every stored game of these sets (a set in progress included), per set.
+    Sets(&'a [i64]),
+}
+
+/// `(external character id, costume)` a player is shown with: the character they played most
+/// (ties: the lower id), in the costume they played it in most (ties: the lower; 0 when the
+/// costume is unknown). Keyed by `(set id, account)` for [`MainsOf::Sets`], `(0, account)` for
+/// [`MainsOf::Season`]. One query.
+pub async fn mains(
+    conn: &mut SqliteConnection,
+    of: MainsOf<'_>,
+) -> Result<std::collections::HashMap<(i64, i64), (i64, i64)>, sqlx::Error> {
+    let (key, filter, binds): (&str, String, Vec<i64>) = match of {
+        MainsOf::Season(season) => ("0", "g.state = 'counted' AND s.season_id = ?".into(), vec![season]),
+        MainsOf::Sets(sets) if sets.is_empty() => return Ok(Default::default()),
+        MainsOf::Sets(sets) => {
+            let marks = vec!["?"; sets.len()].join(", ");
+            ("s.id", format!("s.id IN ({marks})"), sets.to_vec())
+        }
+    };
+    let sql = format!(
+        "SELECT k, p, ch, co, COUNT(*) FROM (
+             SELECT {key} AS k, s.a AS p, g.char_a AS ch, COALESCE(g.costume_a, 0) AS co
+             FROM ladder_games g JOIN ladder_sets s ON s.id = g.set_id WHERE {filter}
+             UNION ALL
+             SELECT {key}, s.b, g.char_b, COALESCE(g.costume_b, 0)
+             FROM ladder_games g JOIN ladder_sets s ON s.id = g.set_id WHERE {filter})
+         GROUP BY k, p, ch, co"
+    );
+    let mut q = sqlx::query_as::<_, (i64, i64, i64, i64, i64)>(sqlx::AssertSqlSafe(sql));
+    for b in binds.iter().chain(binds.iter()) {
+        q = q.bind(*b);
+    }
+    let rows = q.fetch_all(&mut *conn).await?;
+    // Per (key, player): games per character, then per costume of that character.
+    let mut per_char: std::collections::HashMap<(i64, i64), std::collections::BTreeMap<i64, i64>> =
+        Default::default();
+    for (k, p, ch, _, n) in &rows {
+        *per_char.entry((*k, *p)).or_default().entry(*ch).or_default() += n;
+    }
+    let mut out = std::collections::HashMap::new();
+    for (who, chars) in per_char {
+        // max_by_key keeps the last maximum; iterate high to low ids so the lowest id wins ties.
+        let Some((&ch, _)) = chars.iter().rev().max_by_key(|(_, n)| **n) else { continue };
+        let co = rows
+            .iter()
+            .filter(|r| (r.0, r.1) == who && r.2 == ch)
+            .map(|r| (r.3, r.4))
+            .rev()
+            .max_by_key(|(co, n)| (*n, -co))
+            .map_or(0, |(co, _)| co);
+        out.insert(who, (ch, co));
+    }
+    Ok(out)
+}

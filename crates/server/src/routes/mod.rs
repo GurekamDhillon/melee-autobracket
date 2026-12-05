@@ -43,6 +43,7 @@ pub fn router() -> Router<AppState> {
         .route("/players/{tag}", get(view::player))
         .route("/assets/fonts/{file}", get(view::font))
         .route("/moonwalk", get(view::moonwalk))
+        .route("/art/{*rest}", get(crate::art::serve))
         .route("/assets/moonwalk.wasm", get(view::moonwalk_wasm))
         .route("/l/", get(links::twin))
         .route("/l/{*rest}", get(links::twin))

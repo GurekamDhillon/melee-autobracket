@@ -92,6 +92,9 @@ pub struct Config {
     /// Win probability for recaps (docs/ladder.md).
     #[serde(default)]
     pub recaps: RecapsConfig,
+    /// A private character art pack for the ladder's pages (`crate::art`). Absent: no art.
+    #[serde(default)]
+    pub art: Option<crate::art::ArtConfig>,
 }
 
 /// The `[recaps]` table.
@@ -368,6 +371,7 @@ impl Config {
             site: SiteConfig::default(),
             ladder: None,
             recaps: RecapsConfig::default(),
+            art: None,
         }
     }
 

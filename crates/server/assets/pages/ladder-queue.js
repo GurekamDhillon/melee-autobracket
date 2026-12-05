@@ -1,6 +1,6 @@
 // The ladder queue: /ladder/queue. Link a connect code, join or leave, see the match.
 (function () {
-  const { el, getJson, setNotice, fmtWhen } = AB;
+  const { el, getJson, setNotice, fmtWhen, art, artCredit } = AB;
   const $ = (id) => document.getElementById(id);
   const dash = "–";
   const STATE = { idle: "Idle", queued: "Searching", matched: "Matched", cooldown: "Cooldown" };
@@ -64,11 +64,21 @@
     return box;
   }
 
-  function facts(pairs) {
+  function facts(pairs, opponentMain) {
     const dl = $("queue-facts");
     dl.textContent = "";
     for (const [k, v, cls] of pairs) dl.append(stat(k, v, cls));
     dl.hidden = !pairs.length;
+    // The opponent's stock icon beside their name, and the art's credit, with a pack only.
+    const old = $("queue-credit");
+    if (old) old.remove();
+    const icon = pairs.length && art(opponentMain, "stock");
+    if (icon) {
+      dl.querySelector("dd").prepend(icon);
+      const credit = artCredit();
+      credit.id = "queue-credit";
+      dl.after(credit);
+    }
   }
 
   function render(me) {
@@ -94,7 +104,7 @@
       facts([]);
     } else if (s.state === "matched") {
       stats.append(stat("Set", "#" + s.set_id), stat("Score", s.wins[0] + dash + s.wins[1], "ld-acc"));
-      facts([["Opponent", s.opponent], ["Code", s.opponent_code], ["Best of", String(s.best_of)]]);
+      facts([["Opponent", s.opponent], ["Code", s.opponent_code], ["Best of", String(s.best_of)]], s.opponent_main);
     } else if (s.state === "cooldown") facts([["Until", fmtWhen(s.until).rel]]);
     else facts([]);
   }
