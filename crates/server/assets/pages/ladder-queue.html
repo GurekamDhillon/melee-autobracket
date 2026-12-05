@@ -1,0 +1,26 @@
+<p class="notice" id="status" role="status" hidden></p>
+<main id="main">
+  <h1>Ladder queue</h1>
+  <section id="link">
+    <h2>Your Slippi connect code</h2>
+    <p id="code-state"></p>
+    <input id="code" placeholder="ABCD#123" autocomplete="off" maxlength="12">
+    <button id="save-code" type="button">Save code</button>
+  </section>
+  <section id="queue">
+    <h2>Queue</h2>
+    <p id="queue-state"></p>
+    <button id="join" type="button">Join queue</button>
+    <button id="leave" type="button" hidden>Leave queue</button>
+  </section>
+  <section>
+    <h2>How a set works</h2>
+    <ol>
+      <li>Open Slippi Dolphin first, then in Slippi Launcher (Spectate page, Broadcast) start a
+        broadcast and paste the ladder's Spectator ID: the long ID, not a connect code.</li>
+      <li>When you are matched, play your opponent on Slippi Direct using their connect code.</li>
+      <li>Games are read from both players' broadcasts; nothing else to install or report.</li>
+    </ol>
+    <p>Ladder Spectator ID: <code id="spectator-id"></code></p>
+  </section>
+</main>

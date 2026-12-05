@@ -15,7 +15,7 @@ mod account;
 mod admin;
 mod admin_web;
 mod events;
-mod hooks;
+pub(crate) mod hooks;
 mod live;
 mod me;
 mod players;
@@ -26,7 +26,7 @@ mod sets;
 mod site;
 mod stream;
 mod verify_jobs;
-mod view;
+pub(crate) mod view;
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -80,6 +80,7 @@ pub fn router() -> Router<AppState> {
         .merge(me::router())
         .merge(setflow::router())
         .merge(site::router())
+        .merge(crate::ladder::routes::router())
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
 }

@@ -1,0 +1,519 @@
+//! The ladder: identity (Discord binding, members-only, connect-code proof), the queue,
+//! set tracking from broadcasts, ratings and result posts. The end-to-end test runs the whole
+//! path through the fake Slippi Launcher.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use autobracket_server::db::now_unix;
+use autobracket_server::ladder::{self, IngestOutcome, LadderConfig, OneSided};
+use autobracket_server::testkit::{TestApp, TestWeb};
+use base64::Engine;
+use hmac::{Hmac, Mac};
+use ladder_viewer::fake::FakeLauncher;
+use ladder_viewer::{Broadcast, Broadcaster};
+use replay::testkit::SlpBuilder;
+use replay::PlayerKind;
+use serde_json::{json, Value};
+use sha2::Sha256;
+
+const BF: u16 = 31;
+
+/// A game between TEST#001 (port 1, uid-1) and TEST#002 (port 2, uid-2) in online match
+/// `m`, game `n`, won by `winner` (1 or 2).
+fn game(m: &str, n: u32, winner: u8) -> SlpBuilder {
+    let (s1, s2) = if winner == 1 { (2, 0) } else { (0, 3) };
+    SlpBuilder::new()
+        .stage(BF)
+        .player(1, 20, PlayerKind::Human)
+        .player(2, 2, PlayerKind::Human)
+        .online(1, "Tester One", "TEST#001", "uid-1")
+        .online(2, "Tester Two", "TEST#002", "uid-2")
+        .match_id(m, n)
+        .seed(n)
+        .frame(-123, 1, 4, 0.0)
+        .frame(-123, 2, 4, 0.0)
+        .frame(4000, 1, s1, 40.0)
+        .frame(4000, 2, s2, 90.0)
+        .end(2, None)
+}
+
+fn bc(id: &str, code: &str, uid: &str) -> Broadcast {
+    Broadcast {
+        id: id.into(),
+        name: code.into(),
+        broadcaster: Broadcaster { name: code.into(), uid: uid.into() },
+    }
+}
+
+fn base_ladder() -> LadderConfig {
+    LadderConfig {
+        members_only: false,
+        ..LadderConfig::default()
+    }
+}
+
+/// Signs a Zitadel hook body as the test hook key does.
+async fn hook(app: &TestApp, path: &str, key: &str, body: &Value) -> reqwest::Response {
+    let body = body.to_string();
+    let t = now_unix();
+    let mut mac = Hmac::<Sha256>::new_from_slice(key.as_bytes()).unwrap();
+    mac.update(format!("{t}.{body}").as_bytes());
+    let sig = hex::encode(mac.finalize().into_bytes());
+    reqwest::Client::new()
+        .post(format!("{}{path}", app.url))
+        .header("zitadel-signature", format!("t={t},v1={sig}"))
+        .header("content-type", "application/json")
+        .body(body)
+        .send()
+        .await
+        .unwrap()
+}
+
+/// Signs in `sub`, binds Discord id `discord` through the token hook, returns the account id.
+async fn sign_in(app: &TestApp, sub: &str, discord: &str) -> i64 {
+    let me: Value = app.web(&TestWeb::player(sub)).get("/ladder/api/me").await.json().await.unwrap();
+    let id = me["account_id"].as_i64().unwrap();
+    let res = hook(
+        app,
+        "/hooks/zitadel/token",
+        "k-token",
+        &json!({
+            "user": {"id": sub},
+            "user_metadata": [{"key": "discord_id", "value": base64::engine::general_purpose::STANDARD.encode(discord)}],
+            "user_grants": [],
+        }),
+    )
+    .await;
+    let status = res.status();
+    assert_eq!(status, 200, "{}", res.text().await.unwrap());
+    id
+}
+
+async fn link(app: &TestApp, sub: &str, code: &str) -> u16 {
+    app.web(&TestWeb::player(sub))
+        .post_json("/ladder/api/link", &json!({"code": code}))
+        .await
+        .status()
+        .as_u16()
+}
+
+async fn join(app: &TestApp, sub: &str) -> reqwest::Response {
+    app.web(&TestWeb::player(sub))
+        .request(reqwest::Method::POST, "/ladder/api/queue", &[])
+        .send()
+        .await
+        .unwrap()
+}
+
+/// Two linked players paired into a set; returns (set id, account a, account b).
+async fn paired(app: &TestApp) -> (i64, i64, i64) {
+    let a = sign_in(app, "sub-1", "111").await;
+    let b = sign_in(app, "sub-2", "222").await;
+    assert_eq!(link(app, "sub-1", "test#001").await, 204);
+    assert_eq!(link(app, "sub-2", "TEST#002").await, 204);
+    assert_eq!(join(app, "sub-1").await.status(), 204);
+    assert_eq!(join(app, "sub-2").await.status(), 204);
+    let sets = ladder::queue::pair(&app.state, now_unix()).await.unwrap();
+    let id = match sets[..] {
+        [id] => id,
+        // The background tick paired them first.
+        [] => sqlx::query_scalar("SELECT id FROM ladder_sets ORDER BY id DESC LIMIT 1")
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap(),
+        _ => panic!("{sets:?}"),
+    };
+    (id, a, b)
+}
+
+async fn set_json(app: &TestApp, id: i64) -> Value {
+    reqwest::get(format!("{}/ladder/api/sets/{id}", app.url)).await.unwrap().json().await.unwrap()
+}
+
+#[tokio::test]
+async fn token_hook_binds_discord_and_members_only_gates_the_queue() {
+    let app = TestApp::spawn_identity(|cfg| {
+        cfg.ladder = Some(LadderConfig {
+            members_only: true,
+            discord: Some(autobracket_server::ladder::config::DiscordSection {
+                guild_id: "9".into(),
+                bot_token_file: "/nonexistent".into(),
+                member_role: None,
+                sync_secs: 100000,
+                api_base: "http://127.0.0.1:9".into(),
+            }),
+            ..LadderConfig::default()
+        });
+    })
+    .await;
+    let a = sign_in(&app, "sub-1", "111").await;
+    let discord: Option<String> = sqlx::query_scalar("SELECT discord_id FROM accounts WHERE id = ?")
+        .bind(a)
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(discord.as_deref(), Some("111"));
+    // Not a member yet: no linking, no queue.
+    assert_eq!(link(&app, "sub-1", "TEST#001").await, 403);
+    ladder::members::replace(&app.state, &["111".into()], now_unix()).await.unwrap();
+    assert_eq!(link(&app, "sub-1", "TEST#001").await, 204);
+    assert_eq!(join(&app, "sub-1").await.status(), 204);
+    // A bad hook signature is refused.
+    let res = hook(&app, "/hooks/zitadel/token", "wrong", &json!({})).await;
+    assert_eq!(res.status(), 400);
+}
+
+#[tokio::test]
+async fn member_sync_reads_the_guild_through_the_bot() {
+    let calls = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen = calls.clone();
+    let discord = axum::Router::new().route(
+        "/guilds/{g}/members",
+        axum::routing::get(move |headers: axum::http::HeaderMap| {
+            let seen = seen.clone();
+            async move {
+                seen.lock().unwrap().push(headers["authorization"].to_str().unwrap().to_string());
+                axum::Json(json!([
+                    {"user": {"id": "111"}, "roles": ["r1"]},
+                    {"user": {"id": "222"}, "roles": []},
+                    {"user": {"id": "333", "bot": true}, "roles": ["r1"]},
+                ]))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, discord).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let token = dir.path().join("bot-token");
+    std::fs::write(&token, "test-token\n").unwrap();
+    let app = TestApp::spawn_identity(|cfg| {
+        cfg.ladder = Some(LadderConfig {
+            discord: Some(autobracket_server::ladder::config::DiscordSection {
+                guild_id: "9".into(),
+                bot_token_file: token,
+                member_role: Some("r1".into()),
+                sync_secs: 100000,
+                api_base: format!("http://{addr}"),
+            }),
+            ..LadderConfig::default()
+        });
+    })
+    .await;
+    let n = ladder::members::sync_once(&app.state, &reqwest::Client::new()).await.unwrap();
+    assert_eq!(n, 1, "role filter and bots");
+    let ids: Vec<String> = sqlx::query_scalar("SELECT discord_id FROM ladder_members")
+        .fetch_all(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(ids, ["111"]);
+    assert_eq!(calls.lock().unwrap()[0], "Bot test-token");
+}
+
+#[tokio::test]
+async fn first_broadcast_proves_the_code_and_impostors_are_refused() {
+    let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(base_ladder())).await;
+    let (set, a, _) = paired(&app).await;
+    let now = now_unix();
+    let g1 = game("mode.direct-1", 1, 1).build();
+    let out = ladder::ingest(&app.state, Some(&bc("b1", "TEST#001", "uid-1")), &g1, now).await.unwrap();
+    assert!(matches!(out, IngestOutcome::Recorded { set_id, .. } if set_id == set), "{out:?}");
+    let uid: Option<String> = sqlx::query_scalar("SELECT slippi_uid FROM ladder_links WHERE account_id = ?")
+        .bind(a)
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(uid.as_deref(), Some("uid-1"));
+    // Another Slippi account broadcasting under the proven code is refused.
+    let out = ladder::ingest(&app.state, Some(&bc("bx", "TEST#001", "uid-evil")), &g1, now).await.unwrap();
+    assert!(matches!(out, IngestOutcome::Refused(_)), "{out:?}");
+    // A broadcast whose uid is not the game's uid for that code proves nothing.
+    let out = ladder::ingest(&app.state, Some(&bc("b2", "TEST#002", "uid-other")), &g1, now).await.unwrap();
+    assert!(matches!(out, IngestOutcome::Recorded { .. }), "{out:?}");
+    let verified: Option<i64> = sqlx::query_scalar("SELECT verified_at FROM ladder_links WHERE code = 'TEST#002'")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(verified, None);
+}
+
+#[tokio::test]
+async fn both_streams_count_a_game_and_a_set_rates_both_players() {
+    let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(base_ladder())).await;
+    let (set, a, b) = paired(&app).await;
+    let now = now_unix();
+    let (b1, b2) = (bc("b1", "TEST#001", "uid-1"), bc("b2", "TEST#002", "uid-2"));
+    for n in 1..=2 {
+        let g = game("mode.direct-7", n, 2).build();
+        let out = ladder::ingest(&app.state, Some(&b1), &g, now).await.unwrap();
+        assert!(matches!(&out, IngestOutcome::Recorded { state, .. } if state == "pending"), "{out:?}");
+        let out = ladder::ingest(&app.state, Some(&b2), &g, now).await.unwrap();
+        assert!(matches!(&out, IngestOutcome::Recorded { state, .. } if state == "counted"), "{out:?}");
+    }
+    let s = set_json(&app, set).await;
+    assert_eq!(s["state"], "done");
+    assert_eq!(s["wins"], json!([0, 2]));
+    assert_eq!(s["winner"], b);
+    let pa: Value = reqwest::get(format!("{}/ladder/api/players/{a}", app.url)).await.unwrap().json().await.unwrap();
+    let pb: Value = reqwest::get(format!("{}/ladder/api/players/{b}", app.url)).await.unwrap().json().await.unwrap();
+    assert!(pa["rating"].as_f64().unwrap() < 1500.0);
+    assert!(pb["rating"].as_f64().unwrap() > 1500.0);
+    assert_eq!(pb["provisional"], true);
+    assert_eq!(pb["history"].as_array().unwrap().len(), 1);
+    let posts: Vec<String> = sqlx::query_scalar("SELECT body FROM ladder_posts")
+        .fetch_all(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(posts.len(), 1);
+    assert!(posts[0].contains("beat") && posts[0].contains("2-0"), "{posts:?}");
+    let board: Value = reqwest::get(format!("{}/ladder/api/leaderboard", app.url)).await.unwrap().json().await.unwrap();
+    assert_eq!(board["players"][0]["account_id"], b);
+}
+
+#[tokio::test]
+async fn disagreeing_streams_hold_the_set_for_an_organiser() {
+    let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(base_ladder())).await;
+    let (set, _, _) = paired(&app).await;
+    let now = now_unix();
+    let honest = game("mode.direct-3", 1, 1).build();
+    let forged = game("mode.direct-3", 1, 2).build();
+    ladder::ingest(&app.state, Some(&bc("b1", "TEST#001", "uid-1")), &honest, now).await.unwrap();
+    let out = ladder::ingest(&app.state, Some(&bc("b2", "TEST#002", "uid-2")), &forged, now).await.unwrap();
+    assert!(matches!(&out, IngestOutcome::Recorded { state, .. } if state == "disputed"), "{out:?}");
+    assert_eq!(set_json(&app, set).await["state"], "disputed");
+    // An organiser decides.
+    let admin = app.web(&TestWeb::admin("sub-admin"));
+    let res = admin
+        .post_json(&format!("/ladder/api/admin/sets/{set}/resolve"), &json!({"outcome": "a"}))
+        .await;
+    assert_eq!(res.status(), 204);
+    let s = set_json(&app, set).await;
+    assert_eq!(s["state"], "done");
+    assert_eq!(s["reason"], "decided by an organiser");
+}
+
+#[tokio::test]
+async fn one_sided_games_wait_then_count_or_are_rejected() {
+    for (mode, expect) in [(OneSided::Wait, "counted"), (OneSided::Reject, "excluded"), (OneSided::Accept, "counted")] {
+        let app = TestApp::spawn_identity(|cfg| {
+            cfg.ladder = Some(LadderConfig { one_sided: mode, one_sided_wait_secs: 300, ..base_ladder() })
+        })
+        .await;
+        let (set, _, _) = paired(&app).await;
+        let now = now_unix();
+        let g = game("mode.direct-4", 1, 1).build();
+        let out = ladder::ingest(&app.state, Some(&bc("b1", "TEST#001", "uid-1")), &g, now).await.unwrap();
+        let first = if mode == OneSided::Accept { "counted" } else { "pending" };
+        assert!(matches!(&out, IngestOutcome::Recorded { state, .. } if state == first), "{mode:?} {out:?}");
+        ladder::tick(&app.state, now + 301).await.unwrap();
+        let s = set_json(&app, set).await;
+        assert_eq!(s["games"][0]["state"], expect, "{mode:?}");
+    }
+}
+
+#[tokio::test]
+async fn ruleset_and_disconnects_exclude_games_with_reasons() {
+    let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(base_ladder())).await;
+    let (set, _, _) = paired(&app).await;
+    let now = now_unix();
+    let b1 = bc("b1", "TEST#001", "uid-1");
+    let cases = [
+        game("mode.direct-5", 1, 1).stage(1).build(),          // not a ladder stage
+        game("mode.direct-5", 2, 1).stocks(3).build(),         // not 4 stocks
+        game("mode.direct-5", 3, 1).end(7, None).build(),      // no contest
+        {
+            // A disconnect: no Game End.
+            SlpBuilder::new()
+                .stage(BF)
+                .player(1, 20, PlayerKind::Human)
+                .player(2, 2, PlayerKind::Human)
+                .online(1, "One", "TEST#001", "uid-1")
+                .online(2, "Two", "TEST#002", "uid-2")
+                .match_id("mode.direct-5", 4)
+                .frame(900, 1, 4, 10.0)
+                .frame(900, 2, 4, 20.0)
+                .build()
+        },
+    ];
+    for g in &cases {
+        let out = ladder::ingest(&app.state, Some(&b1), g, now).await.unwrap();
+        assert!(matches!(&out, IngestOutcome::Recorded { state, .. } if state == "excluded"), "{out:?}");
+    }
+    let s = set_json(&app, set).await;
+    let reasons: Vec<&str> = s["games"].as_array().unwrap().iter().map(|g| g["reason"].as_str().unwrap()).collect();
+    assert!(reasons[0].contains("stage"), "{reasons:?}");
+    assert!(reasons[1].contains("stock"), "{reasons:?}");
+    assert!(reasons[2].contains("no contest"), "{reasons:?}");
+    assert!(reasons[3].contains("did not finish"), "{reasons:?}");
+    assert_eq!(s["state"], "active");
+    // LRAS counts as the quitter's loss.
+    let g = game("mode.direct-5", 5, 1).end(7, Some(2)).build();
+    let out = ladder::ingest(&app.state, Some(&b1), &g, now).await.unwrap();
+    assert!(matches!(&out, IngestOutcome::Recorded { state, .. } if state == "pending"), "{out:?}");
+    // A game between other codes, or offline, is not a ladder game.
+    let offline = SlpBuilder::new().player(1, 2, PlayerKind::Human).player(2, 20, PlayerKind::Cpu).end(2, None).build();
+    let out = ladder::ingest(&app.state, Some(&b1), &offline, now).await.unwrap();
+    assert!(matches!(out, IngestOutcome::Ignored(_)), "{out:?}");
+}
+
+#[tokio::test]
+async fn no_show_voids_the_set_and_cools_down_the_missing_player() {
+    let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(base_ladder())).await;
+    let (set, _, b) = paired(&app).await;
+    app.state.ladder.set_broadcasts(vec![bc("b1", "TEST#001", "uid-1")]);
+    let now = now_unix();
+    ladder::tick(&app.state, now + 601).await.unwrap();
+    let s = set_json(&app, set).await;
+    assert_eq!(s["state"], "void");
+    assert!(s["reason"].as_str().unwrap().starts_with("no-show"));
+    let until: i64 = sqlx::query_scalar("SELECT until FROM ladder_cooldowns WHERE account_id = ?")
+        .bind(b)
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert!(until > now + 601);
+    let res = join(&app, "sub-2").await;
+    assert_eq!(res.status(), 409);
+    assert_eq!(join(&app, "sub-1").await.status(), 204);
+}
+
+#[tokio::test]
+async fn pairing_waits_for_the_window_to_cover_the_gap() {
+    let app = TestApp::spawn_identity(|cfg| {
+        cfg.ladder = Some(LadderConfig {
+            window_base: 100.0,
+            window_per_sec: 10.0,
+            window_max: 1000.0,
+            ..base_ladder()
+        })
+    })
+    .await;
+    let a = sign_in(&app, "sub-1", "111").await;
+    let b = sign_in(&app, "sub-2", "222").await;
+    link(&app, "sub-1", "TEST#001").await;
+    link(&app, "sub-2", "TEST#002").await;
+    let now = now_unix();
+    let mut conn = app.state.db.acquire().await.unwrap();
+    let season = ladder::current_season(&mut conn, now).await.unwrap();
+    for (acc, r) in [(a, 1500.0), (b, 1800.0)] {
+        sqlx::query("INSERT INTO ladder_ratings (account_id, season_id, rating, rd, vol, rated_at) VALUES (?, ?, ?, 60, 0.06, ?)")
+            .bind(acc).bind(season).bind(r).bind(now)
+            .execute(&mut *conn).await.unwrap();
+    }
+    drop(conn);
+    // Queue directly with a known join time (the background tick uses the real clock).
+    for acc in [a, b] {
+        sqlx::query("INSERT INTO ladder_queue (account_id, joined_at) VALUES (?, ?)")
+            .bind(acc).bind(now + 1000)
+            .execute(&app.state.db).await.unwrap();
+    }
+    assert!(ladder::queue::pair(&app.state, now + 1000 + 10).await.unwrap().is_empty(), "gap 300 > window 200");
+    let sets = ladder::queue::pair(&app.state, now + 1000 + 25).await.unwrap();
+    assert_eq!(sets.len(), 1, "window 350 covers 300");
+    let status: Value = app.web(&TestWeb::player("sub-1")).get("/ladder/api/queue").await.json().await.unwrap();
+    assert_eq!(status["state"], "matched");
+    assert_eq!(status["opponent_code"], "TEST#002");
+}
+
+#[tokio::test]
+async fn ladder_routes_are_404_when_off() {
+    let app = TestApp::spawn(|_| {}).await;
+    let res = reqwest::get(format!("{}/ladder/api/leaderboard", app.url)).await.unwrap();
+    assert_eq!(res.status(), 404);
+}
+
+/// End to end: the fake Slippi Launcher plays both players' broadcasts of a best-of-3; the
+/// server's viewer picks them up, the set is recorded, ratings move and the result is posted
+/// to the (fake) Discord webhook.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn end_to_end_fake_launcher_to_discord_post() {
+    // Fake Discord webhook.
+    let posted = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let sink = posted.clone();
+    let hook_app = axum::Router::new().route(
+        "/api/webhooks/1/x",
+        axum::routing::post(move |axum::Json(v): axum::Json<Value>| {
+            let sink = sink.clone();
+            async move {
+                sink.lock().unwrap().push(v);
+                axum::http::StatusCode::NO_CONTENT
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let hook_addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, hook_app).await.unwrap() });
+
+    let dir = tempfile::tempdir().unwrap();
+    let launcher = FakeLauncher::start(0, dir.path().join("Spectate")).await.unwrap();
+    let webhook_file = dir.path().join("webhook-url");
+    std::fs::write(&webhook_file, format!("http://{hook_addr}/api/webhooks/1/x")).unwrap();
+    let (url, spectate) = (launcher.url(), launcher.spectate_dir().to_path_buf());
+    let app = TestApp::spawn_identity(move |cfg| {
+        cfg.ladder = Some(LadderConfig {
+            viewer: Some(autobracket_server::ladder::config::ViewerSection {
+                url,
+                spectate_dir: Some(spectate),
+                max_watching: 8,
+                linked_only: true,
+            }),
+            webhook_url_file: Some(webhook_file),
+            webhook_url_prefix: format!("http://{hook_addr}/api/webhooks/"),
+            ..base_ladder()
+        })
+    })
+    .await;
+    let (set, a, b) = paired(&app).await;
+
+    // Both players broadcast to the ladder account; player 1 wins 2-1.
+    launcher.add_broadcast("b1", "TEST#001", "TEST#001", "uid-1");
+    launcher.add_broadcast("b2", "TEST#002", "TEST#002", "uid-2");
+    for (n, w) in [(1, 1), (2, 2), (3, 1)] {
+        let g = game("mode.direct-e2e", n, w).build();
+        launcher.queue_game("b1", g.clone());
+        launcher.queue_game("b2", g);
+    }
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let s = set_json(&app, set).await;
+        if s["state"] == "done" {
+            assert_eq!(s["wins"], json!([2, 1]));
+            assert_eq!(s["winner"], a);
+            for g in s["games"].as_array().unwrap() {
+                assert_eq!(g["seen_a"], true);
+                assert_eq!(g["seen_b"], true);
+                assert_eq!(g["state"], "counted");
+            }
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "set not done: {s}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // Both codes proven by their broadcasts.
+    let proven: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ladder_links WHERE slippi_uid IS NOT NULL")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(proven, 2);
+    let pa: Value = reqwest::get(format!("{}/ladder/api/players/{a}", app.url)).await.unwrap().json().await.unwrap();
+    let pb: Value = reqwest::get(format!("{}/ladder/api/players/{b}", app.url)).await.unwrap().json().await.unwrap();
+    assert!(pa["rating"].as_f64().unwrap() > 1500.0 && pb["rating"].as_f64().unwrap() < 1500.0);
+    // The result post reaches the webhook.
+    loop {
+        if let Some(v) = posted.lock().unwrap().first().cloned() {
+            let text = v["content"].as_str().unwrap().to_string();
+            assert!(text.contains("beat") && text.contains("2-1"), "{text}");
+            assert_eq!(v["allowed_mentions"], json!({"parse": []}));
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "no post");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // The pages are served.
+    for page in ["/ladder", "/ladder/queue", &format!("/ladder/players/{a}"), &format!("/ladder/sets/{set}")] {
+        let res = reqwest::get(format!("{}{page}", app.url)).await.unwrap();
+        assert_eq!(res.status(), 200, "{page}");
+    }
+}

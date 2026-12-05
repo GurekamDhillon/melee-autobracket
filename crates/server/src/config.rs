@@ -86,6 +86,9 @@ pub struct Config {
     /// Who runs this server, for the privacy and terms pages.
     #[serde(default)]
     pub site: SiteConfig,
+    /// The rated quick-queue ladder (docs/ladder.md). Absent: off, its routes are 404.
+    #[serde(default)]
+    pub ladder: Option<crate::ladder::LadderConfig>,
 }
 
 /// The `[identity]` table. Secrets (`proxy_secret`, the hook keys) never appear in `Debug`.
@@ -331,6 +334,7 @@ impl Config {
             live_relay: true,
             identity: None,
             site: SiteConfig::default(),
+            ladder: None,
         }
     }
 
@@ -348,6 +352,12 @@ impl Config {
 
     /// Rejects values the server cannot run with, naming the offending field.
     pub fn validate(&self) -> anyhow::Result<()> {
+        if let Some(l) = &self.ladder {
+            l.validate()?;
+            if l.members_only && self.identity.is_none() {
+                bail!("ladder.members_only needs [identity] (Discord sign-in)");
+            }
+        }
         if let Err(e) = self.ruleset.validate() {
             bail!("ruleset.{e}");
         }

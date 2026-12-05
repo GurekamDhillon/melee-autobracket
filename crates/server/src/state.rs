@@ -31,6 +31,10 @@ pub struct AppState {
     pub peer_only_alarm: Arc<AtomicBool>,
     /// The live relay's streams (display only; never read for results).
     pub live: Arc<crate::live::LiveHub>,
+    /// The ladder's in-memory state (who is broadcasting, linked codes).
+    pub ladder: Arc<crate::ladder::Runtime>,
+    /// Zitadel hook signatures already used.
+    pub hook_seen: Arc<crate::routes::hooks::HookReplayCache>,
     /// `cfg.trusted_proxies`, parsed: the reverse proxies whose identity headers are read.
     pub trusted: Arc<[Cidr]>,
     /// The identity provider's signing keys (used only with `cfg.identity`).

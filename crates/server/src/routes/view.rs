@@ -96,6 +96,30 @@ const SOURCES: &[(&str, &str, &str, &str)] = &[
         include_str!("../../assets/pages/terms.html"),
         include_str!("../../assets/pages/terms.js"),
     ),
+    (
+        "ladder",
+        "Ladder",
+        include_str!("../../assets/pages/ladder.html"),
+        include_str!("../../assets/pages/ladder.js"),
+    ),
+    (
+        "ladder-queue",
+        "Ladder queue",
+        include_str!("../../assets/pages/ladder-queue.html"),
+        include_str!("../../assets/pages/ladder-queue.js"),
+    ),
+    (
+        "ladder-player",
+        "Ladder player",
+        include_str!("../../assets/pages/ladder-player.html"),
+        include_str!("../../assets/pages/ladder-player.js"),
+    ),
+    (
+        "ladder-set",
+        "Ladder set",
+        include_str!("../../assets/pages/ladder-set.html"),
+        include_str!("../../assets/pages/ladder-set.js"),
+    ),
 ];
 
 /// A finished page and the policy that pins its inline blocks.

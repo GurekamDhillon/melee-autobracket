@@ -1,0 +1,492 @@
+//! A finished game from a broadcast: whose stream it came from, which set it belongs to, the
+//! ruleset check, matching the two players' copies, and counting.
+
+use ladder_viewer::Broadcast;
+use replay::{PlayerKind, ReplayFacts};
+use sha2::{Digest, Sha256};
+use sqlx::SqliteConnection;
+
+use super::{broadcast_code, LadderConfig, OneSided};
+use crate::db::begin_write;
+use crate::state::AppState;
+
+/// What [`ingest`] did with a game.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum IngestOutcome {
+    /// Not a ladder game (not two linked players in an active set, offline, unreadable).
+    Ignored(String),
+    /// The broadcast is not who it claims (another uid holds the code).
+    Refused(String),
+    /// Recorded as game `game_id` of set `set_id`, now in `state`.
+    Recorded {
+        set_id: i64,
+        game_id: i64,
+        state: String,
+    },
+}
+
+/// The side of a set a stream belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Side {
+    A,
+    B,
+    Unknown,
+}
+
+/// Records a finished game. `broadcast` is the stream it came from (`None`: a file found after
+/// a reconnect, stream unknown).
+pub async fn ingest(
+    state: &AppState,
+    broadcast: Option<&Broadcast>,
+    bytes: &[u8],
+    now: i64,
+) -> Result<IngestOutcome, sqlx::Error> {
+    let Some(cfg) = state.cfg.ladder.as_ref() else {
+        return Ok(IngestOutcome::Ignored("ladder off".into()));
+    };
+    let facts = match replay::parse(bytes) {
+        Ok(f) => f,
+        Err(e) => return Ok(IngestOutcome::Ignored(format!("unreadable replay: {e}"))),
+    };
+    let mut tx = begin_write(&state.db).await?;
+
+    // 1. Whose stream: the account whose linked code names the broadcast. The first broadcast
+    // whose broadcaster uid is the uid the game itself records for that code proves ownership.
+    let mut source: Option<i64> = None;
+    if let Some(b) = broadcast {
+        match stream_owner(&mut tx, b, &facts, now).await? {
+            Ok(acc) => source = acc,
+            Err(refusal) => {
+                tx.commit().await?;
+                tracing::warn!(%refusal, "ladder broadcast refused");
+                return Ok(IngestOutcome::Refused(refusal));
+            }
+        }
+    }
+
+    // 2. Which set: the two connect codes in the game.
+    let codes = game_codes(&facts);
+    let [(port_x, code_x), (port_y, code_y)] = match &codes[..] {
+        [x, y] => [x.clone(), y.clone()],
+        _ => {
+            return Ok(IngestOutcome::Ignored(
+                "not a two-player online game with connect codes".into(),
+            ))
+        }
+    };
+    let set: Option<(i64, i64, i64, String, String)> = sqlx::query_as(
+        "SELECT id, a, b, code_a, code_b FROM ladder_sets
+         WHERE state = 'active' AND ((code_a = ? AND code_b = ?) OR (code_a = ? AND code_b = ?))
+         ORDER BY id DESC LIMIT 1",
+    )
+    .bind(&code_x)
+    .bind(&code_y)
+    .bind(&code_y)
+    .bind(&code_x)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((set_id, a, b, code_a, _code_b)) = set else {
+        return Ok(IngestOutcome::Ignored("no active set between these codes".into()));
+    };
+    let side = match source {
+        Some(acc) if acc == a => Side::A,
+        Some(acc) if acc == b => Side::B,
+        Some(_) => {
+            return Ok(IngestOutcome::Ignored(
+                "the broadcaster is not a player of this set".into(),
+            ))
+        }
+        None => Side::Unknown,
+    };
+    let (port_a, port_b) = if code_x == code_a {
+        (port_x, port_y)
+    } else {
+        (port_y, port_x)
+    };
+
+    // The uids in the game must be the proven uids of the set's codes.
+    for (acc, port) in [(a, port_a), (b, port_b)] {
+        let uid: Option<String> =
+            sqlx::query_scalar("SELECT slippi_uid FROM ladder_links WHERE account_id = ?")
+                .bind(acc)
+                .fetch_optional(&mut *tx)
+                .await?
+                .flatten();
+        let in_game = facts
+            .online
+            .iter()
+            .find(|o| o.port == port)
+            .map(|o| o.uid.as_str())
+            .unwrap_or("");
+        if let Some(uid) = uid {
+            if !in_game.is_empty() && in_game != uid {
+                return Ok(IngestOutcome::Refused(format!(
+                    "set {set_id}: a game uid does not match the linked code's uid"
+                )));
+            }
+        }
+    }
+
+    // 3. The game's facts from side a's point of view, and the ruleset check.
+    let char_of = |port| {
+        facts
+            .players
+            .iter()
+            .find(|p| p.port == port)
+            .map_or(0, |p| i64::from(p.character))
+    };
+    let final_of = |port| facts.finals.iter().find(|f| f.port == port).map(|f| i64::from(f.stocks));
+    let winner_side = winner(cfg, &facts).map(|p| i64::from(p != port_a));
+    let excluded = rule_check(cfg, &facts).err();
+    let key = game_key(&facts, port_a, port_b);
+    let sha = hex::encode(Sha256::digest(bytes));
+    let client = client_hint(bytes, &facts);
+    store_replay(state, set_id, &sha, bytes);
+
+    let existing: Option<(i64, String, Option<i64>, Option<i64>, Option<i64>, i64)> =
+        sqlx::query_as(
+            "SELECT id, state, winner_side, stocks_a, stocks_b, stage FROM ladder_games
+             WHERE set_id = ? AND game_key = ?",
+        )
+        .bind(set_id)
+        .bind(&key)
+        .fetch_optional(&mut *tx)
+        .await?;
+    let seen = (
+        i64::from(side == Side::A),
+        i64::from(side == Side::B),
+        i64::from(side == Side::Unknown),
+    );
+    let game_id = match existing {
+        Some((id, game_state, w, sa, sb, stage)) => {
+            sqlx::query(
+                "UPDATE ladder_games SET seen_a = MAX(seen_a, ?), seen_b = MAX(seen_b, ?),
+                     seen_other = MAX(seen_other, ?) WHERE id = ?",
+            )
+            .bind(seen.0)
+            .bind(seen.1)
+            .bind(seen.2)
+            .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            // Cross-check: both copies must tell the same game.
+            let same = w == winner_side
+                && sa == final_of(port_a)
+                && sb == final_of(port_b)
+                && stage == i64::from(facts.stage);
+            if !same && game_state != "disputed" {
+                sqlx::query(
+                    "UPDATE ladder_games SET state = 'disputed',
+                         reason = 'the two players'' broadcasts disagree on this game'
+                     WHERE id = ?",
+                )
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+                sqlx::query(
+                    "UPDATE ladder_sets SET state = 'disputed',
+                         reason = 'the two players'' broadcasts disagree; an organiser decides'
+                     WHERE id = ? AND state = 'active'",
+                )
+                .bind(set_id)
+                .execute(&mut *tx)
+                .await?;
+                super::posts::queue(&mut tx, &format!("Ladder set {set_id}: broadcasts disagree, held for an organiser."), now).await?;
+            }
+            id
+        }
+        None => {
+            let (state_txt, reason) = match &excluded {
+                Some(r) => ("excluded", Some(r.clone())),
+                None => ("pending", None),
+            };
+            sqlx::query_scalar(
+                "INSERT INTO ladder_games (set_id, game_key, state, reason, seen_a, seen_b,
+                     seen_other, first_seen_at, stage, char_a, char_b, winner_side, stocks_a,
+                     stocks_b, end_method, last_frame, client, replay_sha256)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+            )
+            .bind(set_id)
+            .bind(&key)
+            .bind(state_txt)
+            .bind(reason)
+            .bind(seen.0)
+            .bind(seen.1)
+            .bind(seen.2)
+            .bind(now)
+            .bind(i64::from(facts.stage))
+            .bind(char_of(port_a))
+            .bind(char_of(port_b))
+            .bind(winner_side)
+            .bind(final_of(port_a))
+            .bind(final_of(port_b))
+            .bind(facts.end.as_ref().map(|e| i64::from(e.method)))
+            .bind(i64::from(facts.last_frame))
+            .bind(&client)
+            .bind(&sha)
+            .fetch_one(&mut *tx)
+            .await?
+        }
+    };
+    sqlx::query("UPDATE ladder_sets SET last_activity_at = ? WHERE id = ?")
+        .bind(now)
+        .bind(set_id)
+        .execute(&mut *tx)
+        .await?;
+    settle(&mut tx, cfg, set_id, now).await?;
+    let game_state: String = sqlx::query_scalar("SELECT state FROM ladder_games WHERE id = ?")
+        .bind(game_id)
+        .fetch_one(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(IngestOutcome::Recorded {
+        set_id,
+        game_id,
+        state: game_state,
+    })
+}
+
+/// The account a broadcast belongs to, proving the code on first sight. `Ok(None)`: no linked
+/// account (the game may still be a ladder game, from an unknown stream). `Err`: refused.
+async fn stream_owner(
+    conn: &mut SqliteConnection,
+    b: &Broadcast,
+    facts: &ReplayFacts,
+    now: i64,
+) -> Result<Result<Option<i64>, String>, sqlx::Error> {
+    // A proven uid identifies the stream whatever it is named.
+    let by_uid: Option<i64> = sqlx::query_scalar(
+        "SELECT account_id FROM ladder_links WHERE slippi_uid = ?",
+    )
+    .bind(&b.broadcaster.uid)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if by_uid.is_some() {
+        return Ok(Ok(by_uid));
+    }
+    let Some(code) = broadcast_code(b) else {
+        return Ok(Ok(None));
+    };
+    let link: Option<(i64, Option<String>)> =
+        sqlx::query_as("SELECT account_id, slippi_uid FROM ladder_links WHERE code = ?")
+            .bind(&code)
+            .fetch_optional(&mut *conn)
+            .await?;
+    let Some((account, proven)) = link else {
+        return Ok(Ok(None));
+    };
+    if proven.is_some() {
+        // The code is proven by another uid.
+        return Ok(Err(format!(
+            "a broadcast named {code} comes from a uid other than the code's proven one"
+        )));
+    }
+    // Proof: the game records this code with the broadcaster's uid (Slippi 3.11+), or, for an
+    // older game with no uid, at least the code itself.
+    let in_game = facts
+        .online
+        .iter()
+        .find(|o| replay::normalize_code(&o.code).as_deref() == Some(code.as_str()));
+    let proven_now = match in_game {
+        Some(o) if !o.uid.is_empty() => o.uid == b.broadcaster.uid,
+        Some(_) => true,
+        None => false,
+    };
+    if !proven_now {
+        return Ok(Ok(None));
+    }
+    let done = sqlx::query(
+        "UPDATE ladder_links SET slippi_uid = ?, verified_at = ?
+         WHERE account_id = ? AND slippi_uid IS NULL",
+    )
+    .bind(&b.broadcaster.uid)
+    .bind(now)
+    .bind(account)
+    .execute(&mut *conn)
+    .await;
+    match done {
+        Ok(_) => {
+            tracing::info!(account, "ladder connect code proven by broadcast");
+            Ok(Ok(Some(account)))
+        }
+        Err(sqlx::Error::Database(e)) if e.is_unique_violation() => Ok(Err(
+            "this Slippi account already proved another connect code".into(),
+        )),
+        Err(e) => Err(e),
+    }
+}
+
+/// `(port, normalised code)` of the two human players: Game Start codes, else metadata codes.
+fn game_codes(f: &ReplayFacts) -> Vec<(u8, String)> {
+    let humans: Vec<u8> = f
+        .players
+        .iter()
+        .filter(|p| p.kind == PlayerKind::Human)
+        .map(|p| p.port)
+        .collect();
+    if humans.len() != 2 || f.players.len() != 2 {
+        return Vec::new();
+    }
+    humans
+        .into_iter()
+        .filter_map(|port| {
+            let from_start = f
+                .online
+                .iter()
+                .find(|o| o.port == port)
+                .and_then(|o| replay::normalize_code(&o.code));
+            let from_meta = f.codes.iter().find(|(p, _)| *p == port).map(|(_, c)| c.clone());
+            from_start.or(from_meta).map(|c| (port, c))
+        })
+        .collect()
+}
+
+/// The winning port, with LRAS treated per `lras_is_loss`.
+fn winner(cfg: &LadderConfig, f: &ReplayFacts) -> Option<u8> {
+    match f.end.as_ref() {
+        Some(e) if e.method == 7 && !cfg.lras_is_loss => None,
+        _ => replay::winner_port(f),
+    }
+}
+
+/// The ruleset check: what normal Slippi netplay produces passes (Gecko codes, UCF and the
+/// stock netplay settings are not checked).
+fn rule_check(cfg: &LadderConfig, f: &ReplayFacts) -> Result<(), String> {
+    if f.is_teams {
+        return Err("teams game".into());
+    }
+    if !cfg.legal_stages.contains(&f.stage) {
+        return Err(format!("stage {} is not a ladder stage", f.stage));
+    }
+    if f.players.iter().any(|p| p.start_stocks != cfg.stocks) {
+        return Err(format!("not a {}-stock game", cfg.stocks));
+    }
+    if f.timer_secs != cfg.timer_secs {
+        return Err(format!("timer is not {} seconds", cfg.timer_secs));
+    }
+    let Some(end) = &f.end else {
+        return Err("the game did not finish (disconnect?); replay it".into());
+    };
+    if end.method == 7 && (end.lras_initiator.is_none() || !cfg.lras_is_loss) {
+        return Err("no contest; replay it".into());
+    }
+    if winner(cfg, f).is_none() {
+        return Err("no winner (a tie); replay it".into());
+    }
+    Ok(())
+}
+
+/// Matches the two players' copies of one game: the online match id and game number (Slippi
+/// 3.14+), else the seed and setup.
+fn game_key(f: &ReplayFacts, port_a: u8, port_b: u8) -> String {
+    match (&f.match_id, f.game_number) {
+        (Some(m), Some(n)) => format!("m:{m}#{n}"),
+        _ => {
+            let ch = |port| f.players.iter().find(|p| p.port == port).map_or(0, |p| p.character);
+            format!("s:{:08x}:{}:{}:{}", f.random_seed, f.stage, ch(port_a), ch(port_b))
+        }
+    }
+}
+
+/// What the file says about the client that wrote it. Broadcast copies are written by the
+/// watching Launcher, which writes the metadata, so this is usually only `slippi-stream`;
+/// our engine's own exports carry a marker.
+fn client_hint(bytes: &[u8], f: &ReplayFacts) -> String {
+    if replay::metadata_has_key(bytes, "gameplayCodes") {
+        return "gd-rust".into();
+    }
+    let gecko = f.gecko_sha256.as_deref().map_or("none", |g| &g[..8]);
+    format!("slippi-stream (gecko {gecko})")
+}
+
+/// Keeps the copy under `<replay_dir>/ladder/<set>/<sha>.slp` (best effort).
+fn store_replay(state: &AppState, set_id: i64, sha: &str, bytes: &[u8]) {
+    let dir = state.cfg.replay_dir.join("ladder").join(set_id.to_string());
+    let path = dir.join(format!("{sha}.slp"));
+    if path.exists() {
+        return;
+    }
+    if let Err(e) = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, bytes)) {
+        tracing::warn!(error = %e, "storing a ladder replay failed");
+    }
+}
+
+/// Counts pending games that may count and finishes the set when someone has enough wins.
+pub(crate) async fn settle(
+    conn: &mut SqliteConnection,
+    cfg: &LadderConfig,
+    set_id: i64,
+    now: i64,
+) -> Result<(), sqlx::Error> {
+    let set_state: String = sqlx::query_scalar("SELECT state FROM ladder_sets WHERE id = ?")
+        .bind(set_id)
+        .fetch_one(&mut *conn)
+        .await?;
+    if set_state != "active" {
+        return Ok(());
+    }
+    let pending: Vec<(i64, i64, i64, i64)> = sqlx::query_as(
+        "SELECT id, seen_a, seen_b, first_seen_at FROM ladder_games
+         WHERE set_id = ? AND state = 'pending' ORDER BY first_seen_at, id",
+    )
+    .bind(set_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    for (id, seen_a, seen_b, first) in pending {
+        let both = seen_a == 1 && seen_b == 1;
+        let waited = now - first >= cfg.one_sided_wait_secs;
+        let verdict = if both {
+            Some(("counted", None))
+        } else {
+            match cfg.one_sided {
+                OneSided::Accept => Some(("counted", Some("one player's broadcast only"))),
+                OneSided::Wait if waited => Some(("counted", Some("one player's broadcast only"))),
+                OneSided::Reject if waited => Some((
+                    "excluded",
+                    Some("only one player's broadcast showed this game; replay it"),
+                )),
+                _ => None,
+            }
+        };
+        if let Some((st, reason)) = verdict {
+            sqlx::query("UPDATE ladder_games SET state = ?, reason = ? WHERE id = ?")
+                .bind(st)
+                .bind(reason)
+                .bind(id)
+                .execute(&mut *conn)
+                .await?;
+        }
+    }
+    // Number counted games in order and total the wins.
+    let counted: Vec<(i64, Option<i64>)> = sqlx::query_as(
+        "SELECT id, winner_side FROM ladder_games WHERE set_id = ? AND state = 'counted'
+         ORDER BY first_seen_at, id",
+    )
+    .bind(set_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    let (mut wa, mut wb) = (0i64, 0i64);
+    for (n, (id, w)) in counted.iter().enumerate() {
+        sqlx::query("UPDATE ladder_games SET game_no = ? WHERE id = ?")
+            .bind(i64::try_from(n).unwrap_or(0) + 1)
+            .bind(id)
+            .execute(&mut *conn)
+            .await?;
+        match w {
+            Some(0) => wa += 1,
+            Some(1) => wb += 1,
+            _ => {}
+        }
+    }
+    sqlx::query("UPDATE ladder_sets SET wins_a = ?, wins_b = ? WHERE id = ?")
+        .bind(wa)
+        .bind(wb)
+        .bind(set_id)
+        .execute(&mut *conn)
+        .await?;
+    let need = cfg.wins_needed();
+    if wa >= need || wb >= need {
+        super::rating::finish_set(conn, cfg, set_id, wa >= need, now).await?;
+    }
+    Ok(())
+}

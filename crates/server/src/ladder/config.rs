@@ -1,0 +1,246 @@
+//! The `[ladder]` table.
+
+use std::path::PathBuf;
+
+use anyhow::bail;
+use serde::Deserialize;
+
+/// What to do with a game only one player's broadcast delivered.
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum OneSided {
+    /// Count it at once.
+    Accept,
+    /// Wait `one_sided_wait_secs` for the other stream, then count it (the default; how
+    /// broadcast-tracked ladders usually treat a player whose broadcast dropped).
+    #[default]
+    Wait,
+    /// Never count it; after the wait it is excluded and the players replay it.
+    Reject,
+}
+
+#[derive(Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct LadderConfig {
+    /// The ladder site's public origin, for links in posts (e.g. `https://melee.rs`).
+    #[serde(default = "default_site")]
+    pub site: String,
+    /// The ladder Slippi account's Spectator ID, shown to players (they broadcast to it).
+    #[serde(default)]
+    pub spectator_id: Option<String>,
+    /// Games to win a set: best of `best_of`.
+    #[serde(default = "default_best_of")]
+    pub best_of: u8,
+    /// Stage ids a game may be played on (Game Start stage ids).
+    #[serde(default = "default_stages")]
+    pub legal_stages: Vec<u16>,
+    #[serde(default = "default_stocks")]
+    pub stocks: u8,
+    #[serde(default = "default_timer")]
+    pub timer_secs: u32,
+    /// Whether a game a player quit out of (LRAS) counts as that player's loss.
+    #[serde(default = "default_true")]
+    pub lras_is_loss: bool,
+    #[serde(default)]
+    pub one_sided: OneSided,
+    #[serde(default = "default_one_sided_wait")]
+    pub one_sided_wait_secs: i64,
+    /// A set with no game seen this long after pairing is void (no-show).
+    #[serde(default = "default_no_show")]
+    pub no_show_secs: i64,
+    /// An active set with no new game this long is void (abandoned).
+    #[serde(default = "default_idle")]
+    pub idle_secs: i64,
+    /// How long a player who did not show (not broadcasting while the opponent was) may not
+    /// queue.
+    #[serde(default = "default_cooldown")]
+    pub no_show_cooldown_secs: i64,
+    /// Matchmaking: the rating window starts at `window_base` and widens by `window_per_sec`
+    /// for every second waited, up to `window_max`.
+    #[serde(default = "default_window_base")]
+    pub window_base: f64,
+    #[serde(default = "default_window_per_sec")]
+    pub window_per_sec: f64,
+    #[serde(default = "default_window_max")]
+    pub window_max: f64,
+    /// A rating is provisional until this many rated sets.
+    #[serde(default = "default_provisional")]
+    pub provisional_sets: i64,
+    /// Glicko-2 rating period length; deviation grows per idle period.
+    #[serde(default = "default_period_days")]
+    pub period_days: f64,
+    #[serde(default = "default_tau")]
+    pub tau: f64,
+    /// Only members of the Discord server (`[ladder.discord]`) may queue.
+    #[serde(default = "default_true")]
+    pub members_only: bool,
+    #[serde(default)]
+    pub viewer: Option<ViewerSection>,
+    #[serde(default)]
+    pub discord: Option<DiscordSection>,
+    /// A file holding the Discord webhook URL for result posts (kept out of the config, never
+    /// logged). Absent: posts are stored but not sent.
+    #[serde(default)]
+    pub webhook_url_file: Option<PathBuf>,
+    /// Where the webhook's URL must point (tests use a local one).
+    #[serde(default = "default_webhook_prefix")]
+    pub webhook_url_prefix: String,
+}
+
+/// `[ladder.viewer]`: the local Slippi Launcher's Spectate Remote Control.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ViewerSection {
+    /// `ws://127.0.0.1:49809` by default (loopback only).
+    #[serde(default = "default_viewer_url")]
+    pub url: String,
+    /// The Launcher's spectate folder; absent: learned from the Launcher.
+    #[serde(default)]
+    pub spectate_dir: Option<PathBuf>,
+    #[serde(default = "default_max_watching")]
+    pub max_watching: usize,
+    /// Only watch broadcasts whose name is a linked connect code (fewer playback Dolphins).
+    /// Off: watch everything offered.
+    #[serde(default = "default_true")]
+    pub linked_only: bool,
+}
+
+/// `[ladder.discord]`: membership from the ladder's Discord server via our bot.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct DiscordSection {
+    pub guild_id: String,
+    /// A file holding the bot token (never in the config, never logged). The bot needs the
+    /// Server Members privileged intent to list members.
+    pub bot_token_file: PathBuf,
+    /// Only members with this role count (absent: every member).
+    #[serde(default)]
+    pub member_role: Option<String>,
+    #[serde(default = "default_sync_secs")]
+    pub sync_secs: u64,
+    #[serde(default = "default_discord_api")]
+    pub api_base: String,
+}
+
+fn default_site() -> String {
+    "https://melee.rs".into()
+}
+fn default_best_of() -> u8 {
+    3
+}
+/// Fountain of Dreams, Pokémon Stadium, Yoshi's Story, Dream Land, Battlefield, Final
+/// Destination.
+fn default_stages() -> Vec<u16> {
+    vec![2, 3, 8, 28, 31, 32]
+}
+fn default_stocks() -> u8 {
+    4
+}
+fn default_timer() -> u32 {
+    480
+}
+fn default_true() -> bool {
+    true
+}
+fn default_one_sided_wait() -> i64 {
+    300
+}
+fn default_no_show() -> i64 {
+    600
+}
+fn default_idle() -> i64 {
+    1200
+}
+fn default_cooldown() -> i64 {
+    900
+}
+fn default_window_base() -> f64 {
+    100.0
+}
+fn default_window_per_sec() -> f64 {
+    5.0
+}
+fn default_window_max() -> f64 {
+    700.0
+}
+fn default_provisional() -> i64 {
+    10
+}
+fn default_period_days() -> f64 {
+    7.0
+}
+fn default_tau() -> f64 {
+    0.5
+}
+fn default_webhook_prefix() -> String {
+    "https://discord.com/api/webhooks/".into()
+}
+fn default_viewer_url() -> String {
+    "ws://127.0.0.1:49809".into()
+}
+fn default_max_watching() -> usize {
+    16
+}
+fn default_sync_secs() -> u64 {
+    600
+}
+fn default_discord_api() -> String {
+    "https://discord.com/api/v10".into()
+}
+
+impl Default for LadderConfig {
+    fn default() -> Self {
+        toml::from_str("").expect("every ladder field has a default")
+    }
+}
+
+impl LadderConfig {
+    pub fn wins_needed(&self) -> i64 {
+        i64::from(self.best_of / 2 + 1)
+    }
+
+    pub fn glicko(&self) -> bracket::glicko::Params {
+        bracket::glicko::Params {
+            tau: self.tau,
+            ..Default::default()
+        }
+    }
+
+    pub fn validate(&self) -> anyhow::Result<()> {
+        if self.best_of == 0 || self.best_of % 2 == 0 || self.best_of > 9 {
+            bail!("ladder.best_of must be odd, 1 to 9");
+        }
+        if self.legal_stages.is_empty() {
+            bail!("ladder.legal_stages must not be empty");
+        }
+        if !(1..=99).contains(&self.stocks) {
+            bail!("ladder.stocks must be 1 to 99");
+        }
+        if self.window_base < 0.0 || self.window_per_sec < 0.0 || self.window_max < self.window_base {
+            bail!("ladder.window_*: base and per_sec must be >= 0 and max >= base");
+        }
+        if self.period_days <= 0.0 || !(0.1..=2.0).contains(&self.tau) {
+            bail!("ladder.period_days must be > 0 and ladder.tau 0.1 to 2");
+        }
+        for v in [self.one_sided_wait_secs, self.no_show_secs, self.idle_secs, self.no_show_cooldown_secs] {
+            if v < 0 {
+                bail!("ladder.*_secs must not be negative");
+            }
+        }
+        if let Some(v) = &self.viewer {
+            ladder_viewer::check_url(&v.url).map_err(|e| anyhow::anyhow!("ladder.viewer.url: {e}"))?;
+            if v.max_watching == 0 {
+                bail!("ladder.viewer.max_watching must be at least 1");
+            }
+        }
+        if let Some(d) = &self.discord {
+            if d.guild_id.is_empty() || !d.guild_id.bytes().all(|b| b.is_ascii_digit()) {
+                bail!("ladder.discord.guild_id must be a Discord id (digits)");
+            }
+        }
+        if self.members_only && self.discord.is_none() {
+            bail!("ladder.members_only needs [ladder.discord] (or set members_only = false)");
+        }
+        Ok(())
+    }
+}

@@ -26,6 +26,7 @@ pub mod db;
 pub mod identity;
 pub mod judge;
 pub mod jwks;
+pub mod ladder;
 pub mod lifecycle;
 pub mod link;
 pub mod live;
@@ -91,6 +92,8 @@ pub async fn build_app(cfg: Config, resim: Arc<dyn Resim>) -> anyhow::Result<(Ro
         started_at: db::now_unix(),
         peer_only_alarm: Arc::default(),
         live: Arc::default(),
+        ladder: Arc::default(),
+        hook_seen: Arc::default(),
         trusted,
         jwks: Arc::new(jwks::Jwks::new().context("building the JWKS client")?),
     };
@@ -108,6 +111,7 @@ pub async fn build_app(cfg: Config, resim: Arc<dyn Resim>) -> anyhow::Result<(Ro
         });
         state.tasks.add(worker.abort_handle());
     }
+    ladder::start(&state);
     let limiter = governor.limiter().clone();
     let trim = tokio::spawn(async move {
         let mut tick = tokio::time::interval(RATE_LIMIT_TRIM_PERIOD);
