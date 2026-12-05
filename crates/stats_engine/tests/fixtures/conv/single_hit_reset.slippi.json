@@ -1,0 +1,25 @@
+{
+ "slippi_js_version": "9.1.3",
+ "conversions": [
+  {
+   "playerIndex": 1,
+   "lastHitBy": 0,
+   "startFrame": 77,
+   "endFrame": 133,
+   "startPercent": 0,
+   "currentPercent": 9,
+   "endPercent": 9,
+   "moves": [
+    {
+     "playerIndex": 0,
+     "frame": 77,
+     "moveId": 0,
+     "hitCount": 1,
+     "damage": 9
+    }
+   ],
+   "didKill": false,
+   "openingType": "neutral-win"
+  }
+ ]
+}

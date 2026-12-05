@@ -4,6 +4,7 @@
 //! format ([`weights`]), a plain-f32 MLP runtime ([`mlp`]) and the win% model
 //! ([`winprob`]). No weights are part of this repository; callers load them from files.
 
+pub mod conversions;
 pub mod encoding;
 pub mod mlp;
 #[cfg(feature = "testkit")]
@@ -11,6 +12,7 @@ pub mod testkit;
 pub mod weights;
 pub mod winprob;
 
+pub use conversions::{conversions, Conversion, OpeningType};
 pub use encoding::{
     encode_frame, history, move_category, Feat, ENCODING_VERSION, HISTORY_STEPS, HISTORY_STRIDE, NCAT,
     NNUM, PB,

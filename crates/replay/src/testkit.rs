@@ -6,13 +6,14 @@
 //! Builder misuse (port outside 1..=4) panics: this is test-only code.
 
 use crate::events::{
-    EVENT_PAYLOADS, GAME_END, GAME_START, GECKO_LIST, MESSAGE_SPLITTER, POST_FRAME,
+    EVENT_PAYLOADS, GAME_END, GAME_START, GECKO_LIST, MESSAGE_SPLITTER, POST_FRAME, PRE_FRAME,
 };
 use crate::{PlayerFrame, PlayerKind};
 
 /// v3.18 payload sizes (excluding the command byte), from the spec's tables.
 const GAME_START_SIZE: usize = 0x2F8;
 const POST_FRAME_SIZE: usize = 0x54;
+const PRE_FRAME_SIZE: usize = 0x3F;
 const GAME_END_SIZE: usize = 0x6;
 const SPLITTER_SIZE: usize = 0x204;
 const SPLITTER_BLOCK: usize = 512;
@@ -27,6 +28,8 @@ struct Frame {
     frame: i32,
     port: u8,
     follower: bool,
+    /// A zeroed Pre-Frame Update (no other fields) instead of a Post-Frame Update.
+    pre: bool,
     stocks: u8,
     percent: f32,
     state: Option<PlayerFrame>,
@@ -128,6 +131,7 @@ impl SlpBuilder {
             frame,
             port,
             follower: false,
+            pre: false,
             stocks,
             percent,
             state: None,
@@ -142,6 +146,7 @@ impl SlpBuilder {
             frame,
             port,
             follower: false,
+            pre: false,
             stocks: state.stocks,
             percent: state.percent,
             state: Some(state),
@@ -155,8 +160,25 @@ impl SlpBuilder {
             frame,
             port,
             follower: true,
+            pre: false,
             stocks,
             percent,
+            state: None,
+        });
+        self
+    }
+    /// A zeroed Pre-Frame Update for `port` (frame number and port only), which readers such
+    /// as slippi-js need before they treat a frame as complete. Written in call order, so call
+    /// it just before that frame's post-frame update.
+    pub fn pre_frame(mut self, frame: i32, port: u8) -> Self {
+        index(port);
+        self.frames.push(Frame {
+            frame,
+            port,
+            follower: false,
+            pre: true,
+            stocks: 0,
+            percent: 0.0,
             state: None,
         });
         self
@@ -228,6 +250,9 @@ impl SlpBuilder {
             (MESSAGE_SPLITTER, SPLITTER_SIZE),
             (GECKO_LIST, GECKO_CODES.len()),
         ];
+        if self.frames.iter().any(|f| f.pre) {
+            sizes.push((PRE_FRAME, PRE_FRAME_SIZE));
+        }
         for (code, payload) in &self.extra {
             match sizes.iter().find(|(c, _)| c == code) {
                 Some(&(_, size)) => {
@@ -265,6 +290,14 @@ impl SlpBuilder {
             s.extend_from_slice(payload);
         }
         for f in &self.frames {
+            if f.pre {
+                let mut ev = vec![0u8; 1 + PRE_FRAME_SIZE];
+                ev[0] = PRE_FRAME;
+                ev[0x1..0x5].copy_from_slice(&f.frame.to_be_bytes());
+                ev[0x5] = index(f.port) as u8;
+                s.extend(ev);
+                continue;
+            }
             let mut ev = vec![0u8; 1 + POST_FRAME_SIZE];
             ev[0] = POST_FRAME;
             ev[0x1..0x5].copy_from_slice(&f.frame.to_be_bytes());
