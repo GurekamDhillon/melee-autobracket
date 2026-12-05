@@ -233,32 +233,41 @@ onmessage = async (e) => {
   postMessage({ type: "game", index: m.index, bytes: out }, out ? [out.buffer] : []);
 };`;
 
+  // Every worker made (so a new run can stop them all), the ready ones, and their script's URL.
+  const live = new Set();
   let pool = null;
-  // Up to MAX_WORKERS ready workers (null when workers are not available here).
-  async function workers() {
-    if (pool !== null) return pool;
-    pool = [];
-    if (typeof Worker === "undefined" || !wasmModule || !wasm.mw_put_frames) return pool;
-    let url;
+  let workerUrl = null;
+
+  function stopWorker(wk) {
+    wk.onmessage = wk.onerror = wk.onmessageerror = null;
     try {
-      url = URL.createObjectURL(new Blob([WORKER_SOURCE], { type: "text/javascript" }));
-    } catch (_) {
-      return pool;
-    }
-    const n = Math.max(1, Math.min(MAX_WORKERS, (navigator.hardwareConcurrency || 2) - 1));
-    const made = await Promise.all(Array.from({ length: n }, () => new Promise((resolve) => {
+      wk.terminate();
+    } catch (_) { /* already gone */ }
+    live.delete(wk);
+    if (pool) pool = pool.filter((x) => x !== wk);
+  }
+
+  // One ready worker, or null: no workers here, or it failed or took over 10 s to start (then
+  // it is stopped).
+  function startWorker() {
+    return new Promise((resolve) => {
       let wk;
       try {
-        wk = new Worker(url);
+        if (!workerUrl) workerUrl = URL.createObjectURL(new Blob([WORKER_SOURCE], { type: "text/javascript" }));
+        wk = new Worker(workerUrl);
       } catch (_) {
         resolve(null);
         return;
       }
-      const timer = setTimeout(() => resolve(null), 10000);
-      wk.onerror = () => {
+      live.add(wk);
+      const fail = () => {
         clearTimeout(timer);
+        stopWorker(wk);
         resolve(null);
       };
+      const timer = setTimeout(fail, 10000);
+      wk.onerror = fail;
+      wk.onmessageerror = fail;
       wk.onmessage = (e) => {
         if (e.data && e.data.type === "ready") {
           clearTimeout(timer);
@@ -266,34 +275,90 @@ onmessage = async (e) => {
         }
       };
       wk.postMessage({ type: "init", module: wasmModule, model: modelBytes });
-    })));
-    pool = made.filter(Boolean);
+    });
+  }
+
+  // Up to MAX_WORKERS ready workers (none when workers are not available here).
+  async function workers() {
+    if (pool && pool.length) return pool;
+    if (typeof Worker === "undefined" || !wasmModule || !wasm.mw_put_frames) return [];
+    const n = Math.max(1, Math.min(MAX_WORKERS, (navigator.hardwareConcurrency || 2) - 1));
+    const made = (await Promise.all(Array.from({ length: n }, startWorker))).filter(Boolean);
+    pool = (pool || []).concat(made);
     return pool;
   }
 
-  // Games `list` through the workers, one game per worker at a time.
-  function viaWorkers(ws, list, step) {
+  // A worker that has not answered a game in this long is taken for dead.
+  const GAME_TIMEOUT = 120000;
+
+  // Games `list` through the workers, one game per worker at a time. A worker that errors,
+  // cannot pass a message or goes silent is stopped, its game counts as unreadable, and a new
+  // worker takes over the queue (this thread, if none will start). Always settles; a new run
+  // (`run.dead`) settles it at once.
+  function viaWorkers(ws, list, step, run) {
     let next = 0;
     let left = list.length;
     return new Promise((resolve) => {
-      const feed = (wk) => {
-        if (next >= list.length) return;
-        const i = list[next++];
-        wk.postMessage({ type: "game", index: i, file: files[i] });
+      run.cancel = resolve;
+      const settle = (ok) => {
+        if (run.dead) return;
+        if (!ok) frameFailed += 1;
+        step();
+        left -= 1;
+        if (left === 0) resolve();
       };
-      for (const wk of ws) {
-        wk.onerror = null;
+      const onThisThread = async () => {
+        while (next < list.length && !run.dead) {
+          const i = list[next++];
+          let ok = false;
+          try {
+            const bytes = new Uint8Array(await files[i].arrayBuffer());
+            if (!run.dead) ok = addFrames(i, bytes) === ADDED;
+          } catch (_) { /* unreadable */ }
+          settle(ok);
+        }
+      };
+      const attach = (wk) => {
+        let current = null;
+        let timer = null;
+        const died = async () => {
+          clearTimeout(timer);
+          const i = current;
+          current = null;
+          stopWorker(wk);
+          if (i !== null) settle(false);
+          if (run.dead || next >= list.length) return;
+          const fresh = await startWorker();
+          if (run.dead) {
+            if (fresh) stopWorker(fresh);
+          } else if (fresh) {
+            pool = (pool || []).concat([fresh]);
+            attach(fresh);
+          } else if (!pool || !pool.length) {
+            onThisThread();
+          }
+        };
+        const feed = () => {
+          if (run.dead || next >= list.length) return;
+          current = list[next++];
+          timer = setTimeout(died, GAME_TIMEOUT);
+          wk.postMessage({ type: "game", index: current, file: files[current] });
+        };
+        wk.onerror = died;
+        wk.onmessageerror = died;
         wk.onmessage = (e) => {
           const m = e.data;
-          if (!m || m.type !== "game") return;
-          putFrames(m.index, m.bytes);
-          step();
-          left -= 1;
-          if (left === 0) resolve();
-          else feed(wk);
+          if (!m || m.type !== "game" || m.index !== current) return;
+          clearTimeout(timer);
+          current = null;
+          if (!run.dead) putFrames(m.index, m.bytes);
+          settle(!!m.bytes);
+          feed();
         };
-        feed(wk);
-      }
+        feed();
+      };
+      if (!list.length) resolve();
+      ws.forEach(attach);
     });
   }
 
@@ -316,39 +381,49 @@ onmessage = async (e) => {
     offsetsSet = true;
   }
 
-  async function readOne(file) {
+  // One replay through the fast pass; nothing is added once a newer run (`gen`) has begun.
+  async function readOne(file, gen) {
     const size = file.size;
     if (size > 0xffffffff) return -1;
-    if (size <= HEAD + TAIL) return addGame(new Uint8Array(await file.arrayBuffer()), EMPTY, size, file);
+    const add = (head, tail) => (gen === runGen ? addGame(head, tail, size, file) : ADDED);
+    if (size <= HEAD + TAIL) return add(new Uint8Array(await file.arrayBuffer()), EMPTY);
     const [h, t] = await Promise.all([
       file.slice(0, HEAD).arrayBuffer(),
       file.slice(size - TAIL).arrayBuffer(),
     ]);
-    const status = addGame(new Uint8Array(h), new Uint8Array(t), size, file);
+    const status = add(new Uint8Array(h), new Uint8Array(t));
     if (status !== NEED_WHOLE) return status;
-    return addGame(new Uint8Array(await file.arrayBuffer()), EMPTY, size, file);
+    return add(new Uint8Array(await file.arrayBuffer()), EMPTY);
   }
 
   // ---- reading a folder -----------------------------------------------------------------------
 
   const seen = new Set();
-  let failed = 0;
+  let failed = 0; // replays the fast pass could not read
+  let frameFailed = 0; // games the frame pass could not read
   let busy = false;
+  let ingesting = null;
+  let runGen = 0; // a new folder starts a new run; work from an older one is dropped
   const queue = [];
 
   const isReplay = (f) => /\.slp$/i.test(f.name);
   const fileKey = (f) => (f.webkitRelativePath || f.name) + "|" + f.size + "|" + f.lastModified;
 
-  async function ingest(files) {
-    for (const f of files) {
+  function ingest(list) {
+    for (const f of list) {
       const k = fileKey(f);
       if (isReplay(f) && !seen.has(k)) {
         seen.add(k);
         queue.push(f);
       }
     }
-    if (busy || !queue.length) return;
+    if (busy || !queue.length) return ingesting;
     busy = true;
+    ingesting = fastPass(runGen);
+    return ingesting;
+  }
+
+  async function fastPass(gen) {
     const started = performance.now();
     try {
       await loadWasm();
@@ -363,6 +438,7 @@ onmessage = async (e) => {
     let drawn = 0;
     $("mw-progress").hidden = false;
     const tick = () => {
+      if (gen !== runGen) return;
       $("mw-fill").style.width = ((100 * done) / total).toFixed(1) + "%";
       $("mw-count").textContent = "Replays · " + num(done) + " / " + num(total);
       drawn = done;
@@ -370,10 +446,10 @@ onmessage = async (e) => {
     tick();
     let next = 0;
     async function reader() {
-      while (next < queue.length) {
+      while (next < queue.length && gen === runGen) {
         const f = queue[next++];
         try {
-          if ((await readOne(f)) !== ADDED) failed += 1;
+          if ((await readOne(f, gen)) !== ADDED) failed += 1;
         } catch (_) {
           failed += 1;
         }
@@ -384,17 +460,57 @@ onmessage = async (e) => {
     await Promise.all(Array.from({ length: READERS }, reader));
     queue.length = 0;
     busy = false;
+    if (gen !== runGen) return;
     tick();
-    $("mw-progress").hidden = true;
+    // The frame pass may be showing its own progress.
+    if (!framing) $("mw-progress").hidden = true;
     showResults(true);
     document.body.dataset.mwFiles = String(total);
     document.body.dataset.mwMs = String(Math.round(performance.now() - started));
     framePass();
   }
 
+  // A new folder replaces the run: workers stopped, their script's URL revoked, the parser
+  // reset, and everything read so far forgotten.
+  async function newRun() {
+    runGen += 1;
+    if (currentRun) {
+      currentRun.dead = true;
+      if (currentRun.cancel) currentRun.cancel();
+      currentRun = null;
+    }
+    for (const wk of Array.from(live)) stopWorker(wk);
+    pool = null;
+    if (workerUrl) {
+      URL.revokeObjectURL(workerUrl);
+      workerUrl = null;
+    }
+    queue.length = 0;
+    if (ingesting) {
+      try {
+        await ingesting;
+      } catch (_) { /* the old run's failure */ }
+    }
+    if (wasm) wasm.mw_reset();
+    files.length = 0;
+    seen.clear();
+    failed = 0;
+    frameFailed = 0;
+    framing = false;
+    frameAgain = false;
+    view.data = null;
+    view.code = "";
+    view.year = 0;
+    view.yearPicked = false;
+    view.card = 0;
+    $("mw-progress").hidden = true;
+    for (const k of ["mwMs", "mwFiles", "mwFramesMs", "mwFrameGames", "mwWorkers", "mwModel"]) delete document.body.dataset[k];
+  }
+
   // The frame pass for the code shown: its games read whole, then the page redrawn.
   let framing = false;
   let frameAgain = false;
+  let currentRun = null;
   async function framePass() {
     if (!wasm || !wasm.mw_add_frames) return;
     if (framing) {
@@ -402,12 +518,15 @@ onmessage = async (e) => {
       return;
     }
     framing = true;
+    const run = { dead: false, cancel: null };
+    currentRun = run;
     const started = performance.now();
     const list = frameTargets(view.code).filter((i) => files[i]);
     const total = list.length;
     let done = 0;
     let drawn = 0;
     const tick = () => {
+      if (run.dead) return;
       $("mw-fill").style.width = ((100 * done) / Math.max(1, total)).toFixed(1) + "%";
       $("mw-count").textContent = (modelOn ? "Moments " : "Stocks ") + num(done) + " / " + num(total);
       drawn = done;
@@ -421,27 +540,34 @@ onmessage = async (e) => {
       $("mw-progress").hidden = false;
       tick();
       const ws = await workers();
+      if (run.dead) return;
       used = ws.length;
       if (ws.length) {
-        await viaWorkers(ws, list, step);
+        await viaWorkers(ws, list, step, run);
       } else {
         let next = 0;
         async function reader() {
-          while (next < list.length) {
+          while (next < list.length && !run.dead) {
             const i = list[next++];
+            let ok = false;
             try {
-              addFrames(i, new Uint8Array(await files[i].arrayBuffer()));
+              const bytes = new Uint8Array(await files[i].arrayBuffer());
+              if (!run.dead) ok = addFrames(i, bytes) === ADDED;
             } catch (_) { /* a file that went away: no frame stats from it */ }
+            if (!ok && !run.dead) frameFailed += 1;
             step();
           }
         }
         await Promise.all(Array.from({ length: FRAME_READERS }, reader));
       }
+      if (run.dead) return;
       $("mw-progress").hidden = true;
     }
-    document.body.dataset.mwWorkers = String(used);
+    currentRun = null;
     framing = false;
+    document.body.dataset.mwWorkers = String(used);
     document.body.dataset.mwFrameGames = String(total);
+    document.body.dataset.mwFrameFailed = String(frameFailed);
     document.body.dataset.mwFramesMs = String(Math.round(performance.now() - started));
     document.body.dataset.mwModel = String(modelOn);
     if (view.data) {
@@ -606,7 +732,7 @@ onmessage = async (e) => {
           table(["", ""], [
             ["Games", num(d.games)], ["Wins", num(d.wins)], ["Losses", num(d.losses)],
             ["No result", num(d.noResult)], ["Win rate", rate(d)], ["Hours", hours(d.seconds)],
-            ["Replays", num(ov.replays)], ["No code", num(ov.noCode)], ["Unreadable", num(failed)],
+            ["Replays", num(ov.replays)], ["No code", num(ov.noCode)], ["Unreadable", num(failed + frameFailed)],
           ], [1]),
         ];
       },
@@ -1135,7 +1261,7 @@ onmessage = async (e) => {
       table(d, ov) {
         const t = table(["Games", "Wins", "Losses", "No result", "Win rate", "Hours", "Characters", "Stages", "Opponents", "Replays", "No code", "Unreadable"],
           [[num(d.games), num(d.wins), num(d.losses), num(d.noResult), rate(d), hours(d.seconds), num(d.characters.length),
-            num(d.stages.length), num(d.opponents.length), num(ov.replays), num(ov.noCode), num(failed)]],
+            num(d.stages.length), num(d.opponents.length), num(ov.replays), num(ov.noCode), num(failed + frameFailed)]],
           [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
         const p = stocksOf();
         if (!p) return t;
@@ -1452,16 +1578,14 @@ onmessage = async (e) => {
 
   // ---- inputs ---------------------------------------------------------------------------------
 
-  async function filesFromDrop(dt) {
+  // Dropped items (taken in the drop handler: entries, else files) as files, folders walked.
+  async function filesFromEntries(items) {
     const out = [];
     const entries = [];
-    for (const item of Array.from(dt.items || [])) {
-      const entry = item.webkitGetAsEntry ? item.webkitGetAsEntry() : null;
-      if (entry) entries.push(entry);
-      else if (item.kind === "file") {
-        const f = item.getAsFile();
-        if (f) out.push(f);
-      }
+    for (const item of items) {
+      if (!item) continue;
+      if (typeof item.isFile === "boolean") entries.push(item);
+      else out.push(item);
     }
     async function walk(entry) {
       if (entry.isFile) {
@@ -1487,10 +1611,16 @@ onmessage = async (e) => {
   $("mw-pick-dir").addEventListener("click", pickDir);
   $("mw-more").addEventListener("click", pickDir);
   $("mw-pick-files").addEventListener("click", () => $("mw-files").click());
+  // Every pick replaces the run shown (a new folder is a new year, not more of the old one).
+  async function pick(getList) {
+    if (busy || view.data || files.length) await newRun();
+    ingest(await getList());
+  }
   for (const id of ["mw-dir", "mw-files"]) {
     $(id).addEventListener("change", (e) => {
-      ingest(Array.from(e.target.files || []));
+      const list = Array.from(e.target.files || []);
       e.target.value = "";
+      pick(() => list);
     });
   }
   document.addEventListener("dragover", (e) => {
@@ -1503,7 +1633,12 @@ onmessage = async (e) => {
   document.addEventListener("drop", async (e) => {
     e.preventDefault();
     document.body.classList.remove("mw-dragging");
-    if (e.dataTransfer) ingest(await filesFromDrop(e.dataTransfer));
+    if (e.dataTransfer) {
+      const dt = e.dataTransfer;
+      // The entries must be taken before this handler returns.
+      const items = Array.from(dt.items || []).map((it) => (it.webkitGetAsEntry ? it.webkitGetAsEntry() : null) || it.getAsFile());
+      pick(() => filesFromEntries(items));
+    }
   });
   $("mw-code").addEventListener("change", (e) => {
     view.code = e.target.value;

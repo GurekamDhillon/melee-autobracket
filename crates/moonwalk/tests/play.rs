@@ -221,9 +221,11 @@ fn frame_stats_for_the_year() {
     assert_eq!(p.games, 3);
     // Mine: A [600], B [400, 800], D [200].
     assert_eq!(p.stocks_lost, 4);
-    // Theirs: A [100, 50 (a self-destruct), 200, 300], B [700], D [].
-    assert_eq!(p.stocks_taken, 5);
-    assert_eq!(p.avg_stock, Some(500.0));
+    // Theirs: A [100, 50 (a self-destruct, not counted), 200, 300], B [700], D [].
+    assert_eq!(p.stocks_taken, 4);
+    // Mine lost, plus the stock still alive at the end of a won game (A's 900):
+    // (600 + 900 + 400 + 800 + 200) / 5.
+    assert_eq!(p.avg_stock, Some(580.0));
     let fastest = p.fastest_taken.unwrap();
     assert_eq!(fastest.frames, 100);
     assert_eq!(
@@ -269,6 +271,22 @@ fn win_moments_from_my_side() {
     assert!((w.months[0].avg_low - 0.2).abs() < 1e-6);
 }
 
+/// The month's average low counts decided games only, like the comeback and the throw.
+#[test]
+fn month_lows_skip_games_without_a_result() {
+    let mut data = year();
+    let mut undecided = data[0].clone();
+    undecided.0.winner = None;
+    undecided.1.series = line(&[(-123, 0.5), (60, 0.0), (120, 0.5)]);
+    data.push(undecided);
+    let refs: Vec<(&GameFacts, &GameFrames)> = data.iter().map(|(a, b)| (a, b)).collect();
+    let w = play_year(&refs, "ME#1", Some(2026)).win.unwrap();
+    assert_eq!(w.games, 3);
+    assert_eq!(w.months.len(), 1);
+    assert_eq!(w.months[0].games, 2);
+    assert!((w.months[0].avg_low - 0.2).abs() < 1e-6);
+}
+
 #[test]
 fn all_time_includes_other_years() {
     let p = run(None);
@@ -296,8 +314,8 @@ fn json_shape() {
     for key in [
         "\"games\":3",
         "\"stocksLost\":4",
-        "\"stocksTaken\":5",
-        "\"avgStock\":500",
+        "\"stocksTaken\":4",
+        "\"avgStock\":580",
         "\"fastestTaken\":{\"frames\":100,",
         "\"longestSurvived\":{\"frames\":900,",
         "\"comeback\":{\"p\":0.2",

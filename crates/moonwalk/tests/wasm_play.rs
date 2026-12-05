@@ -160,6 +160,37 @@ fn frame_pass_flow() {
     );
     assert_eq!(targets("ME#1"), "[]");
 
+    // A corrupt replay mid-batch: the games after it still analyse, to the same bytes.
+    let corrupt: Vec<Vec<u8>> = vec![
+        a[..a.len() / 2].to_vec(),
+        {
+            let mut c = a.clone();
+            for b in &mut c[200..400] {
+                *b = 0xFF;
+            }
+            c
+        },
+        vec![0; 4096],
+    ];
+    for c in &corrupt {
+        let p = with(c, |p, n| unsafe { mw_analyse(p, n) });
+        let _ = unsafe { std::slice::from_raw_parts(p, mw_result_len()) };
+        let p = with(&a, |p, n| unsafe { mw_analyse(p, n) });
+        let again = unsafe { std::slice::from_raw_parts(p, mw_result_len()) }.to_vec();
+        assert_eq!(again, bytes);
+    }
+    // A panic while reading a replay (a trap in the browser) must not leave the state locked.
+    let r = std::panic::catch_unwind(|| {
+        moonwalk::wasm::analyse_with(&a, |_, _| panic!("a bad replay"))
+    });
+    assert!(r.is_err());
+    assert!(!moonwalk::wasm::state_poisoned());
+    let p = with(&a, |p, n| unsafe { mw_analyse(p, n) });
+    assert_eq!(
+        unsafe { std::slice::from_raw_parts(p, mw_result_len()) }.to_vec(),
+        bytes
+    );
+
     // mw_reset keeps the model; an empty model clears it.
     mw_reset();
     assert_eq!(mw_has_model(), 1);

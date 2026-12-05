@@ -38,7 +38,7 @@
 //!
 //! Nothing here does I/O: the bytes come from the page and the JSON goes back to it.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use winprob::WinProb;
 
@@ -60,7 +60,9 @@ struct State {
     games: Vec<GameFacts>,
     /// One per game.
     frames: Vec<Frames>,
-    model: Option<WinProb>,
+    /// Shared so a replay is read without holding the lock: in the browser a panic traps and
+    /// never unlocks, which would stop every later call.
+    model: Option<Arc<WinProb>>,
     offsets: Offsets,
     unreadable: u32,
     out: Vec<u8>,
@@ -226,7 +228,7 @@ pub fn set_model(b: &[u8]) -> i32 {
     let model = if b.is_empty() {
         None
     } else {
-        WinProb::from_bytes(b).ok()
+        WinProb::from_bytes(b).ok().map(Arc::new)
     };
     let ok = model.is_some();
     state().model = model;
@@ -280,16 +282,30 @@ pub unsafe extern "C" fn mw_frame_targets(code_ptr: *const u8, code_len: usize) 
     st.out.as_ptr()
 }
 
+/// The model, cloned out of the state so the lock is free while a replay is read.
+fn model() -> Option<Arc<WinProb>> {
+    state().model.clone()
+}
+
+/// Whether a panic left the state's lock poisoned (natively; in the browser it would trap with
+/// the lock held). For tests: reading a replay must never hold it.
+#[doc(hidden)]
+pub fn state_poisoned() -> bool {
+    STATE.is_poisoned()
+}
+
 /// The frame pass on game `index`, from its whole file.
 pub fn add_frames(index: u32, file: &[u8]) -> i32 {
-    let mut st = state();
-    let i = index as usize;
-    if i >= st.frames.len() {
+    if index as usize >= state().frames.len() {
         return UNREADABLE;
     }
-    let read = play::analyse_file(file, st.model.as_ref());
+    let read = play::analyse_file(file, model().as_deref());
+    let mut st = state();
+    let Some(slot) = st.frames.get_mut(index as usize) else {
+        return UNREADABLE;
+    };
     let ok = read.is_some();
-    st.frames[i] = read.map_or(Frames::Failed, Frames::Done);
+    *slot = read.map_or(Frames::Failed, Frames::Done);
     if ok {
         ADDED
     } else {
@@ -299,8 +315,17 @@ pub fn add_frames(index: u32, file: &[u8]) -> i32 {
 
 /// The frame pass on one whole replay, as bytes for [`put_frames`] (empty when unreadable).
 pub fn analyse(file: &[u8]) -> Vec<u8> {
-    let st = state();
-    play::analyse_file(file, st.model.as_ref()).map_or_else(Vec::new, |g| g.to_bytes())
+    analyse_with(file, play::analyse_file)
+}
+
+/// [`analyse`] with the reader given; the lock is not held while it runs.
+#[doc(hidden)]
+pub fn analyse_with(
+    file: &[u8],
+    read: impl FnOnce(&[u8], Option<&WinProb>) -> Option<GameFrames>,
+) -> Vec<u8> {
+    let model = model();
+    read(file, model.as_deref()).map_or_else(Vec::new, |g| g.to_bytes())
 }
 
 /// [`analyse`]; the bytes are the result (`mw_result_len()` long).

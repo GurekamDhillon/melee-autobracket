@@ -17,6 +17,9 @@ pub const EVERY: usize = 10;
 pub const SWING_MIN_DELTA: f32 = 0.08;
 /// A stock lost counts as taken by the opponent only if its player took damage in the last
 /// this many frames (8 s) before losing it; otherwise it was a self-destruct.
+///
+/// A heuristic: the replay crate does not read who dealt the damage (Post-Frame's last-hit-by),
+/// so any damage counts. In a 1v1 on the legal stages that is nearly always the opponent's.
 pub const TAKEN_WINDOW: i32 = 480;
 
 /// One player's stocks in one game, in frames from frame 0.
@@ -25,7 +28,8 @@ pub struct Side {
     pub port: u8,
     /// How long each stock lost lasted, in order.
     pub lost: Vec<i32>,
-    /// For each stock lost: whether its player took damage in the [`TAKEN_WINDOW`] before.
+    /// For each stock lost: whether its player took damage in the [`TAKEN_WINDOW`] before (if
+    /// not, a self-destruct: not counted as taken).
     pub damaged: Vec<bool>,
     /// The stock still alive at the end, and how long it had lasted.
     pub last: Option<i32>,
@@ -274,7 +278,7 @@ pub struct WinMoment {
 pub struct MonthLow {
     pub month: String,
     pub games: u32,
-    /// The average of the player's lowest win% in each game.
+    /// The average of the player's lowest win% in each decided game.
     pub avg_low: f32,
 }
 
@@ -296,8 +300,10 @@ pub struct PlayYear {
     /// Games read whole.
     pub games: u32,
     pub stocks_lost: u32,
+    /// The opponent's stocks lost after taking damage (self-destructs left out).
     pub stocks_taken: u32,
-    /// The average life of the player's stocks lost, in frames.
+    /// The average life of the player's stocks: those lost, and the one still alive at the end
+    /// of a game they won (up to the end), in frames.
     pub avg_stock: Option<f64>,
     /// The shortest stock the opponent lost after taking damage (self-destructs left out).
     pub fastest_taken: Option<StockFact>,
@@ -340,7 +346,8 @@ pub fn play_year(games: &[(&GameFacts, &GameFrames)], code: &str, year: Option<i
         longest_survived: None,
         win: None,
     };
-    let mut lost_sum = 0i64;
+    let mut life_sum = 0i64;
+    let mut lives = 0u32;
     let mut win = WinYear {
         games: 0,
         comeback: None,
@@ -362,16 +369,24 @@ pub fn play_year(games: &[(&GameFacts, &GameFrames)], code: &str, year: Option<i
         let (my, their) = (&f.sides[mine], &f.sides[1 - mine]);
         out.games += 1;
         out.stocks_lost += my.lost.len() as u32;
-        out.stocks_taken += their.lost.len() as u32;
-        lost_sum += my.lost.iter().map(|&x| i64::from(x)).sum::<i64>();
+        let won = g.winner.map(|w| w == me.port);
+        let survived = my.last.filter(|_| won == Some(true));
+        for l in my.lost.iter().copied().chain(survived) {
+            life_sum += i64::from(l);
+            lives += 1;
+        }
         let gref = || game_ref(g, me);
-        let taken = their
+        // Taken: the opponent's stocks lost after damage (the same rule for the count and the
+        // fastest).
+        let taken: Vec<i32> = their
             .lost
             .iter()
             .zip(&their.damaged)
             .filter(|(_, &hit)| hit)
-            .map(|(&l, _)| l);
-        if let Some(fast) = taken.min() {
+            .map(|(&l, _)| l)
+            .collect();
+        out.stocks_taken += taken.len() as u32;
+        if let Some(fast) = taken.iter().copied().min() {
             if out.fastest_taken.as_ref().is_none_or(|s| fast < s.frames) {
                 out.fastest_taken = Some(StockFact {
                     frames: fast,
@@ -422,7 +437,8 @@ pub fn play_year(games: &[(&GameFacts, &GameFrames)], code: &str, year: Option<i
                 _ => Some(x),
             })
             .expect("non-empty");
-        if let Some(m) = g.month() {
+        // Decided games only, like the comeback and the throw.
+        if let (Some(m), Some(_)) = (g.month(), won) {
             let e = lows.entry(m.to_string()).or_default();
             e.0 += 1;
             e.1 += low.1;
@@ -434,7 +450,6 @@ pub fn play_year(games: &[(&GameFacts, &GameFrames)], code: &str, year: Option<i
             game: gref(),
             line: line.clone(),
         };
-        let won = g.winner.map(|w| w == me.port);
         if won == Some(true) && win.comeback.as_ref().is_none_or(|c| low.1 < c.p) {
             win.comeback = Some(at(low.1, low.0, None));
         }
@@ -455,8 +470,8 @@ pub fn play_year(games: &[(&GameFacts, &GameFrames)], code: &str, year: Option<i
             }
         }
     }
-    if out.stocks_lost > 0 {
-        out.avg_stock = Some(lost_sum as f64 / f64::from(out.stocks_lost));
+    if lives > 0 {
+        out.avg_stock = Some(life_sum as f64 / f64::from(lives));
     }
     if win.games > 0 {
         win.months = lows
