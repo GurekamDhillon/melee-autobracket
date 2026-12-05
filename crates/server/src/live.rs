@@ -114,6 +114,16 @@ impl LiveHub {
         sets.get(&(event, set)).cloned()
     }
 
+    /// Every `(event, set)` with a stream, in order.
+    pub fn keys(&self) -> Vec<(i64, i64)> {
+        let mut keys: Vec<(i64, i64)> = {
+            let sets = self.sets.lock().unwrap_or_else(|e| e.into_inner());
+            sets.keys().copied().collect()
+        };
+        keys.sort_unstable();
+        keys
+    }
+
     /// Every set with a game streamed, optionally of one event, in set order.
     pub fn list(&self, event: Option<i64>) -> Vec<LiveInfo> {
         let sets: Vec<((i64, i64), Arc<LiveSet>)> = {

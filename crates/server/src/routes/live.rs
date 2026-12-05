@@ -96,17 +96,27 @@ pub async fn watch(
     Path((event, set)): Path<(i64, i64)>,
     ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
-    if !state.cfg.live_relay {
-        return Err(ApiError::new(StatusCode::NOT_FOUND, "live relay is off on this server"));
-    }
-    let live = state
-        .live
-        .get(event, set)
-        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "this set is not live"))?;
+    let live = watchable(&state, event, set)?;
     let viewer = live
         .watch()
         .ok_or_else(|| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "too many viewers"))?;
     Ok(ws.on_upgrade(move |socket| run_viewer(socket, viewer)).into_response())
+}
+
+/// Whether anyone may watch `(event, set)`: the relay is on and the set has a stream. The one
+/// rule of the public live view; `GET /ladder/api/spectate/{code}` answers by it too.
+pub(crate) fn watchable(
+    state: &AppState,
+    event: i64,
+    set: i64,
+) -> Result<std::sync::Arc<crate::live::LiveSet>, ApiError> {
+    if !state.cfg.live_relay {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "live relay is off on this server"));
+    }
+    state
+        .live
+        .get(event, set)
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "this set is not live"))
 }
 
 async fn run_viewer(socket: WebSocket, mut viewer: crate::live::Viewer) {

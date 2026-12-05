@@ -2,6 +2,7 @@
 //! routes (link a code, queue), and the organiser's (resolve a disputed set, new season).
 //! Every route answers 404 when `[ladder]` is not configured.
 
+use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -28,6 +29,7 @@ pub fn router() -> Router<AppState> {
         .route("/ladder/api/leaderboard", get(leaderboard))
         .route("/ladder/api/players/{id}", get(player))
         .route("/ladder/api/sets/{id}", get(set))
+        .route("/ladder/api/spectate/{code}", get(spectate))
         .route("/ladder/api/on", get(on))
         .route("/ladder/api/me", get(me))
         .route("/ladder/api/link", post(link))
@@ -371,6 +373,92 @@ async fn set(
         })).collect::<Vec<_>>(),
     }));
     Ok(per_viewer(body, me.is_some()))
+}
+
+/// `GET /ladder/api/spectate/{code}`: where to watch the player with connect code `code`
+/// (`ABCD-123`, or `ABCD#123` percent-encoded) live: `{"event_id", "set_id", "watch_url"}`, the
+/// relay's viewer WebSocket on the ladder site's own host (`[ladder] site`, `https` -> `wss`).
+///
+/// It answers only for a set the public live view already shows anyone
+/// ([`crate::routes::live::watchable`]) with the player in one of its slots. Everything else (an
+/// unknown code, a code in no live set, a set that is not watchable, a malformed code, the
+/// ladder off) is the same 404 as an unknown route, so the answer never tells whether a code
+/// exists; every live set is looked through whatever the code, so the time does not either.
+/// Always `Cache-Control: no-store` and `X-Robots-Tag: noindex`. Rate-limited by the server's
+/// limiter, as every route.
+async fn spectate(
+    State(state): State<AppState>,
+    code: Result<Path<String>, PathRejection>,
+) -> Response {
+    let code = code.ok().and_then(|Path(c)| spectate_code(&c));
+    let res = match spectate_find(&state, code.as_deref()).await {
+        Ok(Some((site, event, set))) => Json(json!({
+            "event_id": event,
+            "set_id": set,
+            "watch_url": format!("{site}/v1/live/{event}/{set}"),
+        }))
+        .into_response(),
+        Ok(None) => off().into_response(),
+        Err(e) => e.into_response(),
+    };
+    let mut res = res;
+    let h = res.headers_mut();
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    h.insert("x-robots-tag", HeaderValue::from_static("noindex"));
+    res
+}
+
+/// A connect code from the path, normalised (`ABCD#123`); a link writes the `#` as `-`.
+fn spectate_code(raw: &str) -> Option<String> {
+    let raw = if raw.contains('#') {
+        raw.to_owned()
+    } else {
+        let (tag, num) = raw.rsplit_once('-')?;
+        format!("{tag}#{num}")
+    };
+    replay::normalize_code(&raw)
+}
+
+/// The relay's viewer origin for the ladder site: `wss://host` (`ws://` for a plain `http`
+/// site, a development server).
+fn relay_origin(site: &str) -> Option<String> {
+    let site = site.trim_end_matches('/');
+    if let Some(rest) = site.strip_prefix("https://") {
+        Some(format!("wss://{rest}"))
+    } else {
+        site.strip_prefix("http://").map(|rest| format!("ws://{rest}"))
+    }
+}
+
+/// The watchable live set with `code` in a slot, as `(relay origin, event, set)`. Every
+/// watchable set's codes are read whether or not `code` is valid or matches.
+async fn spectate_find(
+    state: &AppState,
+    code: Option<&str>,
+) -> Result<Option<(String, i64, i64)>, ApiError> {
+    let Ok(cfg) = cfg(state) else { return Ok(None) };
+    let mut conn = state.db.acquire().await?;
+    let mut hit = None;
+    for (event, set) in state.live.keys() {
+        if crate::routes::live::watchable(state, event, set).is_err() {
+            continue;
+        }
+        let Ok(bracket) = crate::lifecycle::load_bracket_on(&mut conn, event).await else {
+            continue;
+        };
+        let Some(bset) = usize::try_from(set)
+            .ok()
+            .and_then(|i| bracket.sets.get(i))
+            .filter(|s| i64::from(s.id) == set)
+        else {
+            continue;
+        };
+        let codes = crate::lifecycle::slot_codes(&mut conn, event, bset.slots).await?;
+        if hit.is_none() && code.is_some() && codes.iter().any(|c| c.as_deref() == code) {
+            hit = Some((event, set));
+        }
+    }
+    Ok(hit.and_then(|(event, set)| Some((relay_origin(&cfg.site)?, event, set))))
 }
 
 /// `GET /ladder/api/me`: membership, the linked code and the queue status.

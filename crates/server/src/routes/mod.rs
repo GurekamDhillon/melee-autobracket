@@ -17,7 +17,7 @@ mod admin_web;
 mod events;
 pub(crate) mod hooks;
 mod links;
-mod live;
+pub(crate) mod live;
 mod me;
 pub(crate) mod overlay;
 mod players;
