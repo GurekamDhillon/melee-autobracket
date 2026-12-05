@@ -46,6 +46,7 @@ pub fn router() -> Router<AppState> {
         .route("/assets/moonwalk.wasm", get(view::moonwalk_wasm))
         .route("/l/", get(links::twin))
         .route("/l/{*rest}", get(links::twin))
+        .route("/assets/stats_engine.wasm", get(view::stats_engine_wasm))
         .route("/v1/stream", get(stream::stream))
         .route("/v1/players", post(players::register))
         .route("/v1/players/slippi", post(players::set_slippi_code))

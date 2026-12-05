@@ -2,20 +2,27 @@
 //!
 //! It holds the single feature and history encoding ([`encoding`]), the `GMSITE01` weights
 //! format ([`weights`]), a plain-f32 MLP runtime ([`mlp`]) and the win% model
-//! ([`winprob`]). No weights are part of this repository; callers load them from files.
+//! ([`winprob`]); the site models' runtime ([`analyse`]), the frames blob ([`blob`]) and the
+//! page's wasm interface ([`wasm`]). No weights are part of this repository; callers load them
+//! from files.
 
+pub mod analyse;
+pub mod blob;
 pub mod conversions;
 pub mod encoding;
+pub mod gru;
 pub mod habits;
 pub mod mlp;
 #[cfg(feature = "testkit")]
 pub mod testkit;
+pub mod wasm;
 pub mod weights;
 pub mod winprob;
 
+pub use analyse::{analyse, analyse_frames, GameModels, Models, Opening};
 pub use conversions::{conversions, Conversion, OpeningType};
 pub use encoding::{
-    encode_frame, history, move_category, Feat, ENCODING_VERSION, HISTORY_STEPS, HISTORY_STRIDE, NCAT,
+    encode_frame, history, history_rows, move_category, Feat, ENCODING_VERSION, HISTORY_STEPS, HISTORY_STRIDE, NCAT,
     NNUM, PB,
 };
 pub use habits::{habits, shrink, HabitCounts, PopTable, SHRINK_K};

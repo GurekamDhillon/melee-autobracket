@@ -46,6 +46,31 @@ pub fn check_embed(w: &Weights, extra: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
+/// `bias + row · x` with eight running sums, so the compiler can vectorise it (the sum order
+/// differs from a plain fold by float rounding only).
+#[inline]
+pub(crate) fn dot(bias: f32, row: &[f32], x: &[f32]) -> f32 {
+    let (rc, rt) = row.as_chunks::<8>();
+    let (xc, xt) = x.as_chunks::<8>();
+    let mut acc = [0.0f32; 8];
+    for (r, v) in rc.iter().zip(xc) {
+        for k in 0..8 {
+            acc[k] += r[k] * v[k];
+        }
+    }
+    let tail = rt.iter().zip(xt).fold(0.0, |a, (&w, &v)| a + w * v);
+    bias + ((acc[0] + acc[4]) + (acc[1] + acc[5])) + ((acc[2] + acc[6]) + (acc[3] + acc[7])) + tail
+}
+
+/// `out = w · x + b` for a row-major `[out, x.len()]` matrix.
+pub(crate) fn matvec(w: &[f32], b: &[f32], x: &[f32], out: &mut [f32]) {
+    let n = x.len();
+    for (o, (y, &bias)) in out.iter_mut().zip(b).enumerate() {
+        *y = dot(bias, &w[o * n..(o + 1) * n], x);
+    }
+}
+
+#[derive(Debug, Clone)]
 struct Linear {
     w: Vec<f32>, // [out * inp], row-major as torch stores it
     b: Vec<f32>, // [out]
@@ -55,6 +80,7 @@ struct Linear {
 /// Linear layers `{prefix}.{i}.weight/bias` in index order, ReLU between them and no final
 /// activation (a `torch.nn.Sequential` of Linear/ReLU/Dropout, with the gaps in `i` being
 /// the parameter-free layers).
+#[derive(Debug, Clone)]
 pub struct Mlp {
     layers: Vec<Linear>,
 }
@@ -121,22 +147,28 @@ impl Mlp {
         let last = self.layers.len() - 1;
         let mut h = x.to_vec();
         for (k, l) in self.layers.iter().enumerate() {
-            h =
-                l.b.iter()
-                    .enumerate()
-                    .map(|(o, &b)| {
-                        let row = &l.w[o * l.inp..(o + 1) * l.inp];
-                        let acc = row.iter().zip(&h).fold(b, |a, (&w, &v)| a + w * v);
-                        if k < last && acc <= 0.0 {
-                            0.0
-                        } else {
-                            acc
-                        }
-                    })
-                    .collect();
+            let mut y = vec![0.0; l.b.len()];
+            matvec(&l.w, &l.b, &h, &mut y);
+            if k < last {
+                relu(&mut y);
+            }
+            h = y;
         }
         h
     }
+
+    /// [`Mlp::forward`] with a ReLU on the output as well: the punish trunk, and the GRU
+    /// model's one-layer `inp` and `cur` blocks. The training side's forward pass
+    /// applies the same ReLU after the trunk; this is the one place the Rust side does.
+    pub fn forward_relu(&self, x: &[f32]) -> Vec<f32> {
+        let mut h = self.forward(x);
+        relu(&mut h);
+        h
+    }
+}
+
+fn relu(v: &mut [f32]) {
+    v.iter_mut().for_each(|x| *x = x.max(0.0));
 }
 
 #[cfg(test)]
@@ -219,6 +251,8 @@ mod tests {
         assert_eq!(m.in_dim(), 2);
         // h = relu([3, -4]) = [3, 0]; out = 2*3 + 0 - 10 = -4 (no final activation).
         assert_eq!(m.forward(&[3.0, 4.0]), vec![-4.0]);
+        assert_eq!(m.forward_relu(&[3.0, 4.0]), vec![0.0]);
+        assert_eq!(m.forward_relu(&[6.0, 0.0]), vec![2.0]);
         assert!(Mlp::from_weights(&w, "trunk").is_err());
     }
 

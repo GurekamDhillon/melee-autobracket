@@ -887,12 +887,14 @@ async fn recap_page_csp_still_hash_pinned() {
         assert_eq!(page.matches(&open).count(), 1, "one <{tag}>");
         let inner = page.split(&open).nth(1).unwrap().split(&format!("</{tag}>")).next().unwrap();
         let hash = base64::engine::general_purpose::STANDARD.encode(Sha256::digest(inner.as_bytes()));
-        assert!(csp.contains(&format!("{directive} 'sha256-{hash}'")), "{tag} pinned: {csp}");
+        let pins = csp.replace("script-src 'wasm-unsafe-eval' ", "script-src ");
+        assert!(pins.contains(&format!("{directive} 'sha256-{hash}'")), "{tag} pinned: {csp}");
     }
     for directive in ["default-src 'none'", "img-src data:", "connect-src 'self'", "frame-ancestors 'none'"] {
         assert!(csp.contains(directive), "{directive} in {csp}");
     }
-    assert!(!csp.contains("unsafe"), "{csp}");
+    // The one exception: the stats engine's wasm (`wasm_csp`).
+    assert_eq!(csp.replace("'wasm-unsafe-eval'", "").matches("unsafe").count(), 0, "{csp}");
     // The page's script reads the recap API.
     assert!(page.contains("/ladder/api/recaps/"));
 }

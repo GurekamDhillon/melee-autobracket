@@ -64,7 +64,7 @@ Contents:
 
 There are no accounts or passwords. A participant is an Ed25519 key pair; the public key is
 their identity. Every route except the public ones (`GET /`, `GET /events/{id}`,
-`GET /schedule`, `GET /history`, `GET /players`, `GET /players/{tag}`, `GET /assets/fonts/{file}`, `GET /moonwalk`, `GET /assets/moonwalk.wasm`, `GET /v1/events`, `GET /v1/events/{id}`, `GET /v1/history`,
+`GET /schedule`, `GET /history`, `GET /players`, `GET /players/{tag}`, `GET /assets/fonts/{file}`, `GET /moonwalk`, `GET /assets/moonwalk.wasm`, `GET /assets/stats_engine.wasm`, `GET /v1/events`, `GET /v1/events/{id}`, `GET /v1/history`,
 `GET /v1/players`, `GET /v1/players/{tag}`, `GET /live/{event}/{set}`, `GET /v1/live`, `GET /v1/live/{event}/{set}`) must be signed with four headers:
 
 | Header | Value |
@@ -237,6 +237,7 @@ described above; the tables list the other statuses.
 | GET | `/assets/fonts/{file}` | public | — | 200 `font/woff2`, one of the page's fonts | 404 |
 | GET | `/moonwalk` | public | — | 200 HTML Moonwalk page: replays read and summed in the browser; its CSP alone adds `'wasm-unsafe-eval'` | — |
 | GET | `/assets/moonwalk.wasm` | public | — | 200 `application/wasm`, the Moonwalk parser (`crates/moonwalk`) | — |
+| GET | `/assets/stats_engine.wasm` | public | — | 200 `application/wasm`, the stats engine the recap page runs | — |
 | GET | `/v1/stream` | public | — | 200 `StreamInfo` | — |
 | GET | `/v1/events` | public | — | 200 `[EventSummary]` | — |
 | GET | `/v1/events/{id}` | public | — | 200 `EventView` | 400, 404 |

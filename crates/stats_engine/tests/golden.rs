@@ -83,7 +83,8 @@ fn check(weights: &Path, golden: &Path) -> usize {
             assert_eq!(u16::from(move_category(last.p[first].action)), e, "case {n} move_category");
         }
         let x = embed(&w, &f, extra.map(|e| ("e.mv", e)));
-        let mut h = net.forward(&x);
+        // The punish trunk ends in a ReLU (`Mlp::forward_relu`), as the exporter's forward pass does.
+        let h = if punish { net.forward_relu(&x) } else { net.forward(&x) };
         let out = c["out"].as_object().unwrap();
         let near = |key: &str, got: f32| {
             let want = out[key].as_f64().unwrap() as f32;
@@ -91,8 +92,6 @@ fn check(weights: &Path, golden: &Path) -> usize {
             assert!((got - want).abs() < tol, "case {n} {key} = {got} want {want}");
         };
         if punish {
-            // `Mlp` has no final activation, so the trunk's last layer gets its ReLU here.
-            h.iter_mut().for_each(|v| *v = v.max(0.0));
             near("dmg", linear(&w, "dmg", &h) * w.dmg_scale);
             near("p_kill", sigmoid(linear(&w, "kill", &h)));
         } else {

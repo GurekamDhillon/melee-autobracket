@@ -854,7 +854,7 @@ async fn documented_routes_exist() {
         }
     }
     // Exact: a route added to the section 4 router must be added to its table too.
-    assert_eq!(section_4, 40, "routes in the section 4 table");
+    assert_eq!(section_4, 41, "routes in the section 4 table");
 }
 
 /// The final-review fixes that live in page scripts, pinned as text.
@@ -1028,4 +1028,140 @@ async fn moonwalk_page_and_wasm() {
     assert_eq!(res.status(), StatusCode::OK);
     assert_eq!(res.headers()["content-type"], "application/wasm");
     assert_eq!(&res.bytes().await.unwrap()[..4], b"\0asm");
+}
+
+/// A ladder server with one finished, recapped set; returns it and the recap's share id.
+async fn recap_app() -> (TestApp, String) {
+    use autobracket_server::ladder::{LadderConfig, OneSided};
+    let app = TestApp::spawn_identity(|cfg| {
+        cfg.ladder = Some(LadderConfig {
+            members_only: false,
+            one_sided: OneSided::Accept,
+            ..LadderConfig::default()
+        })
+    })
+    .await;
+    let db = &app.state.db;
+    let mut ids = Vec::new();
+    for sub in ["a", "b"] {
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO accounts (sub, created_at, last_seen_at) VALUES (?, 1, 1) RETURNING id",
+        )
+        .bind(sub)
+        .fetch_one(db)
+        .await
+        .unwrap();
+        ids.push(id);
+    }
+    let set: i64 = sqlx::query_scalar(
+        "INSERT INTO ladder_sets (season_id, a, b, code_a, code_b, best_of, state, wins_a, wins_b,
+             winner, reason, created_at, last_activity_at, ended_at)
+         VALUES (1, ?, ?, 'TEST#001', 'TEST#002', 3, 'done', 2, 0, ?, 'played', 1, 1, 1) RETURNING id",
+    )
+    .bind(ids[0])
+    .bind(ids[1])
+    .bind(ids[0])
+    .fetch_one(db)
+    .await
+    .unwrap();
+    for (acc, before, after) in [(ids[0], 1500.0, 1520.0), (ids[1], 1500.0, 1480.0)] {
+        sqlx::query(
+            "INSERT INTO ladder_rating_history
+                 (account_id, season_id, set_id, rating_before, rd_before, rating_after, rd_after, at)
+             VALUES (?, 1, ?, ?, 300, ?, 290, 1)",
+        )
+        .bind(acc)
+        .bind(set)
+        .bind(before)
+        .bind(after)
+        .execute(db)
+        .await
+        .unwrap();
+    }
+    for no in 1..=2 {
+        sqlx::query(
+            "INSERT INTO ladder_games (set_id, game_key, game_no, state, first_seen_at, stage, char_a,
+                 char_b, winner_side, stocks_a, stocks_b, last_frame, client, replay_sha256,
+                 damage_a, damage_b, port_a, port_b)
+             VALUES (?, ?, ?, 'counted', 1, 31, 20, 2, 0, 1, 0, 3600, 'test', 'x', 40, 90, 1, 2)",
+        )
+        .bind(set)
+        .bind(format!("k{no}"))
+        .bind(no)
+        .execute(db)
+        .await
+        .unwrap();
+    }
+    let mut c = db.acquire().await.unwrap();
+    autobracket_server::recap::build_set_recaps(&mut c, set, 100).await.unwrap();
+    let share: String = sqlx::query_scalar(
+        "SELECT share_id FROM recaps WHERE scope = 'set' AND subject_id = ? AND account_id = ?",
+    )
+    .bind(set)
+    .bind(ids[0])
+    .fetch_one(db)
+    .await
+    .unwrap();
+    (app, share)
+}
+
+/// The shared engine glue (`Engine`) is in the recap page's one script, after the site
+/// script, and in no other page.
+#[tokio::test]
+async fn engine_js_only_on_engine_pages() {
+    use sha2::{Digest, Sha256};
+    let (app, share) = recap_app().await;
+    let res = fetch(&app, &format!("/r/{share}")).await;
+    let csp = res.headers()["content-security-policy"].to_str().unwrap().to_owned();
+    let page = res.text().await.unwrap();
+    assert_eq!(page.matches("<script>").count(), 1);
+    let script = inline_block(&page, "script");
+    // Still one script, pinned by its hash.
+    let hash = base64(&Sha256::digest(script.as_bytes()));
+    assert!(csp.contains(&format!("'sha256-{hash}'")), "{hash} in {csp}");
+    let engine = script.find("const Engine = ").expect("Engine in the recap script");
+    let site = script.find("poll, markNav, howToEnter, spark,").expect("site script");
+    assert!(site < engine, "the site script comes first");
+    assert_eq!(script.matches("const Engine = ").count(), 1);
+    for path in all_pages(&app).await {
+        let page = fetch(&app, &path).await.text().await.unwrap();
+        assert!(!page.contains("const Engine = "), "{path}");
+    }
+}
+
+/// Only the engine pages may compile wasm and start blob: workers; every other page keeps the
+/// base policy.
+#[tokio::test]
+async fn wasm_csp_only_on_engine_pages() {
+    let (app, share) = recap_app().await;
+    let res = fetch(&app, &format!("/r/{share}")).await;
+    let csp = res.headers()["content-security-policy"].to_str().unwrap().to_owned();
+    assert!(
+        csp.starts_with("default-src 'none'; script-src 'wasm-unsafe-eval' 'sha256-"),
+        "{csp}"
+    );
+    assert!(csp.ends_with("; worker-src blob:"), "{csp}");
+    assert_eq!(csp.matches("unsafe").count(), 1, "{csp}");
+    for path in all_pages(&app).await {
+        let res = fetch(&app, &path).await;
+        let csp = res.headers()["content-security-policy"].to_str().unwrap();
+        assert!(!csp.contains("wasm"), "{path}: {csp}");
+        assert!(!csp.contains("worker-src"), "{path}: {csp}");
+    }
+}
+
+#[tokio::test]
+async fn stats_engine_wasm_served() {
+    let app = TestApp::spawn(|_| {}).await;
+    let res = fetch(&app, "/assets/stats_engine.wasm").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()["content-type"], "application/wasm");
+    assert_eq!(res.headers()["x-content-type-options"], "nosniff");
+    let body = res.bytes().await.unwrap();
+    let file = std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/stats_engine/stats_engine.wasm"),
+    )
+    .unwrap();
+    assert_eq!(&body[..], &file[..]);
+    assert_eq!(&body[..4], b"\0asm");
 }

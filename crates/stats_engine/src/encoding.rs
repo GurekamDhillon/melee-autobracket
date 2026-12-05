@@ -119,10 +119,15 @@ pub fn encode_frame(f: &FrameState, first: usize) -> Feat {
 /// Rows before the first frame with `frame >= 0` repeat that frame (or `frames[i]` when `i`
 /// itself is earlier).
 pub fn history(frames: &[FrameState], i: usize, first: usize) -> [Feat; HISTORY_STEPS] {
+    history_rows(frames, i).map(|r| encode_frame(&frames[r], first))
+}
+
+/// The indices into `frames` of [`history`]'s rows, oldest first.
+pub fn history_rows(frames: &[FrameState], i: usize) -> [usize; HISTORY_STEPS] {
     let floor = frames.iter().position(|f| f.frame >= 0).unwrap_or(i).min(i);
     std::array::from_fn(|k| {
         let back = (HISTORY_STEPS - 1 - k) * HISTORY_STRIDE;
-        encode_frame(&frames[i.saturating_sub(back).max(floor)], first)
+        i.saturating_sub(back).max(floor)
     })
 }
 

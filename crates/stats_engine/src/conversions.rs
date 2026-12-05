@@ -9,6 +9,7 @@
 //! here follow [`replay::FrameState::p`] (the lower port is side 0).
 
 use replay::{FrameState, PlayerFrame};
+use serde::Serialize;
 
 /// Frames the victim may stay actionable before the conversion ends.
 const PUNISH_RESET_FRAMES: u32 = 45;
@@ -36,7 +37,7 @@ fn is_in_control(s: u16) -> bool {
 }
 
 /// How a conversion started.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum OpeningType {
     NeutralWin,
     CounterAttack,
@@ -44,7 +45,7 @@ pub enum OpeningType {
 }
 
 /// One punish: the attacker's string of hits, grabs and throws on the victim.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Conversion {
     /// Side that did the damage.
     pub attacker: usize,

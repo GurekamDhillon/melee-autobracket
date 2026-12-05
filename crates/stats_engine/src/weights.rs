@@ -10,6 +10,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 pub use crate::encoding::ENCODING_VERSION;
+use crate::encoding::{HISTORY_STEPS, HISTORY_STRIDE};
 
 pub const MAGIC: &[u8; 8] = b"GMSITE01";
 pub const FORMAT_VERSION: u32 = 1;
@@ -80,7 +81,11 @@ impl Weights {
             return Err(format!("unsupported GMSITE01 format version {format}"));
         }
         let json_len = u32_at(12)? as usize;
-        let json = b.get(16..16 + json_len).ok_or("truncated header JSON")?;
+        // Checked: a hostile length must not wrap on wasm32's 32-bit usize.
+        let json_end = 16usize
+            .checked_add(json_len)
+            .ok_or("truncated header JSON")?;
+        let json = b.get(16..json_end).ok_or("truncated header JSON")?;
         let h: Header = serde_json::from_slice(json).map_err(|e| format!("bad header JSON: {e}"))?;
         if h.encoding != ENCODING_VERSION {
             return Err(format!(
@@ -88,10 +93,16 @@ impl Weights {
                 h.encoding
             ));
         }
+        let history = (h.history.steps, h.history.stride);
+        if history != (HISTORY_STEPS as u32, HISTORY_STRIDE as u32) {
+            return Err(format!(
+                "history {history:?} does not match the engine's ({HISTORY_STEPS}, {HISTORY_STRIDE})"
+            ));
+        }
         if h.arch != "mlp" && h.arch != "gru" {
             return Err(format!("unknown arch {:?}", h.arch));
         }
-        let mut pos = (16 + json_len).next_multiple_of(4);
+        let mut pos = json_end.next_multiple_of(4);
         let mut tensors = Vec::with_capacity(h.tensors.len());
         for t in h.tensors {
             let n = t
@@ -128,7 +139,7 @@ impl Weights {
             heads: h.heads,
             id: hex::encode(Sha256::digest(b))[..12].to_string(),
             dmg_scale: h.dmg_scale,
-            history: (h.history.steps, h.history.stride),
+            history,
             tensors,
         })
     }
@@ -207,6 +218,25 @@ mod tests {
         let mut long = b.clone();
         long.extend_from_slice(&[0; 4]);
         assert!(Weights::from_bytes(&long).is_err());
+    }
+
+    #[test]
+    fn rejects_other_history() {
+        let b = synthetic_weights("danger", "mlp", &["p"], 1);
+        assert_eq!(Weights::from_bytes(&b).unwrap().history, (7, 10));
+        for (from, to) in [("\"steps\":7", "\"steps\":8"), ("\"stride\":10", "\"stride\":12")] {
+            let at = b.windows(from.len()).position(|w| w == from.as_bytes()).unwrap();
+            let mut c = b.clone();
+            c[at..at + to.len()].copy_from_slice(to.as_bytes());
+            assert!(Weights::from_bytes(&c).unwrap_err().contains("history"), "{to}");
+        }
+    }
+
+    #[test]
+    fn rejects_hostile_json_len() {
+        let mut b = synthetic_weights("danger", "mlp", &["p"], 1);
+        b[12..16].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(Weights::from_bytes(&b).unwrap_err().contains("truncated"));
     }
 
     #[test]

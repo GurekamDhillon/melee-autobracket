@@ -133,6 +133,114 @@ impl Builder {
     }
 }
 
+/// A seeded random danger model in the site models' shapes for hidden width `h`:
+/// `mlp` is `DangerMLP(h)` (`net.{0,3,6,9}`: h, h/2, h/4, 1), `gru` is `DangerGRU(h)`
+/// (`inp.0`, `gru.*_l0`, `cur.0`, `head.{0,3,6}`: 256, 64, 1). For the speed check.
+pub fn site_danger_weights(arch: &str, h: usize, seed: u64) -> Vec<u8> {
+    let mut b = Builder {
+        rng: Rng(seed),
+        t: Vec::new(),
+    };
+    b.add("e.act", &[ACT_VOCAB, 16]);
+    b.add("e.ch", &[CH_VOCAB, 8]);
+    b.add("e.st", &[ST_VOCAB, 4]);
+    let input = NNUM + 2 * 16 + 2 * 8 + 4;
+    if arch == "gru" {
+        b.linear("inp.0", h, input);
+        b.add("gru.weight_ih_l0", &[3 * h, h]);
+        b.add("gru.weight_hh_l0", &[3 * h, h]);
+        b.add("gru.bias_ih_l0", &[3 * h]);
+        b.add("gru.bias_hh_l0", &[3 * h]);
+        b.linear("cur.0", h, input);
+        b.linear("head.0", 256, 2 * h + 4);
+        b.linear("head.3", 64, 256);
+        b.linear("head.6", 1, 64);
+    } else {
+        b.linear("net.0", h, input);
+        b.linear("net.3", h / 2, h);
+        b.linear("net.6", h / 4, h / 2);
+        b.linear("net.9", 1, h / 4);
+    }
+    write_gmsite01("danger", 1, ENCODING_VERSION, arch, &["p"], &b.t)
+}
+
+/// A one-layer danger `mlp` whose every weight is zero and whose logit is `bias`, so every
+/// frame gets danger `sigmoid(bias)`.
+pub fn constant_danger(bias: f32) -> Vec<u8> {
+    let input = NNUM + 2 * 16 + 2 * 8 + 4;
+    let zeros = |name: &str, shape: Vec<usize>| {
+        let n = shape.iter().product();
+        (name.to_string(), shape, vec![0.0; n])
+    };
+    let t = [
+        zeros("e.act", vec![ACT_VOCAB, 16]),
+        zeros("e.ch", vec![CH_VOCAB, 8]),
+        zeros("e.st", vec![ST_VOCAB, 4]),
+        zeros("net.0.weight", vec![1, input]),
+        ("net.0.bias".to_string(), vec![1], vec![bias]),
+    ];
+    write_gmsite01("danger", 1, ENCODING_VERSION, "mlp", &["p"], &t)
+}
+
+/// A synthetic 1v1 game of `n` frames from frame -123: every 240 frames one side (taking
+/// turns) is hit into a damage state for 30 frames (+12%), every 2,000 frames the side hit
+/// loses a stock, and every 500 frames the other side techs in place after the hit. Ports 1
+/// and 4, Fox (1) vs Marth (18) on Battlefield. Never real data.
+pub fn synthetic_game(n: usize, seed: u32) -> Vec<replay::FrameState> {
+    use replay::{FrameState, PlayerFrame};
+    let base = |port: u8, char_id: u8| PlayerFrame {
+        port,
+        char_id,
+        action: 0x0E,
+        stocks: 4,
+        facing: 1.0,
+        ..PlayerFrame::default()
+    };
+    let mut p = [base(1, 1), base(4, 18)];
+    let mut out = Vec::with_capacity(n);
+    for k in 0..n {
+        let frame = k as i32 - 123;
+        let t = k as f32 + seed as f32 * 17.0;
+        for (s, pl) in p.iter_mut().enumerate() {
+            pl.x = 60.0 * (t / (90.0 + 40.0 * s as f32)).sin() + if s == 0 { -20.0 } else { 20.0 };
+            pl.y = (10.0 * (t / 37.0).sin()).max(0.0);
+            pl.airborne = pl.y > 0.0;
+            pl.state_frame += 1.0;
+            pl.facing = if s == 0 { 1.0 } else { -1.0 };
+        }
+        if frame >= 0 {
+            let phase = frame % 240;
+            let victim = ((frame / 240) % 2) as usize;
+            let attacker = 1 - victim;
+            if phase == 0 {
+                p[victim].percent += 12.0;
+                p[attacker].action = 0x41;
+                p[attacker].state_frame = 0.0;
+            }
+            if phase < 30 {
+                p[victim].action = 0x4B;
+                p[victim].hitstun = (30 - phase) as f32;
+            } else if phase == 30 {
+                p[victim].action = if frame % 500 < 240 { 0xC7 } else { 0x0E };
+                p[victim].hitstun = 0.0;
+                p[attacker].action = 0x0E;
+            } else if phase == 40 {
+                p[victim].action = 0x0E;
+            }
+            if frame % 2000 == 29 && frame > 0 {
+                p[victim].stocks = p[victim].stocks.saturating_sub(1).max(1);
+                p[victim].percent = 0.0;
+            }
+        }
+        out.push(FrameState {
+            frame,
+            stage: 31,
+            p,
+        });
+    }
+    out
+}
+
 /// The tiny deterministic `GMEVAL01` model of the win% tests. Never real weights.
 pub fn winprob_model_bytes(nextra: usize) -> Vec<u8> {
     crate::winprob::model::testutil::synthetic_model_bytes(nextra)

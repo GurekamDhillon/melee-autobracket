@@ -3,7 +3,7 @@ crates/server/assets/** text eol=lf
 # Font files are binary (the rule above must not touch them).
 crates/server/assets/**/*.woff2 binary
 crates/server/assets/**/*.ttf binary
-# Moonwalk wasm and other binary assets are binary too (the text rule above must not touch them).
+# Moonwalk and stats engine wasm and other binary assets are binary too (the text rule above must not touch them).
 crates/server/assets/**/*.wasm binary
 crates/server/assets/**/*.bin binary
 crates/server/assets/**/*.png binary

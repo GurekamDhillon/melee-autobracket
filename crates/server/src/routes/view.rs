@@ -21,6 +21,12 @@ const SHELL: &str = include_str!("../../assets/shell.html");
 const SITE_CSS: &str = include_str!("../../assets/site.css");
 /// Every page's script (`AB`), ahead of the page's own.
 const SITE_JS: &str = include_str!("../../assets/site.js");
+/// The stats engine's glue (`Engine`), between the site script and the page's own on the
+/// pages of [`ENGINE_PAGES`], so the page's one script hash pins it too.
+const ENGINE_JS: &str = include_str!("../../assets/pages/engine.js");
+/// Pages that run the stats engine (wasm) in the browser: they get [`ENGINE_JS`] and
+/// [`wasm_csp`].
+const ENGINE_PAGES: &[&str] = &["recap"];
 
 /// The pages: name, title, body fragment, page script.
 const SOURCES: &[(&str, &str, &str, &str)] = &[
@@ -253,7 +259,12 @@ const IMG_SRC: &str = "img-src data:";
 /// style (by hash), requests to this server, fonts from this server, the empty `data:` icon,
 /// and no framing.
 fn assemble(name: &str, title: &str, body: &str, script: &str) -> Page {
-    let script = format!("{SITE_JS}\n{script}");
+    let engine = ENGINE_PAGES.contains(&name);
+    let script = if engine {
+        format!("{SITE_JS}\n{ENGINE_JS}\n{script}")
+    } else {
+        format!("{SITE_JS}\n{script}")
+    };
     let style = match PAGE_CSS.iter().find(|(page, _)| *page == name) {
         Some((_, css)) => format!("{SITE_CSS}\n{css}"),
         None => SITE_CSS.to_owned(),
@@ -264,7 +275,36 @@ fn assemble(name: &str, title: &str, body: &str, script: &str) -> Page {
     } else {
         format!("{title} · melee.rs")
     };
-    fill(SHELL, name, &tab, title, &style, body, &script)
+    let page = fill(SHELL, name, &tab, title, &style, body, &script);
+    if engine {
+        Page { csp: wasm_csp(&page.csp), ..page }
+    } else {
+        page
+    }
+}
+
+/// `base` for a page that compiles wasm (`'wasm-unsafe-eval'`) and runs the workers its own
+/// script makes from blob: URLs: the pages of [`ENGINE_PAGES`], and Moonwalk.
+fn wasm_csp(base: &str) -> String {
+    base.replacen("script-src ", "script-src 'wasm-unsafe-eval' ", 1) + "; worker-src blob:"
+}
+
+/// The stats engine: `crates/stats_engine` built for `wasm32-unknown-unknown` and committed
+/// (`scripts/build-stats-engine-wasm.sh` rebuilds it; `crates/stats_engine/tests/wasm_fresh.rs`
+/// fails when its sources changed since).
+const STATS_ENGINE_WASM: &[u8] = include_bytes!("../../assets/stats_engine/stats_engine.wasm");
+
+/// `GET /assets/stats_engine.wasm`.
+pub async fn stats_engine_wasm() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "application/wasm"),
+            (header::CACHE_CONTROL, "public, max-age=3600"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        STATS_ENGINE_WASM,
+    )
+        .into_response()
 }
 
 /// Pours a page into `shell` and pins its one inline script and style by hash.
@@ -516,7 +556,7 @@ pub async fn moonwalk() -> Response {
 
 fn moonwalk_csp(base: &str) -> String {
     // The frame pass runs in workers the page's own script makes from blob: URLs.
-    base.replacen("script-src ", "script-src 'wasm-unsafe-eval' ", 1) + "; worker-src blob:"
+    wasm_csp(base)
 }
 
 /// The Moonwalk parser: `crates/moonwalk` built for `wasm32-unknown-unknown` and committed
@@ -634,8 +674,15 @@ mod tests {
                 !page.html.contains("{{"),
                 "{name}: placeholder left in page"
             );
-            assert!(
-                page.csp.contains("script-src 'sha256-"),
+            // An engine page's policy is the base one with wasm and blob: workers allowed.
+            let base = page
+                .csp
+                .replace("'wasm-unsafe-eval' ", "")
+                .replace("; worker-src blob:", "");
+            assert!(base.contains("script-src 'sha256-"), "{name}: {}", page.csp);
+            assert_eq!(
+                page.csp.contains("wasm") || page.csp.contains("worker-src"),
+                super::ENGINE_PAGES.contains(name),
                 "{name}: {}",
                 page.csp
             );
@@ -683,10 +730,11 @@ mod tests {
         assert_eq!(csp.matches("img-src").count(), 1, "{csp}");
     }
 
-    /// Only Moonwalk may compile wasm, and its policy is otherwise every page's.
+    /// Only Moonwalk and the engine pages may compile wasm, and Moonwalk's policy is otherwise
+    /// every page's.
     #[test]
     fn only_moonwalk_compiles_wasm() {
-        for (name, page) in PAGES.iter() {
+        for (name, page) in PAGES.iter().filter(|(n, _)| !super::ENGINE_PAGES.contains(n)) {
             assert!(!page.csp.contains("wasm"), "{name}: {}", page.csp);
         }
         let base = &PAGES["moonwalk"].csp;
@@ -704,10 +752,11 @@ mod tests {
     }
 
     /// Moonwalk's frame pass runs in workers made from blob: URLs (its script, so it still
-    /// only runs code the page's hash pins); no other page may start a worker.
+    /// only runs code the page's hash pins); no other page but the engine pages may start a
+    /// worker.
     #[test]
     fn only_moonwalk_starts_blob_workers() {
-        for (name, page) in PAGES.iter() {
+        for (name, page) in PAGES.iter().filter(|(n, _)| !super::ENGINE_PAGES.contains(n)) {
             assert!(!page.csp.contains("worker-src"), "{name}: {}", page.csp);
         }
         let csp = moonwalk_csp(&PAGES["moonwalk"].csp);
