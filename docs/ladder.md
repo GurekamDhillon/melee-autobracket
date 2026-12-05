@@ -201,6 +201,14 @@ bot_token_file = "/etc/autobracket/discord-bot-token"
 sync_secs = 600
 ```
 
+Win% on recaps is computed from a weights file, which is not in the repository:
+
+```toml
+[recaps]
+model_path = "/etc/autobracket/evalbar-noskill.bin"   # absent: recaps are built without win%
+every_frames = 10                                      # frames between win% samples
+```
+
 ## Operating the Launcher
 
 - The Launcher runs on a machine with a **desktop session** (for now: the owner's desktop). It is an Electron app, and every

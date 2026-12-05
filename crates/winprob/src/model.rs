@@ -358,7 +358,7 @@ impl EvalModel {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testkit"))]
 pub(crate) mod testutil {
     use super::*;
 

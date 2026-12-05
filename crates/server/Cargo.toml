@@ -15,7 +15,7 @@ path = "src/main.rs"
 
 [features]
 # Test harness (`testkit` module) for this crate's tests and for other crates' tests.
-testkit = ["dep:tempfile", "replay/testkit"]
+testkit = ["dep:tempfile", "replay/testkit", "winprob/testkit"]
 
 [dependencies]
 proto.workspace = true

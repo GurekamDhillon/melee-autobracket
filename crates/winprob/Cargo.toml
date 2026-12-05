@@ -6,6 +6,10 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+# `synthetic_model_bytes`, for other crates' tests.
+testkit = []
+
 [dependencies]
 replay.workspace = true
 serde.workspace = true

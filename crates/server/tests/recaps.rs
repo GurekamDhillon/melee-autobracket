@@ -307,10 +307,13 @@ async fn rating_a_set_creates_two_recaps() {
     }
     sqlx::query(
         "INSERT INTO ladder_sets (season_id, a, b, code_a, code_b, best_of, state, created_at, last_activity_at)
-         VALUES (1, ?, ?, 'TEST#001', 'TEST#002', 3, 'active', 1, 1)",
+         VALUES (1, ?, ?, 'TEST#001', 'TEST#002', 3, 'active', ?, ?)",
     )
     .bind(a)
     .bind(b)
+    // Current times, so the queue sweeper does not void the set as idle mid-test.
+    .bind(now_unix())
+    .bind(now_unix())
     .execute(&app.state.db)
     .await
     .unwrap();
@@ -394,10 +397,13 @@ async fn recap_failure_does_not_block_rating() {
     }
     sqlx::query(
         "INSERT INTO ladder_sets (season_id, a, b, code_a, code_b, best_of, state, created_at, last_activity_at)
-         VALUES (1, ?, ?, 'TEST#001', 'TEST#002', 3, 'active', 1, 1)",
+         VALUES (1, ?, ?, 'TEST#001', 'TEST#002', 3, 'active', ?, ?)",
     )
     .bind(a)
     .bind(b)
+    // Current times, so the queue sweeper does not void the set as idle mid-test.
+    .bind(now_unix())
+    .bind(now_unix())
     .execute(&app.state.db)
     .await
     .unwrap();
@@ -509,4 +515,154 @@ async fn no_swings_data_no_swing_card() {
     let (_, _, ca) = recap_for(&app, set, a).await;
     assert!(swing_cards(&ca).is_empty(), "{ca:?}");
     assert!(matches!(ca[1], Card::Turning { .. }));
+}
+
+// ---- the win% worker ----
+
+use autobracket_server::recap::worker;
+use std::sync::Arc;
+use winprob::WinProb;
+
+fn model() -> Arc<WinProb> {
+    Arc::new(WinProb::from_bytes(&winprob::synthetic_model_bytes()).unwrap())
+}
+
+/// A long enough game for a series: side a (port 1) wins, 700 frames.
+fn slp_long(n: u32) -> SlpBuilder {
+    let mut b = SlpBuilder::new()
+        .stage(31)
+        .player(1, 20, PlayerKind::Human)
+        .player(2, 2, PlayerKind::Human)
+        .online(1, "Tester One", "TEST#001", "uid-1")
+        .online(2, "Tester Two", "TEST#002", "uid-2")
+        .match_id("mode.direct-7", n)
+        .seed(n);
+    for f in -123..=700 {
+        b = b.frame(f, 1, 4, (f.max(0) % 90) as f32).frame(f, 2, 4, 20.0);
+    }
+    b.frame(701, 1, 2, 40.0).frame(701, 2, 0, 90.0).end(2, None)
+}
+
+/// A rated best-of-3 set of two games, each ingested from `slp_long`. Returns (a, b).
+async fn rated_long_set(app: &TestApp) -> (i64, i64) {
+    let (a, b) = (account(&app.state.db, "a").await, account(&app.state.db, "b").await);
+    for (acc, code, uid) in [(a, "TEST#001", "uid-1"), (b, "TEST#002", "uid-2")] {
+        sqlx::query("INSERT INTO ladder_links (account_id, code, slippi_uid, linked_at, verified_at) VALUES (?, ?, ?, 1, 1)")
+            .bind(acc)
+            .bind(code)
+            .bind(uid)
+            .execute(&app.state.db)
+            .await
+            .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO ladder_sets (season_id, a, b, code_a, code_b, best_of, state, created_at, last_activity_at)
+         VALUES (1, ?, ?, 'TEST#001', 'TEST#002', 3, 'active', ?, ?)",
+    )
+    .bind(a)
+    .bind(b)
+    // Current times, so the queue sweeper does not void the set as idle mid-test.
+    .bind(now_unix())
+    .bind(now_unix())
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+    let bc = Broadcast {
+        id: "b1".into(),
+        name: "TEST#001".into(),
+        broadcaster: Broadcaster { name: "TEST#001".into(), uid: "uid-1".into() },
+    };
+    for n in 1..=2 {
+        ladder::ingest(&app.state, Some(&bc), &slp_long(n).build(), now_unix()).await.unwrap();
+    }
+    let state: String = sqlx::query_scalar("SELECT state FROM ladder_sets").fetch_one(&app.state.db).await.unwrap();
+    assert_eq!(state, "done");
+    (a, b)
+}
+
+async fn wp_rows(app: &TestApp) -> Vec<(i64, String, Option<String>, Option<String>, Option<String>, Option<String>)> {
+    sqlx::query_as(
+        "SELECT game_id, state, reason, series_json, moment_json, swings_json FROM game_winprob ORDER BY game_id",
+    )
+    .fetch_all(&app.state.db)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn step_writes_series_and_rebuilds() {
+    let app = app().await;
+    let (a, _b) = rated_long_set(&app).await;
+    let (_, v1, before) = recap_for(&app, 1, a).await;
+    assert_eq!(v1, 1);
+    assert!(before.iter().all(|c| !matches!(c, Card::Game { series: Some(_), .. })));
+
+    assert_eq!(worker::step(&app.state, &model(), 5).await.unwrap(), 2);
+    let rows = wp_rows(&app).await;
+    assert_eq!(rows.len(), 2);
+    for (_, state, reason, series, moment, swings) in &rows {
+        assert_eq!(state, "done", "{reason:?}");
+        assert!(series.is_some() && swings.is_some());
+        let _ = moment; // may legitimately be None for a flat synthetic model
+    }
+    let model_id: String = sqlx::query_scalar("SELECT model_id FROM game_winprob LIMIT 1").fetch_one(&app.state.db).await.unwrap();
+    assert_eq!(model_id, model().model_id());
+
+    let (_, v2, after) = recap_for(&app, 1, a).await;
+    assert!(v2 > v1, "{v2}");
+    assert!(after.iter().any(|c| matches!(c, Card::Game { series: Some(s), .. } if !s.is_empty())));
+    // Nothing left waiting.
+    assert_eq!(worker::step(&app.state, &model(), 6).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn missing_replay_marks_unusable_once() {
+    let app = app().await;
+    rated_long_set(&app).await;
+    std::fs::remove_dir_all(app.state.cfg.replay_dir.join("ladder")).unwrap();
+    assert_eq!(worker::step(&app.state, &model(), 5).await.unwrap(), 2);
+    let rows = wp_rows(&app).await;
+    assert_eq!(rows.len(), 2);
+    for (_, state, reason, series, ..) in &rows {
+        assert_eq!(state, "unusable");
+        assert!(reason.as_deref().is_some_and(|r| !r.is_empty()));
+        assert!(series.is_none());
+    }
+    assert_eq!(worker::step(&app.state, &model(), 6).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn null_ports_give_series_without_moment() {
+    let app = app().await;
+    rated_long_set(&app).await;
+    sqlx::query("UPDATE ladder_games SET port_a = NULL, port_b = NULL").execute(&app.state.db).await.unwrap();
+    assert_eq!(worker::step(&app.state, &model(), 5).await.unwrap(), 2);
+    for (_, state, _, series, moment, _) in wp_rows(&app).await {
+        assert_eq!(state, "done");
+        assert!(series.is_some());
+        assert!(moment.is_none());
+    }
+}
+
+#[tokio::test]
+async fn only_counted_games_are_processed() {
+    let app = app().await;
+    rated_long_set(&app).await;
+    sqlx::query("UPDATE ladder_games SET state = 'excluded' WHERE game_no = 1").execute(&app.state.db).await.unwrap();
+    assert_eq!(worker::step(&app.state, &model(), 5).await.unwrap(), 1);
+    assert_eq!(wp_rows(&app).await.len(), 1);
+}
+
+#[tokio::test]
+async fn no_model_builds_plain_recaps() {
+    let app = app().await;
+    let (a, _) = rated_long_set(&app).await;
+    // No model: the loop ends at once and never touches a game.
+    tokio::time::timeout(std::time::Duration::from_secs(5), worker::run(app.state.clone(), None))
+        .await
+        .expect("run returns without a model");
+    assert!(wp_rows(&app).await.is_empty());
+    let (_, v, cards) = recap_for(&app, 1, a).await;
+    assert_eq!(v, 1);
+    assert!(cards.iter().all(|c| !matches!(c, Card::Game { series: Some(_), .. })));
 }

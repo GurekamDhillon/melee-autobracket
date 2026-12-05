@@ -113,6 +113,17 @@ pub async fn build_app(cfg: Config, resim: Arc<dyn Resim>) -> anyhow::Result<(Ro
         state.tasks.add(worker.abort_handle());
     }
     ladder::start(&state);
+    if state.cfg.ladder.is_some() && state.cfg.recaps.model_path.is_some() {
+        let model = state.cfg.recaps.model_path.as_deref().and_then(|path| {
+            winprob::WinProb::load(path)
+                .map(Arc::new)
+                .map_err(|e| tracing::warn!(error = %logging::detail(&e), "win% model did not load"))
+                .ok()
+        });
+        let st = state.clone();
+        let win = tokio::spawn(recap::worker::run(st, model));
+        state.tasks.add(win.abort_handle());
+    }
     let limiter = governor.limiter().clone();
     let trim = tokio::spawn(async move {
         let mut tick = tokio::time::interval(RATE_LIMIT_TRIM_PERIOD);

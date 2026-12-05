@@ -89,6 +89,25 @@ pub struct Config {
     /// The rated quick-queue ladder (docs/ladder.md). Absent: off, its routes are 404.
     #[serde(default)]
     pub ladder: Option<crate::ladder::LadderConfig>,
+    /// Win probability for recaps (docs/ladder.md).
+    #[serde(default)]
+    pub recaps: RecapsConfig,
+}
+
+/// The `[recaps]` table.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(default, deny_unknown_fields)]
+pub struct RecapsConfig {
+    /// The win-probability weights file. Absent: no win% (recaps are built without it).
+    pub model_path: Option<PathBuf>,
+    /// Frames between win% samples.
+    pub every_frames: usize,
+}
+
+impl Default for RecapsConfig {
+    fn default() -> Self {
+        RecapsConfig { model_path: None, every_frames: 10 }
+    }
 }
 
 /// The `[identity]` table. Secrets (`proxy_secret`, the hook keys) never appear in `Debug`.
@@ -335,6 +354,7 @@ impl Config {
             identity: None,
             site: SiteConfig::default(),
             ladder: None,
+            recaps: RecapsConfig::default(),
         }
     }
 
