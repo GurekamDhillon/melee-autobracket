@@ -651,6 +651,12 @@ docker compose -f deploy/docker-compose.yml start
 
 The archive contains the organiser's secret key: keep it as private as the key itself.
 
+## Ladder
+
+A members-only rated quick queue, followed through Slippi Launcher broadcasts with no
+uploader or companion app: [docs/ladder.md](docs/ladder.md), status in
+[docs/ladder-status.md](docs/ladder-status.md).
+
 ## Limits
 
 Phase 1 is a working tournament system with honest gaps:
