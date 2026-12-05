@@ -1,6 +1,28 @@
 <p class="notice" id="status" role="status" hidden></p>
-<main id="main">
-  <h1 id="title">Set</h1>
-  <p id="summary"></p>
-  <ol class="rows" id="games"></ol>
+<main id="main" class="ld" aria-busy="true">
+  <div class="ld-head">
+    <div class="ld-title">
+      <div class="t-label" id="ld-where">Ladder</div>
+      <div class="ld-name">
+        <span class="ld-num ld-big" id="ld-score"></span>
+        <span class="ld-num ld-vs" id="ld-vs"></span>
+      </div>
+    </div>
+    <dl class="ld-stats" id="ld-stats"></dl>
+  </div>
+  <div class="ld-stage" id="ld-stage">
+    <section class="ld-panel" aria-labelledby="ld-games-label">
+      <div class="ld-panel-head">
+        <span class="t-label" id="ld-games-label">Games</span>
+        <span class="t-label" id="ld-best-of"></span>
+      </div>
+      <div class="ld-scroll">
+        <table class="ld-table">
+          <thead><tr><th>Game</th><th>Stage</th><th class="wide">Characters</th><th>Winner</th><th>Stocks</th><th>State</th><th class="wide">Seen by</th></tr></thead>
+          <tbody id="ld-games"></tbody>
+        </table>
+      </div>
+    </section>
+    <aside class="ld-side" id="ld-side" aria-label="Players"></aside>
+  </div>
 </main>

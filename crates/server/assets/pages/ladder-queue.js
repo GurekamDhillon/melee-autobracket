@@ -1,7 +1,9 @@
 // The ladder queue: /ladder/queue. Link a connect code, join or leave, see the match.
 (function () {
-  const { getJson, setNotice } = AB;
+  const { el, getJson, setNotice, fmtWhen } = AB;
   const $ = (id) => document.getElementById(id);
+  const dash = "–";
+  const STATE = { idle: "Idle", queued: "Searching", matched: "Matched", cooldown: "Cooldown" };
 
   async function send(method, path, body) {
     const res = await fetch(path, {
@@ -17,26 +19,55 @@
     return res.status === 204 ? null : res.json();
   }
 
+  function stat(label, value, cls) {
+    const box = el("div");
+    box.append(el("dt", "t-label", label), el("dd", "ld-num" + (cls ? " " + cls : ""), value));
+    return box;
+  }
+
+  function facts(pairs) {
+    const dl = $("queue-facts");
+    dl.textContent = "";
+    for (const [k, v, cls] of pairs) dl.append(stat(k, v, cls));
+    dl.hidden = !pairs.length;
+  }
+
   function render(me) {
-    $("spectator-id").textContent = me.spectator_id || "(not set yet)";
-    if (!me.code) $("code-state").textContent = "No code linked.";
-    else if (me.verified) $("code-state").textContent = me.code + " (proven by your broadcast)";
-    else $("code-state").textContent = me.code + " (proven by your first broadcast to the ladder)";
+    $("spectator-id").textContent = me.spectator_id || dash;
+    $("code-state").textContent = me.code || dash;
+    const proof = $("code-proof");
+    proof.hidden = !me.code;
+    proof.textContent = me.verified ? "Verified" : "Unverified";
     const s = me.queue;
-    $("join").hidden = s.state !== "idle";
+    $("join").hidden = !me.member || s.state !== "idle";
     $("leave").hidden = s.state !== "queued";
-    if (!me.member) $("queue-state").textContent = "The ladder is for members of its Discord server.";
-    else if (s.state === "idle") $("queue-state").textContent = "Not queued.";
-    else if (s.state === "queued") $("queue-state").textContent = "Searching (rating window ±" + Math.round(s.window) + ")…";
-    else if (s.state === "matched") $("queue-state").textContent =
-      "Matched with " + s.opponent + ": Slippi Direct to " + s.opponent_code + ", best of " + s.best_of +
-      ". Score " + s.wins[0] + "–" + s.wins[1] + ".";
-    else if (s.state === "cooldown") $("queue-state").textContent = "You missed a set; you can queue again later.";
+    const setLink = $("set-link");
+    setLink.hidden = s.state !== "matched";
+    if (s.state === "matched") setLink.href = "/ladder/sets/" + encodeURIComponent(s.set_id);
+    const label = me.member ? STATE[s.state] || s.state : "Members only";
+    $("queue-state").textContent = label;
+    $("queue-state").classList.toggle("ld-acc", s.state === "matched");
+    const stats = $("ld-stats");
+    stats.textContent = "";
+    if (s.state === "queued") {
+      stats.append(stat("Window", "±" + Math.round(s.window)));
+      facts([]);
+    } else if (s.state === "matched") {
+      stats.append(stat("Set", "#" + s.set_id), stat("Score", s.wins[0] + dash + s.wins[1], "ld-acc"));
+      facts([["Opponent", s.opponent], ["Code", s.opponent_code], ["Best of", String(s.best_of)]]);
+    } else if (s.state === "cooldown") facts([["Until", fmtWhen(s.until).rel]]);
+    else facts([]);
   }
 
   async function refresh() {
     try { render(await getJson("/ladder/api/me")); setNotice("status", ""); }
-    catch (e) { setNotice("status", e.status === 401 ? "Sign in with Discord to play." : "Could not load (" + e.message + ")."); }
+    catch (e) {
+      if (e.status === 401) {
+        $("queue-state").textContent = "Signed out";
+        $("join").hidden = true;
+        $("leave").hidden = true;
+      } else setNotice("status", "Error " + (e.status || e.message));
+    }
   }
 
   $("save-code").addEventListener("click", () =>

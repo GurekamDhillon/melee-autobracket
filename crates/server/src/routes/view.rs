@@ -130,7 +130,16 @@ const SOURCES: &[(&str, &str, &str, &str)] = &[
 
 /// Pages with styles of their own, appended to the shared stylesheet in the page's one
 /// `<style>` block (so its hash pins both).
-const PAGE_CSS: &[(&str, &str)] = &[("recap", include_str!("../../assets/pages/recap.css"))];
+const PAGE_CSS: &[(&str, &str)] = &[
+    ("recap", include_str!("../../assets/pages/recap.css")),
+    ("ladder", LADDER_CSS),
+    ("ladder-player", LADDER_CSS),
+    ("ladder-set", LADDER_CSS),
+    ("ladder-queue", LADDER_CSS),
+];
+
+/// The four ladder pages share one page stylesheet.
+const LADDER_CSS: &str = include_str!("../../assets/pages/ladder.css");
 
 /// A finished page and the policy that pins its inline blocks.
 struct Page {

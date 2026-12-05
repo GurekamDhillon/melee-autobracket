@@ -1,7 +1,8 @@
 //! A local server holding two synthetic rated sets (one charted, one without win%) and their
-//! recaps, for looking at the recap viewer: `cargo run -p autobracket-server --example
-//! recap_demo`, then open the printed links. Everything lives in a temporary directory that goes
-//! when the process ends. Names, codes and numbers are made up.
+//! recaps, after forty earlier made-up sets between eight players (so the ladder pages have
+//! rows), for looking at the recap viewer and the ladder pages: `cargo run -p autobracket-server
+//! --example recap_demo`, then open the printed links. Everything lives in a temporary directory
+//! that goes when the process ends. Names, codes and numbers are made up.
 
 use autobracket_server::ladder::{LadderConfig, OneSided};
 use autobracket_server::recap;
@@ -10,6 +11,32 @@ use sqlx::SqlitePool;
 
 async fn exec(db: &SqlitePool, sql: &str) {
     sqlx::query(sqlx::AssertSqlSafe(sql.to_owned())).execute(db).await.expect(sql);
+}
+
+/// Each made-up player's running rating and season record, by account id.
+struct Walk {
+    rating: [f64; 9],
+    record: [(i64, i64); 9],
+}
+
+/// Rates `acc` in `set`: a win adds `delta`, a loss takes it away; one history row.
+async fn rated(db: &SqlitePool, w: &mut Walk, set: i64, acc: usize, won: bool, delta: f64, at: i64) {
+    let before = w.rating[acc];
+    let after = if won { before + delta } else { before - delta };
+    exec(
+        db,
+        &format!(
+            "INSERT INTO ladder_rating_history (account_id, season_id, set_id, rating_before, rd_before,
+                 rating_after, rd_after, at) VALUES ({acc}, 1, {set}, {before}, 80, {after}, 78, {at})"
+        ),
+    )
+    .await;
+    w.rating[acc] = after;
+    if won {
+        w.record[acc].0 += 1;
+    } else {
+        w.record[acc].1 += 1;
+    }
 }
 
 /// A made-up P(port 1 wins) line: `keys` are (second, p) pairs, joined straight, every half
@@ -46,41 +73,52 @@ async fn main() {
     })
     .await;
     let db = &app.state.db;
-    exec(db, "INSERT INTO ladder_seasons (id, name, started_at) VALUES (1, 'S1', 1)").await;
-    for (id, sub, tag) in [(1, "one", "Player One"), (2, "five", "Player Five"), (3, "three", "Player Three")] {
+    // The server may have opened season 1 itself already; either way it is called S1.
+    exec(db, "INSERT INTO ladder_seasons (id, name, started_at) VALUES (1, 'S1', 1) ON CONFLICT (id) DO UPDATE SET name = 'S1'").await;
+    let people = [
+        (1, "one", "Player One"), (2, "five", "Player Five"), (3, "three", "Player Three"),
+        (4, "four", "Player Four"), (5, "two", "Player Two"), (6, "six", "Player Six"),
+        (7, "seven", "Player Seven"), (8, "eight", "Player Eight"),
+    ];
+    for (id, sub, tag) in people {
         exec(db, &format!("INSERT INTO accounts (id, sub, created_at, last_seen_at) VALUES ({id}, '{sub}', 1, 1)")).await;
         exec(db, &format!("INSERT INTO players (key, tag, created_at, account_id) VALUES ('k{id}', '{tag}', 1, {id})")).await;
-    }
-    // Linked and rated, so the leaderboard and the ladder player pages have rows (made-up codes).
-    for (id, rating, wins, losses) in [(1, 1642.0, 7, 3), (2, 1874.0, 6, 4), (3, 1912.0, 8, 2)] {
+        // Linked (made-up codes), so the ladder player pages have rows.
         exec(db, &format!("INSERT INTO ladder_links (account_id, code, linked_at, verified_at) VALUES ({id}, 'TEST-{id}', 1, 1)")).await;
+    }
+    // Earlier sets between made-up pairs (no games), so every leaderboard row has a trend.
+    let mut walk = Walk { rating: [0.0; 9], record: [(0, 0); 9] };
+    for (id, r) in walk.rating.iter_mut().enumerate() {
+        *r = 1500.0 + 45.0 * (id % 5) as f64;
+    }
+    for i in 0..40usize {
+        // Every pair in turn: b is a + 1..7 places on, so never a.
+        let (a, b) = (1 + i % 8, 1 + (i + 1 + (i / 8) % 7) % 8);
+        let a_won = (i * 7 + a) % 3 != 0;
+        let (wa, wb) = if a_won { (2, i % 2) } else { (i % 2, 2) };
+        let set = i as i64 + 1;
+        let winner = if a_won { a } else { b };
         exec(
             db,
             &format!(
-                "INSERT INTO ladder_ratings (account_id, season_id, rating, rd, vol, sets, wins, losses, rated_at)
-                 VALUES ({id}, 1, {rating}, 60.0, 0.06, {}, {wins}, {losses}, 1)",
-                wins + losses
+                "INSERT INTO ladder_sets (id, season_id, a, b, code_a, code_b, best_of, state, wins_a, wins_b,
+                     winner, reason, created_at, last_activity_at, ended_at)
+                 VALUES ({set}, 1, {a}, {b}, 'TEST-{a}', 'TEST-{b}', 3, 'done', {wa}, {wb}, {winner}, 'played', {set}, {set}, {set})"
             ),
         )
         .await;
+        rated(db, &mut walk, set, a, a_won, 6.0 + ((i * 5) % 19) as f64, set).await;
+        rated(db, &mut walk, set, b, !a_won, 6.0 + ((i * 5 + 3) % 19) as f64, set).await;
     }
     exec(
         db,
         "INSERT INTO ladder_sets (id, season_id, a, b, code_a, code_b, best_of, state, wins_a, wins_b,
              winner, reason, created_at, last_activity_at, ended_at)
-         VALUES (1, 1, 1, 2, 'TEST#001', 'TEST#002', 3, 'done', 2, 1, 1, 'played', 1, 1, 1)",
+         VALUES (101, 1, 1, 2, 'TEST#001', 'TEST#002', 3, 'done', 2, 1, 1, 'played', 100, 100, 100)",
     )
     .await;
-    for (acc, before, after) in [(1, 1624.0, 1642.0), (2, 1700.0, 1683.0)] {
-        exec(
-            db,
-            &format!(
-                "INSERT INTO ladder_rating_history (account_id, season_id, set_id, rating_before, rd_before,
-                     rating_after, rd_after, at) VALUES ({acc}, 1, 1, {before}, 80, {after}, 78, 1)"
-            ),
-        )
-        .await;
-    }
+    rated(db, &mut walk, 101, 1, true, 18.0, 100).await;
+    rated(db, &mut walk, 101, 2, false, 17.0, 100).await;
     // (game, stage, chars, winner side, stocks, damage, seconds, series keys, moment, swings)
     type Game = (i64, i64, (i64, i64), i64, (i64, i64), (f64, f64), f32, Vec<(f32, f32)>, Option<&'static str>, &'static str);
     let games: [Game; 3] = [
@@ -100,7 +138,7 @@ async fn main() {
             "INSERT INTO ladder_games (set_id, game_key, game_no, state, first_seen_at, stage, char_a,
                  char_b, winner_side, stocks_a, stocks_b, last_frame, client, replay_sha256,
                  damage_a, damage_b, port_a, port_b)
-             VALUES (1, ?, ?, 'counted', 1, ?, ?, ?, ?, ?, ?, ?, 'test', 'x', ?, ?, 1, 2) RETURNING id",
+             VALUES (101, ?, ?, 'counted', 1, ?, ?, ?, ?, ?, ?, ?, 'test', 'x', ?, ?, 1, 2) RETURNING id",
         )
         .bind(format!("k{no}"))
         .bind(no)
@@ -133,15 +171,22 @@ async fn main() {
         db,
         "INSERT INTO ladder_sets (id, season_id, a, b, code_a, code_b, best_of, state, wins_a, wins_b,
              winner, reason, created_at, last_activity_at, ended_at)
-         VALUES (2, 1, 1, 3, 'TEST#001', 'TEST#003', 3, 'done', 0, 2, 3, 'played', 2, 2, 2)",
+         VALUES (102, 1, 1, 3, 'TEST#001', 'TEST#003', 3, 'done', 0, 2, 3, 'played', 101, 101, 101)",
     )
     .await;
-    for (acc, before, after) in [(1, 1642.0, 1629.0), (3, 1590.0, 1603.0)] {
+    rated(db, &mut walk, 102, 1, false, 13.0, 101).await;
+    rated(db, &mut walk, 102, 3, true, 13.0, 101).await;
+    // Rated just now, so the ratings' deviation has not grown with time.
+    let now = autobracket_server::db::now_unix();
+    for (id, _, _) in people {
+        let (wins, losses) = walk.record[id as usize];
         exec(
             db,
             &format!(
-                "INSERT INTO ladder_rating_history (account_id, season_id, set_id, rating_before, rd_before,
-                     rating_after, rd_after, at) VALUES ({acc}, 1, 2, {before}, 78, {after}, 77, 2)"
+                "INSERT INTO ladder_ratings (account_id, season_id, rating, rd, vol, sets, wins, losses, rated_at)
+                 VALUES ({id}, 1, {}, 60.0, 0.06, {}, {wins}, {losses}, {now})",
+                walk.rating[id as usize],
+                wins + losses
             ),
         )
         .await;
@@ -153,14 +198,14 @@ async fn main() {
                 "INSERT INTO ladder_games (set_id, game_key, game_no, state, first_seen_at, stage, char_a,
                      char_b, winner_side, stocks_a, stocks_b, last_frame, client, replay_sha256,
                      damage_a, damage_b, port_a, port_b)
-                 VALUES (2, 'm{no}', {no}, 'counted', 2, {stage}, 2, 20, 1, {sa}, {sb}, {last}, 'test', 'y', {da}, {db_}, 1, 2)"
+                 VALUES (102, 'm{no}', {no}, 'counted', 2, {stage}, 2, 20, 1, {sa}, {sb}, {last}, 'test', 'y', {da}, {db_}, 1, 2)"
             ),
         )
         .await;
     }
     let mut conn = db.acquire().await.unwrap();
-    recap::build_set_recaps(&mut conn, 1, 1).await.unwrap();
-    recap::build_set_recaps(&mut conn, 2, 1).await.unwrap();
+    recap::build_set_recaps(&mut conn, 101, 1).await.unwrap();
+    recap::build_set_recaps(&mut conn, 102, 1).await.unwrap();
     drop(conn);
     let shares: Vec<(i64, i64, String)> =
         sqlx::query_as("SELECT subject_id, account_id, share_id FROM recaps ORDER BY subject_id, account_id")

@@ -69,9 +69,67 @@ struct BoardRow {
     wins: i64,
     losses: i64,
     provisional: bool,
+    /// `[wins, losses]` over the player's last ten rated sets this season.
+    last10: [i64; 2],
+    /// The rating before the oldest of those sets, then after each, oldest first.
+    trend: Vec<f64>,
+    /// The rating change from the player's last rated set this season.
+    delta: Option<f64>,
 }
 
-/// `GET /ladder/api/leaderboard`: the season's rated players, by conservative rating.
+/// The season's rated players, established first, each group by conservative rating.
+async fn board(
+    conn: &mut sqlx::SqliteConnection,
+    cfg: &super::LadderConfig,
+    season: i64,
+    now: i64,
+) -> Result<Vec<BoardRow>, sqlx::Error> {
+    let ids: Vec<i64> =
+        sqlx::query_scalar("SELECT account_id FROM ladder_ratings WHERE season_id = ?")
+            .bind(season)
+            .fetch_all(&mut *conn)
+            .await?;
+    let mut rows = Vec::new();
+    for id in ids {
+        let c = rating::current(conn, cfg, id, season, now).await?;
+        // Newest first: (before, after, set winner).
+        let recent: Vec<(f64, f64, Option<i64>)> = sqlx::query_as(
+            "SELECT h.rating_before, h.rating_after, s.winner
+             FROM ladder_rating_history h JOIN ladder_sets s ON s.id = h.set_id
+             WHERE h.account_id = ? AND h.season_id = ? ORDER BY h.id DESC LIMIT 10",
+        )
+        .bind(id)
+        .bind(season)
+        .fetch_all(&mut *conn)
+        .await?;
+        let won = recent.iter().filter(|r| r.2 == Some(id)).count() as i64;
+        let mut trend: Vec<f64> = recent.iter().rev().map(|r| r.1).collect();
+        if let Some(oldest) = recent.last() {
+            trend.insert(0, oldest.0);
+        }
+        rows.push(BoardRow {
+            account_id: id,
+            name: display_name(conn, id).await?,
+            rating: c.rating.rating,
+            rd: c.rating.rd,
+            wins: c.wins,
+            losses: c.losses,
+            provisional: c.provisional(cfg),
+            last10: [won, recent.len() as i64 - won],
+            trend,
+            delta: recent.first().map(|r| r.1 - r.0),
+        });
+    }
+    rows.sort_by(|x, y| {
+        x.provisional.cmp(&y.provisional).then(
+            (y.rating - 2.0 * y.rd).total_cmp(&(x.rating - 2.0 * x.rd)),
+        )
+    });
+    Ok(rows)
+}
+
+/// `GET /ladder/api/leaderboard`: the season's rated players, by conservative rating, with the
+/// season's counts (finished sets, players queued) and its latest finished sets.
 async fn leaderboard(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
     let cfg = cfg(&state)?;
     let now = now_unix();
@@ -81,34 +139,99 @@ async fn leaderboard(State(state): State<AppState>) -> Result<Json<Value>, ApiEr
         .bind(season)
         .fetch_one(&mut *conn)
         .await?;
-    let ids: Vec<i64> =
-        sqlx::query_scalar("SELECT account_id FROM ladder_ratings WHERE season_id = ?")
+    let rows = board(&mut conn, cfg, season, now).await?;
+    let sets: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM ladder_sets WHERE season_id = ? AND state = 'done'")
             .bind(season)
-            .fetch_all(&mut *conn)
+            .fetch_one(&mut *conn)
             .await?;
-    let mut rows = Vec::new();
-    for id in ids {
-        let c = rating::current(&mut conn, cfg, id, season, now).await?;
-        rows.push(BoardRow {
-            account_id: id,
-            name: display_name(&mut conn, id).await?,
-            rating: c.rating.rating,
-            rd: c.rating.rd,
-            wins: c.wins,
-            losses: c.losses,
-            provisional: c.provisional(cfg),
-        });
+    let queued: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ladder_queue")
+        .fetch_one(&mut *conn)
+        .await?;
+    let latest: Vec<(i64, i64, i64, i64, i64, Option<i64>)> = sqlx::query_as(
+        "SELECT id, a, b, wins_a, wins_b, winner FROM ladder_sets
+         WHERE season_id = ? AND state = 'done' ORDER BY ended_at DESC, id DESC LIMIT 6",
+    )
+    .bind(season)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut recent = Vec::with_capacity(latest.len());
+    for (id, a, b, wa, wb, winner) in latest {
+        recent.push(json!({
+            "id": id,
+            "a": {"account_id": a, "name": display_name(&mut conn, a).await?},
+            "b": {"account_id": b, "name": display_name(&mut conn, b).await?},
+            "wins": [wa, wb],
+            "winner": winner,
+        }));
     }
-    // Established players first, each group by conservative rating.
-    rows.sort_by(|x, y| {
-        x.provisional.cmp(&y.provisional).then(
-            (y.rating - 2.0 * y.rd).total_cmp(&(x.rating - 2.0 * x.rd)),
-        )
-    });
-    Ok(Json(json!({"season": season_name, "players": rows})))
+    Ok(Json(json!({
+        "season": season_name,
+        "sets": sets,
+        "queued": queued,
+        "players": rows,
+        "recent": recent,
+    })))
 }
 
-/// `GET /ladder/api/players/{id}`.
+/// Viewer `account`'s recap of set `set`: its share id and, when its games have charts, the
+/// viewer's win% through the set (every game's line joined, at most [`SPARK_POINTS`] points).
+async fn set_recap(
+    conn: &mut sqlx::SqliteConnection,
+    set: i64,
+    account: i64,
+) -> Result<(Option<String>, Option<Vec<f32>>), sqlx::Error> {
+    let row: Option<(String, String)> = sqlx::query_as(
+        "SELECT share_id, cards_json FROM recaps WHERE scope = 'set' AND subject_id = ? AND account_id = ?",
+    )
+    .bind(set)
+    .bind(account)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some((share, cards)) = row else { return Ok((None, None)) };
+    let cards: Vec<recap::Card> = serde_json::from_str(&cards).unwrap_or_default();
+    let line: Vec<f32> = cards
+        .iter()
+        .filter_map(|c| match c {
+            recap::Card::Game { series: Some(s), .. } => Some(s.iter().map(|p| p.1)),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    Ok((Some(share), (!line.is_empty()).then(|| thin(&line, SPARK_POINTS))))
+}
+
+/// The most points a per-set win% sparkline carries.
+const SPARK_POINTS: usize = 60;
+
+/// `points` cut to at most `n`, evenly spaced, keeping the first and last, rounded to 0.001.
+fn thin(points: &[f32], n: usize) -> Vec<f32> {
+    let round = |v: f32| (v * 1000.0).round() / 1000.0;
+    if points.len() <= n || n < 2 {
+        return points.iter().copied().map(round).collect();
+    }
+    (0..n).map(|i| round(points[i * (points.len() - 1) / (n - 1)])).collect()
+}
+
+/// `account`'s rating change from set `set` and the rating it came to, if the set was rated.
+async fn set_rating(
+    conn: &mut sqlx::SqliteConnection,
+    set: i64,
+    account: i64,
+) -> Result<Option<(f64, f64)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT rating_before, rating_after FROM ladder_rating_history
+         WHERE set_id = ? AND account_id = ? ORDER BY id DESC LIMIT 1",
+    )
+    .bind(set)
+    .bind(account)
+    .fetch_optional(&mut *conn)
+    .await
+}
+
+/// `GET /ladder/api/players/{id}`: the player's rating and place this season, the season's
+/// rating line (`rating_history`: the rating before the first rated set, then after each, oldest
+/// first), and recent sets, each with the rating change, the player's recap and its win% line.
 async fn player(State(state): State<AppState>, Path(id): Path<i64>) -> Result<Json<Value>, ApiError> {
     let cfg = cfg(&state)?;
     let now = now_unix();
@@ -126,6 +249,11 @@ async fn player(State(state): State<AppState>, Path(id): Path<i64>) -> Result<Js
         .fetch_one(&mut *conn)
         .await?;
     let c = rating::current(&mut conn, cfg, id, season, now).await?;
+    let rank = board(&mut conn, cfg, season, now)
+        .await?
+        .iter()
+        .position(|r| r.account_id == id)
+        .map(|i| i + 1);
     let history: Vec<(i64, f64, f64, f64, f64, i64)> = sqlx::query_as(
         "SELECT set_id, rating_before, rd_before, rating_after, rd_after, at
          FROM ladder_rating_history WHERE account_id = ? AND season_id = ? ORDER BY id DESC LIMIT 50",
@@ -134,8 +262,15 @@ async fn player(State(state): State<AppState>, Path(id): Path<i64>) -> Result<Js
     .bind(season)
     .fetch_all(&mut *conn)
     .await?;
-    let sets: Vec<(i64, i64, i64, String, i64, i64, Option<i64>, Option<String>)> = sqlx::query_as(
-        "SELECT id, a, b, state, wins_a, wins_b, winner, reason FROM ladder_sets
+    let mut line = Vec::with_capacity(history.len() + 1);
+    if let Some((_, before, _, _, _, at)) = history.last() {
+        line.push(json!({"set_id": null, "rating": before, "at": at}));
+    }
+    for (set_id, _, _, after, _, at) in history.iter().rev() {
+        line.push(json!({"set_id": set_id, "rating": after, "at": at}));
+    }
+    let sets: Vec<(i64, i64, i64, String, i64, i64, Option<i64>, Option<String>, Option<i64>)> = sqlx::query_as(
+        "SELECT id, a, b, state, wins_a, wins_b, winner, reason, ended_at FROM ladder_sets
          WHERE a = ? OR b = ? ORDER BY id DESC LIMIT 20",
     )
     .bind(id)
@@ -143,19 +278,27 @@ async fn player(State(state): State<AppState>, Path(id): Path<i64>) -> Result<Js
     .fetch_all(&mut *conn)
     .await?;
     let mut recent = Vec::new();
-    for (sid, a, b, st, wa, wb, winner, reason) in sets {
+    for (sid, a, b, st, wa, wb, winner, reason, ended) in sets {
         let (opp, mine, theirs) = if a == id { (b, wa, wb) } else { (a, wb, wa) };
         let result = match (st.as_str(), winner) {
             ("done", Some(w)) if w == id => "won".to_string(),
             ("done", Some(_)) => "lost".to_string(),
             _ => st.clone(),
         };
+        let (share_id, winprob) = set_recap(&mut conn, sid, id).await?;
+        let delta = set_rating(&mut conn, sid, id).await?.map(|(before, after)| after - before);
         recent.push(json!({
             "id": sid,
             "opponent": display_name(&mut conn, opp).await?,
+            "opponent_id": opp,
             "score": format!("{mine}-{theirs}"),
+            "wins": [mine, theirs],
             "result": result,
             "reason": reason,
+            "ended_at": ended,
+            "delta": delta,
+            "share_id": share_id,
+            "winprob": winprob,
         }));
     }
     Ok(Json(json!({
@@ -168,6 +311,9 @@ async fn player(State(state): State<AppState>, Path(id): Path<i64>) -> Result<Js
         "losses": c.losses,
         "sets_played": c.sets,
         "provisional": c.provisional(cfg),
+        "rank": rank,
+        "last_delta": history.first().map(|h| h.3 - h.1),
+        "rating_history": line,
         "history": history.iter().map(|(s, rb, db, ra, da, at)| json!({
             "set_id": s, "rating_before": rb, "rd_before": db, "rating_after": ra, "rd_after": da, "at": at
         })).collect::<Vec<_>>(),
@@ -175,7 +321,22 @@ async fn player(State(state): State<AppState>, Path(id): Path<i64>) -> Result<Js
     })))
 }
 
-/// `GET /ladder/api/sets/{id}`: the set and every game, with why it counted or not.
+/// One player of set `set` as the set API shows them.
+async fn set_side(conn: &mut sqlx::SqliteConnection, set: i64, account: i64) -> Result<Value, sqlx::Error> {
+    let rated = set_rating(conn, set, account).await?;
+    let (share_id, _) = set_recap(conn, set, account).await?;
+    Ok(json!({
+        "account_id": account,
+        "name": display_name(conn, account).await?,
+        "rating_before": rated.map(|r| r.0),
+        "rating_after": rated.map(|r| r.1),
+        "share_id": share_id,
+    }))
+}
+
+/// `GET /ladder/api/sets/{id}`: the set and every game, with why it counted or not. Each
+/// player carries their rating before and after the set (once rated) and their recap's
+/// `share_id` (once built).
 async fn set(State(state): State<AppState>, Path(id): Path<i64>) -> Result<Json<Value>, ApiError> {
     cfg(&state)?;
     let mut conn = state.db.acquire().await?;
@@ -199,10 +360,12 @@ async fn set(State(state): State<AppState>, Path(id): Path<i64>) -> Result<Json<
     .bind(id)
     .fetch_all(&mut *conn)
     .await?;
+    let side_a = set_side(&mut conn, id, a).await?;
+    let side_b = set_side(&mut conn, id, b).await?;
     Ok(Json(json!({
         "id": id,
-        "a": {"account_id": a, "name": display_name(&mut conn, a).await?},
-        "b": {"account_id": b, "name": display_name(&mut conn, b).await?},
+        "a": side_a,
+        "b": side_b,
         "state": st,
         "best_of": best_of,
         "wins": [wa, wb],

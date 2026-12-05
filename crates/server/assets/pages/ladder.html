@@ -1,6 +1,21 @@
 <p class="notice" id="status" role="status" hidden></p>
-<main id="main">
-  <p><a href="/ladder/queue">Play: join the queue</a></p>
-  <h1 id="season">Ladder</h1>
-  <ol class="rows" id="board" aria-busy="true"></ol>
+<main id="main" class="ld" aria-busy="true">
+  <div class="ld-head">
+    <div class="ld-title">
+      <div class="t-label" id="ld-where">Ladder</div>
+      <div class="ld-name"><span class="ld-num ld-big">Ladder</span></div>
+    </div>
+    <dl class="ld-stats" id="ld-stats"></dl>
+  </div>
+  <div class="ld-stage" id="ld-stage">
+    <section class="ld-panel" aria-label="Leaderboard">
+      <div class="ld-scroll">
+        <table class="ld-table" id="board">
+          <thead><tr><th class="ld-rank">#</th><th>Player</th><th>Rating</th><th class="wide">±</th><th class="wide">W–L</th><th>Last 10</th><th>Trend</th></tr></thead>
+          <tbody id="board-rows"></tbody>
+        </table>
+      </div>
+    </section>
+    <aside class="ld-side" id="ld-side" aria-label="At a glance"></aside>
+  </div>
 </main>

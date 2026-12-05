@@ -1,18 +1,109 @@
-// A ladder set: /ladder/sets/{id}. Every game with whether it counted and why.
+// A ladder set: /ladder/sets/{id}. The result first, as the recap's Result card has it (from the
+// signed-in player's side when they played it), then every game with whether it counted, and
+// each player's rating change and recap.
 (function () {
-  const { el, getJson, setNotice } = AB;
+  const { el, getJson, setNotice, charName, stageName } = AB;
+  const $ = (id) => document.getElementById(id);
   const id = location.pathname.split("/").pop();
-  getJson("/ladder/api/sets/" + encodeURIComponent(id)).then((s) => {
-    document.getElementById("title").textContent = s.a.name + " vs " + s.b.name;
-    document.getElementById("summary").textContent =
-      s.state + " · " + s.wins[0] + "–" + s.wins[1] + " · best of " + s.best_of + (s.reason ? " · " + s.reason : "");
-    const g = document.getElementById("games");
-    for (const x of s.games) {
-      const who = x.winner === 0 ? s.a.name : x.winner === 1 ? s.b.name : "no winner";
-      const seen = [x.seen_a ? s.a.name : null, x.seen_b ? s.b.name : null].filter(Boolean).join(" + ") || "unknown stream";
-      g.append(el("li", "row-line",
-        (x.game_no ? "Game " + x.game_no : "Not counted") + ": stage " + x.stage + ", " + who +
-        " · " + x.state + (x.reason ? " (" + x.reason + ")" : "") + " · seen by " + seen));
+  const minus = "−";
+  const dash = "–";
+  const signed = (n) => (n > 0 ? "+" : n < 0 ? minus : "±") + Math.abs(n);
+  const STATE = { active: "Live", disputed: "Disputed", void: "Void", done: "Done" };
+  const GAME_STATE = { counted: "Counted", excluded: "Excluded", disputed: "Disputed", pending: "Pending" };
+
+  function stat(label, value, cls, sub) {
+    const box = el("div");
+    box.append(el("dt", "t-label", label), el("dd", "ld-num" + (cls ? " " + cls : ""), value));
+    if (sub) box.append(sub);
+    return box;
+  }
+
+  function change(p) {
+    return typeof p.rating_after === "number" ? Math.round(p.rating_after - p.rating_before) : null;
+  }
+
+  function playerLink(p) {
+    const a = el("a", null, p.name);
+    a.href = "/ladder/players/" + encodeURIComponent(p.account_id);
+    return a;
+  }
+
+  function playerBox(p, won) {
+    const b = el("div", "ld-box");
+    const head = el("div", "ld-row");
+    const who = el("span", "ld-who");
+    who.append(playerLink(p));
+    head.append(who);
+    if (won) head.append(el("span", "badge-w", "W"));
+    b.append(head);
+    const d = change(p);
+    if (d !== null) {
+      const r = el("div", "ld-row");
+      r.append(el("span", "ld-num ld-n52", String(Math.round(p.rating_after))),
+        el("span", "ld-num ld-n52" + (d > 0 ? " ld-acc" : " t-2"), signed(d)));
+      b.append(r, el("div", "t-label", Math.round(p.rating_before) + " → " + Math.round(p.rating_after)));
     }
-  }).catch((e) => setNotice("status", "Could not load the set (" + e.message + ")."));
+    if (p.share_id) {
+      const go = el("div", "ld-actions");
+      const a = el("a", "btn", "Recap ▸");
+      a.href = "/r/" + encodeURIComponent(p.share_id);
+      go.append(a);
+      b.append(go);
+    }
+    return b;
+  }
+
+  function gameRow(s, g) {
+    const tr = el("tr");
+    const who = g.winner === 0 ? s.a.name : g.winner === 1 ? s.b.name : dash;
+    const seen = [g.seen_a ? s.a.name : null, g.seen_b ? s.b.name : null].filter(Boolean).join(" · ") || dash;
+    const stocks = g.stocks_a === null || g.stocks_b === null ? dash : g.stocks_a + dash + g.stocks_b;
+    const state = el("td", "q", GAME_STATE[g.state] || g.state);
+    if (g.reason) state.append(" ", el("span", "ld-chip", g.reason));
+    tr.append(el("td", "n", g.game_no ? String(g.game_no) : dash), el("td", null, stageName(g.stage)),
+      el("td", "q wide", charName(g.char_a) + " · " + charName(g.char_b)), el("td", "ld-who", who),
+      el("td", "n", stocks), state, el("td", "q wide", seen));
+    return tr;
+  }
+
+  async function me() {
+    try { return (await getJson("/ladder/api/me")).account_id; } catch (_) { return null; }
+  }
+
+  Promise.all([getJson("/ladder/api/sets/" + encodeURIComponent(id)), me()]).then(([s, meId]) => {
+    const done = s.state === "done";
+    $("ld-where").textContent = "Ladder · Set #" + s.id + (done ? "" : " · " + (STATE[s.state] || s.state));
+    document.getElementById("title").textContent = s.a.name + " vs " + s.b.name;
+    // From the signed-in player's side when they are in the set; otherwise a, then b.
+    const flip = meId !== null && meId === s.b.account_id;
+    const mine = meId !== null && (meId === s.a.account_id || flip);
+    const [you, them] = flip ? [s.b, s.a] : [s.a, s.b];
+    const [w0, w1] = flip ? [s.wins[1], s.wins[0]] : s.wins;
+    if (mine && done) {
+      $("ld-score").textContent = (s.winner === you.account_id ? "Won " : "Lost ") + w0 + dash + w1;
+      $("ld-vs").textContent = "vs " + them.name;
+    } else {
+      $("ld-score").textContent = w0 + dash + w1;
+      $("ld-vs").textContent = you.name + " vs " + them.name;
+    }
+    const stats = $("ld-stats");
+    if (mine && change(you) !== null) {
+      const d = change(you);
+      stats.append(stat("Rating", String(Math.round(you.rating_after))),
+        stat("Change", signed(d), d > 0 ? "ld-acc" : "t-2"));
+    } else {
+      stats.append(stat("Best of", String(s.best_of)), stat("Games", String(s.games.filter((g) => g.state === "counted").length)));
+    }
+    $("ld-best-of").textContent = "Best of " + s.best_of + (s.reason ? " · " + s.reason : "");
+
+    const rows = $("ld-games");
+    for (const g of s.games) rows.append(gameRow(s, g));
+    if (!s.games.length) {
+      const tr = el("tr");
+      tr.append(el("td", "n q", dash));
+      rows.append(tr);
+    }
+    $("ld-side").append(playerBox(you, s.winner === you.account_id), playerBox(them, s.winner === them.account_id));
+    $("main").removeAttribute("aria-busy");
+  }).catch((e) => setNotice("status", "Error " + (e.status || e.message)));
 })();

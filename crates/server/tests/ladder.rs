@@ -588,3 +588,169 @@ async fn ingest_stores_final_damage() {
             .unwrap();
     assert_eq!((a, b), (Some(37.0), Some(112.0)));
 }
+
+/// A best-of-3 set between TEST#001 (a) and TEST#002 (b) that b wins 2–0 through both streams,
+/// rated, with its recaps built; returns (set id, account a, account b).
+async fn finished_set(app: &TestApp) -> (i64, i64, i64) {
+    let (set, a, b) = paired(app).await;
+    let now = now_unix();
+    let (b1, b2) = (bc("b1", "TEST#001", "uid-1"), bc("b2", "TEST#002", "uid-2"));
+    for n in 1..=2 {
+        let g = game("mode.direct-7", n, 2).build();
+        ladder::ingest(&app.state, Some(&b1), &g, now).await.unwrap();
+        ladder::ingest(&app.state, Some(&b2), &g, now).await.unwrap();
+    }
+    assert_eq!(set_json(app, set).await["state"], "done");
+    (set, a, b)
+}
+
+async fn share_of(app: &TestApp, set: i64, account: i64) -> String {
+    sqlx::query_scalar("SELECT share_id FROM recaps WHERE scope = 'set' AND subject_id = ? AND account_id = ?")
+        .bind(set)
+        .bind(account)
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap()
+}
+
+async fn get_json(app: &TestApp, path: &str) -> Value {
+    reqwest::get(format!("{}{path}", app.url)).await.unwrap().json().await.unwrap()
+}
+
+#[tokio::test]
+async fn player_api_includes_rating_history_and_share_ids() {
+    let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(base_ladder())).await;
+    let (set, a, b) = finished_set(&app).await;
+    // Charts for both games (synthetic), then the recaps rebuilt with them.
+    let games: Vec<i64> = sqlx::query_scalar("SELECT id FROM ladder_games WHERE set_id = ? ORDER BY id")
+        .bind(set)
+        .fetch_all(&app.state.db)
+        .await
+        .unwrap();
+    for g in &games {
+        sqlx::query(
+            "INSERT INTO game_winprob (game_id, state, series_json, at)
+             VALUES (?, 'done', '{\"lower_port\":1,\"points\":[[0,0.5],[60,0.3],[120,0.1]]}', 1)",
+        )
+        .bind(g)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    }
+    {
+        let mut c = app.state.db.acquire().await.unwrap();
+        autobracket_server::recap::build_set_recaps(&mut c, set, now_unix()).await.unwrap();
+    }
+
+    let pb = get_json(&app, &format!("/ladder/api/players/{b}")).await;
+    let line = pb["rating_history"].as_array().unwrap();
+    assert_eq!(line.len(), 2, "{pb}");
+    assert_eq!(line[0]["rating"], 1500.0);
+    assert_eq!(line[0]["set_id"], Value::Null);
+    assert_eq!(line[1]["set_id"], set);
+    assert!(line[1]["rating"].as_f64().unwrap() > 1500.0);
+    assert_eq!(pb["rank"], 1);
+    assert!(pb["last_delta"].as_f64().unwrap() > 0.0);
+    let row = &pb["sets"][0];
+    assert_eq!(row["result"], "won");
+    assert_eq!(row["wins"], json!([2, 0]));
+    assert_eq!(row["share_id"], share_of(&app, set, b).await);
+    assert!(row["delta"].as_f64().unwrap() > 0.0);
+    // b is port 2, so b's line is 1 − p: 0.5, 0.7, 0.9 per game.
+    let wp: Vec<f64> = row["winprob"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    assert_eq!(wp.len(), 6, "{wp:?}");
+    assert!((wp[2] - 0.9).abs() < 1e-3, "{wp:?}");
+
+    let pa = get_json(&app, &format!("/ladder/api/players/{a}")).await;
+    assert_eq!(pa["sets"][0]["result"], "lost");
+    assert_eq!(pa["sets"][0]["share_id"], share_of(&app, set, a).await);
+    assert!(pa["sets"][0]["delta"].as_f64().unwrap() < 0.0);
+    assert!(pa["last_delta"].as_f64().unwrap() < 0.0);
+    assert_eq!(pa["rank"], 2);
+}
+
+#[tokio::test]
+async fn player_api_rows_without_a_recap_have_no_share_id() {
+    let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(base_ladder())).await;
+    let (set, a, _b) = paired(&app).await;
+    let pa = get_json(&app, &format!("/ladder/api/players/{a}")).await;
+    assert_eq!(pa["sets"][0]["id"], set);
+    assert_eq!(pa["sets"][0]["share_id"], Value::Null);
+    assert_eq!(pa["sets"][0]["winprob"], Value::Null);
+    assert_eq!(pa["sets"][0]["delta"], Value::Null);
+    assert_eq!(pa["rating_history"], json!([]));
+    assert_eq!(pa["last_delta"], Value::Null);
+}
+
+#[tokio::test]
+async fn set_api_includes_share_id_for_each_player() {
+    let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(base_ladder())).await;
+    let (set, a, b) = paired(&app).await;
+    // Not finished yet: no recap, no rating change.
+    let s = set_json(&app, set).await;
+    assert_eq!(s["a"]["share_id"], Value::Null);
+    assert_eq!(s["b"]["rating_after"], Value::Null);
+
+    let now = now_unix();
+    let (b1, b2) = (bc("b1", "TEST#001", "uid-1"), bc("b2", "TEST#002", "uid-2"));
+    for n in 1..=2 {
+        let g = game("mode.direct-7", n, 2).build();
+        ladder::ingest(&app.state, Some(&b1), &g, now).await.unwrap();
+        ladder::ingest(&app.state, Some(&b2), &g, now).await.unwrap();
+    }
+    let s = set_json(&app, set).await;
+    assert_eq!(s["state"], "done");
+    assert_eq!(s["a"]["account_id"], a);
+    assert_eq!(s["a"]["share_id"], share_of(&app, set, a).await);
+    assert_eq!(s["b"]["share_id"], share_of(&app, set, b).await);
+    assert_ne!(s["a"]["share_id"], s["b"]["share_id"]);
+    assert_eq!(s["a"]["rating_before"], 1500.0);
+    assert!(s["a"]["rating_after"].as_f64().unwrap() < 1500.0);
+    assert!(s["b"]["rating_after"].as_f64().unwrap() > 1500.0);
+}
+
+#[tokio::test]
+async fn leaderboard_rows_carry_last_ten_trend_and_delta() {
+    let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(base_ladder())).await;
+    let (set, a, b) = finished_set(&app).await;
+    let board = get_json(&app, "/ladder/api/leaderboard").await;
+    assert_eq!(board["sets"], 1);
+    assert_eq!(board["queued"], 0);
+    let top = &board["players"][0];
+    assert_eq!(top["account_id"], b);
+    assert_eq!(top["last10"], json!([1, 0]));
+    let trend = top["trend"].as_array().unwrap();
+    assert_eq!(trend.len(), 2);
+    assert_eq!(trend[0], 1500.0);
+    assert!(top["delta"].as_f64().unwrap() > 0.0);
+    let low = &board["players"][1];
+    assert_eq!(low["account_id"], a);
+    assert_eq!(low["last10"], json!([0, 1]));
+    assert!(low["delta"].as_f64().unwrap() < 0.0);
+    assert_eq!(board["recent"][0]["id"], set);
+    assert_eq!(board["recent"][0]["wins"], json!([0, 2]));
+    assert_eq!(board["recent"][0]["b"]["account_id"], b);
+}
+
+/// The ladder pages carry labels and numbers only: none of the old sentences.
+#[tokio::test]
+async fn ladder_pages_carry_no_prose() {
+    let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(base_ladder())).await;
+    for path in ["/ladder", "/ladder/queue", "/ladder/players/1", "/ladder/sets/1"] {
+        let html = reqwest::get(format!("{}{path}", app.url)).await.unwrap().text().await.unwrap();
+        for prose in [
+            "How a set works",
+            "Play: join the queue",
+            "No rated sets yet",
+            "Open Slippi Dolphin first",
+            "nothing else to install",
+            "No code linked",
+            "Could not load",
+            "Sign in with Discord to play",
+            "you can queue again later",
+            "unknown stream",
+        ] {
+            assert!(!html.contains(prose), "{path} still says {prose:?}");
+        }
+    }
+}

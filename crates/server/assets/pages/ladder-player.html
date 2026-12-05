@@ -1,9 +1,29 @@
 <p class="notice" id="status" role="status" hidden></p>
-<main id="main">
-  <h1 id="name">Player</h1>
-  <p id="rating"></p>
-  <h2>Rating history</h2>
-  <ol class="rows" id="history"></ol>
-  <h2>Recent sets</h2>
-  <ol class="rows" id="sets"></ol>
+<main id="main" class="ld" aria-busy="true">
+  <div class="ld-head">
+    <div class="ld-title">
+      <div class="t-label" id="ld-where">Ladder</div>
+      <div class="ld-name"><span class="ld-num ld-big" id="ld-name"></span></div>
+    </div>
+    <dl class="ld-stats" id="ld-stats"></dl>
+  </div>
+  <div class="ld-stage" id="ld-stage">
+    <section class="ld-panel" aria-labelledby="ld-line-label">
+      <div class="ld-panel-head">
+        <span class="t-label" id="ld-line-label">Rating</span>
+        <span class="t-label" id="ld-line-range"></span>
+      </div>
+      <div id="ld-line"></div>
+    </section>
+    <aside class="ld-side" id="ld-side" aria-label="Season"></aside>
+  </div>
+  <section class="ld-box ld-below" aria-labelledby="ld-sets-label">
+    <div class="t-label" id="ld-sets-label">Recent sets</div>
+    <div class="ld-scroll">
+      <table class="ld-table">
+        <thead><tr><th>Result</th><th>Opponent</th><th class="wide">Win%</th><th>Change</th><th class="wide">Set</th><th></th></tr></thead>
+        <tbody id="ld-sets"></tbody>
+      </table>
+    </div>
+  </section>
 </main>

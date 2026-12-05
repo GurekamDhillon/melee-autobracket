@@ -303,6 +303,17 @@ const AB = (function () {
     };
   }
 
+  // ---- Melee's ids ---------------------------------------------------------------------------
+
+  // External character ids as Game Start records them, and the legal stages' names.
+  const CHARS = ["Captain Falcon", "Donkey Kong", "Fox", "Mr. Game & Watch", "Kirby", "Bowser", "Link",
+    "Luigi", "Mario", "Marth", "Mewtwo", "Ness", "Peach", "Pikachu", "Ice Climbers", "Jigglypuff", "Samus",
+    "Yoshi", "Zelda", "Sheik", "Falco", "Young Link", "Dr. Mario", "Roy", "Pichu", "Ganondorf"];
+  const STAGES = { 2: "Fountain of Dreams", 3: "Pokémon Stadium", 8: "Yoshi's Story", 28: "Dream Land",
+    31: "Battlefield", 32: "Final Destination" };
+  const charName = (id) => CHARS[id] || "Character " + id;
+  const stageName = (id) => STAGES[id] || "Stage " + id;
+
   // ---- the shell's pieces -----------------------------------------------------------------
 
   // Marks the nav link for this page ("page"), or for the section a page belongs to ("true":
@@ -398,7 +409,7 @@ const AB = (function () {
     slotEntrant, doneWinner, isHidden, sideRounds, liveSetLines, scoreboard,
     pill, chip, statusTag, avatar, entrantsText, nextUp,
     fmtWhen, fmtDate, knownTime, eventDate, eventHref, playerHref,
-    poll, markNav, howToEnter, spark, showQueue,
+    poll, markNav, howToEnter, spark, showQueue, charName, stageName,
   };
 })();
 AB.markNav();
