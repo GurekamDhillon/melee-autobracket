@@ -116,11 +116,19 @@ pub async fn with_art(state: &AppState, res: Response) -> Response {
     Response::from_parts(parts, axum::body::Body::from(html))
 }
 
-/// Whether `rest` (after `/art/`) names a file of a pack: `manifest.json`, or
+/// The page-transition wipe's silhouette and its numbers ([`crate::wipe`]).
+pub const WIPE_SVG: &str = "wipe/wipe.svg";
+pub const WIPE_JSON: &str = "wipe/wipe.json";
+
+/// The policy an SVG is served under, should it be opened as a document: no script, no
+/// requests, its own inline styles (its frames' animation) only.
+pub const SVG_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+
+/// Whether `rest` (after `/art/`) names a file of a pack: `manifest.json`, the wipe's two files, or
 /// `<id>/<costume>/css.png` / `stock.png` with ids of at most three digits. Nothing else is
 /// ever read, so no path leaves the pack.
 fn allowed(rest: &str) -> bool {
-    if rest == "manifest.json" {
+    if rest == "manifest.json" || rest == WIPE_SVG || rest == WIPE_JSON {
         return true;
     }
     let parts: Vec<&str> = rest.split('/').collect();
@@ -137,8 +145,14 @@ pub async fn serve(State(state): State<AppState>, UrlPath(rest): UrlPath<String>
         return Err(none());
     }
     let bytes = tokio::fs::read(art.root().join(&rest)).await.map_err(|_| none())?;
-    let kind = if rest.ends_with(".png") { "image/png" } else { "application/json" };
-    Ok((
+    let kind = if rest.ends_with(".png") {
+        "image/png"
+    } else if rest.ends_with(".svg") {
+        "image/svg+xml"
+    } else {
+        "application/json"
+    };
+    let mut res = (
         [
             (header::CONTENT_TYPE, kind),
             (header::CACHE_CONTROL, ART_CACHE),
@@ -146,7 +160,11 @@ pub async fn serve(State(state): State<AppState>, UrlPath(rest): UrlPath<String>
         ],
         bytes,
     )
-        .into_response())
+        .into_response();
+    if rest.ends_with(".svg") {
+        res.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(SVG_CSP));
+    }
+    Ok(res)
 }
 
 #[cfg(test)]
@@ -155,12 +173,13 @@ mod tests {
 
     #[test]
     fn only_pack_files_are_allowed() {
-        for ok in ["manifest.json", "0/0/css.png", "26/5/stock.png", "100/12/css.png"] {
+        for ok in ["manifest.json", "wipe/wipe.svg", "wipe/wipe.json", "0/0/css.png", "26/5/stock.png", "100/12/css.png"] {
             assert!(allowed(ok), "{ok}");
         }
         for bad in [
             "", "../x", "0/0/../../secret.png", "0/0/css.PNG", "0/css.png", "a/0/css.png", "0/0/0/css.png",
             "1000/0/css.png", "0//css.png", "CREDITS.txt", "/etc/passwd", "0/0/css.png/",
+            "wipe/wipe.placeholder.svg", "wipe/x.svg", "wipe/../manifest.json", "wipe/wipe.svg/",
         ] {
             assert!(!allowed(bad), "{bad}");
         }

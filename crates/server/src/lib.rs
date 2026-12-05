@@ -42,6 +42,7 @@ pub mod state;
 #[cfg(feature = "testkit")]
 pub mod testkit;
 pub mod verify_worker;
+pub mod wipe;
 pub mod worker;
 
 pub use config::Config;
@@ -137,6 +138,8 @@ pub async fn build_app(cfg: Config, resim: Arc<dyn Resim>) -> anyhow::Result<(Ro
 
     let app = routes::router()
         .merge(identity::probe_router())
+        // The page-transition wipe, when the art pack has one (pages only; overlays skip it).
+        .layer(axum::middleware::from_fn_with_state(state.clone(), wipe::layer))
         .layer(GovernorLayer::new(governor))
         // Outermost, so the rate limiter's refusals are JSON too.
         .layer(axum::middleware::map_response(routes::json_errors))
