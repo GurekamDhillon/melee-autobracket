@@ -121,7 +121,19 @@ pub(crate) async fn finish_set(
         .execute(&mut *conn)
         .await?;
     }
-    crate::recap::build_set_recaps(conn, set_id, now).await?;
+    // Recaps are rebuildable (the win% worker rebuilds them), so a failure here must not undo
+    // the rating or the post: run the builder in a savepoint and roll just that back.
+    sqlx::query("SAVEPOINT recaps").execute(&mut *conn).await?;
+    match crate::recap::build_set_recaps(conn, set_id, now).await {
+        Ok(()) => {
+            sqlx::query("RELEASE recaps").execute(&mut *conn).await?;
+        }
+        Err(e) => {
+            tracing::warn!(set_id, error = %e, "building set recaps failed; rating continues");
+            sqlx::query("ROLLBACK TO recaps").execute(&mut *conn).await?;
+            sqlx::query("RELEASE recaps").execute(&mut *conn).await?;
+        }
+    }
     let wname = super::display_name(conn, winner).await?;
     let lname = super::display_name(conn, loser).await?;
     let (ws, ls) = if a_won { (wa, wb) } else { (wb, wa) };

@@ -140,7 +140,7 @@ pub(super) async fn set_cards(
         let series: Option<Series> =
             series.filter(|_| usable).and_then(|j| serde_json::from_str(&j).ok());
         let oriented = match (series, viewer_port) {
-            (Some(s), Some(port)) => {
+            (Some(s), Some(port)) if !s.points.is_empty() => {
                 let lower = i64::from(s.lower_port) == port;
                 Some(
                     s.points

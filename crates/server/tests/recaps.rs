@@ -331,3 +331,91 @@ async fn rating_a_set_creates_two_recaps() {
     assert!(matches!(cb[0], Card::Result { won: false, score: [0, 2], .. }));
     assert!(matches!(ca.last(), Some(Card::Summary { won: true, .. })));
 }
+
+async fn plain_game_card(app: &TestApp, a: i64, b: i64, wp_state: &str, series: &str, ports: bool) -> Vec<Card> {
+    let set = done_set(&app.state.db, a, b, 1, 0).await;
+    let id = game(&app.state.db, set, &g(1, 0)).await;
+    if !ports {
+        sqlx::query("UPDATE ladder_games SET port_a = NULL, port_b = NULL WHERE id = ?")
+            .bind(id)
+            .execute(&app.state.db)
+            .await
+            .unwrap();
+    }
+    sqlx::query("INSERT INTO game_winprob (game_id, state, series_json, at) VALUES (?, ?, ?, 1)")
+        .bind(id)
+        .bind(wp_state)
+        .bind(series)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    build(app, set).await;
+    recap_for(app, set, a).await.2
+}
+
+fn assert_plain(cards: &[Card]) {
+    assert!(cards.iter().any(|c| matches!(c, Card::Game { series: None, .. })), "{cards:?}");
+    assert!(matches!(&cards[0], Card::Result { set_series: None, .. }), "{cards:?}");
+}
+
+#[tokio::test]
+async fn empty_series_is_plain_card() {
+    let app = app().await;
+    let (a, b) = (account(&app.state.db, "a").await, account(&app.state.db, "b").await);
+    assert_plain(&plain_game_card(&app, a, b, "done", r#"{"lower_port":1,"points":[]}"#, true).await);
+}
+
+#[tokio::test]
+async fn null_ports_give_plain_card() {
+    let app = app().await;
+    let (a, b) = (account(&app.state.db, "a").await, account(&app.state.db, "b").await);
+    assert_plain(&plain_game_card(&app, a, b, "done", SERIES, false).await);
+}
+
+#[tokio::test]
+async fn winprob_not_done_gives_plain_card() {
+    let app = app().await;
+    let (a, b) = (account(&app.state.db, "a").await, account(&app.state.db, "b").await);
+    assert_plain(&plain_game_card(&app, a, b, "unusable", SERIES, true).await);
+}
+
+#[tokio::test]
+async fn recap_failure_does_not_block_rating() {
+    let app = app().await;
+    let (a, b) = (account(&app.state.db, "a").await, account(&app.state.db, "b").await);
+    for (acc, code, uid) in [(a, "TEST#001", "uid-1"), (b, "TEST#002", "uid-2")] {
+        sqlx::query("INSERT INTO ladder_links (account_id, code, slippi_uid, linked_at, verified_at) VALUES (?, ?, ?, 1, 1)")
+            .bind(acc)
+            .bind(code)
+            .bind(uid)
+            .execute(&app.state.db)
+            .await
+            .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO ladder_sets (season_id, a, b, code_a, code_b, best_of, state, created_at, last_activity_at)
+         VALUES (1, ?, ?, 'TEST#001', 'TEST#002', 3, 'active', 1, 1)",
+    )
+    .bind(a)
+    .bind(b)
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+    sqlx::query("DROP TABLE recaps").execute(&app.state.db).await.unwrap();
+    let bc = Broadcast {
+        id: "b1".into(),
+        name: "TEST#001".into(),
+        broadcaster: Broadcaster { name: "TEST#001".into(), uid: "uid-1".into() },
+    };
+    for n in 1..=2 {
+        ladder::ingest(&app.state, Some(&bc), &slp(n).build(), now_unix()).await.unwrap();
+    }
+    let state: String = sqlx::query_scalar("SELECT state FROM ladder_sets").fetch_one(&app.state.db).await.unwrap();
+    assert_eq!(state, "done");
+    let hist: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ladder_rating_history").fetch_one(&app.state.db).await.unwrap();
+    assert_eq!(hist, 2);
+    let posts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ladder_posts").fetch_one(&app.state.db).await.unwrap();
+    assert_eq!(posts, 1);
+    let table: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master WHERE name = 'recaps'").fetch_one(&app.state.db).await.unwrap();
+    assert_eq!(table, 0, "no recap rows can exist");
+}
