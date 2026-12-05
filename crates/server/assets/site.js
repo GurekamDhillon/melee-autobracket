@@ -255,12 +255,18 @@ const AB = (function () {
 
   // ---- Melee's ids ---------------------------------------------------------------------------
 
-  // External character ids as Game Start records them, and the legal stages' names.
+  // External character ids as Game Start records them, and the stages' names (the legal six and
+  // the rest, which Moonwalk's unranked games can be on).
   const CHARS = ["Captain Falcon", "Donkey Kong", "Fox", "Mr. Game & Watch", "Kirby", "Bowser", "Link",
     "Luigi", "Mario", "Marth", "Mewtwo", "Ness", "Peach", "Pikachu", "Ice Climbers", "Jigglypuff", "Samus",
     "Yoshi", "Zelda", "Sheik", "Falco", "Young Link", "Dr. Mario", "Roy", "Pichu", "Ganondorf"];
   const STAGES = { 2: "Fountain of Dreams", 3: "Pokémon Stadium", 8: "Yoshi's Story", 28: "Dream Land",
-    31: "Battlefield", 32: "Final Destination" };
+    31: "Battlefield", 32: "Final Destination",
+    4: "Princess Peach's Castle", 5: "Kongo Jungle", 6: "Brinstar", 7: "Corneria", 9: "Onett",
+    10: "Mute City", 11: "Rainbow Cruise", 12: "Jungle Japes", 13: "Great Bay", 14: "Hyrule Temple",
+    15: "Brinstar Depths", 16: "Yoshi's Island", 17: "Green Greens", 18: "Fourside",
+    19: "Mushroom Kingdom I", 20: "Mushroom Kingdom II", 22: "Venom", 23: "Poké Floats", 24: "Big Blue",
+    25: "Icicle Mountain", 27: "Flat Zone", 29: "Yoshi's Island N64", 30: "Kongo Jungle N64" };
   const charName = (id) => CHARS[id] || "Character " + id;
   const stageName = (id) => STAGES[id] || "Stage " + id;
 

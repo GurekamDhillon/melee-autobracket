@@ -50,3 +50,8 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["s
 resvg = { version = "0.50", default-features = false, features = ["text"] }
 usvg = { version = "0.50", default-features = false, features = ["text"] }
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd", "png-format"] }
+
+# The Moonwalk parser ships to browsers as wasm: smaller beats faster there.
+[profile.release.package.moonwalk]
+opt-level = "s"
+strip = true

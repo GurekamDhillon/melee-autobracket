@@ -57,6 +57,27 @@ impl<'a> Events<'a> {
             failed: false,
         })
     }
+
+    /// Events from `rest` (which must start on an event boundary) under this stream's size
+    /// table.
+    pub(crate) fn resume(&self, rest: &'a [u8]) -> Self {
+        Self {
+            rest,
+            sizes: self.sizes,
+            failed: false,
+        }
+    }
+
+    /// The largest event, command byte included, the size table allows.
+    pub(crate) fn max_event_len(&self) -> usize {
+        1 + self
+            .sizes
+            .iter()
+            .flatten()
+            .map(|&s| usize::from(s))
+            .max()
+            .unwrap_or(0)
+    }
 }
 
 impl<'a> Iterator for Events<'a> {
@@ -183,12 +204,15 @@ pub(crate) fn game_start(ev: &[u8]) -> Option<GameStart> {
             _ => PlayerKind::Demo,
         };
         let start_stocks = u8_at(ev, base + 0x62)?;
+        // Optional: the field ends the block, and a short event still reads as before.
+        let costume = u8_at(ev, base + 0x63).unwrap_or(0);
         if kind != PlayerKind::Empty {
             players.push(PlayerStart {
                 port: i + 1,
                 character,
                 kind,
                 start_stocks,
+                costume,
             });
         }
     }

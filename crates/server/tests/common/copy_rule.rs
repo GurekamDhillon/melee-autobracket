@@ -12,6 +12,9 @@ pub const LABELS: &[&str] = &[
     // names
     "Mr. Game & Watch",
     "Fountain of Dreams",
+    "Princess Peach's Castle",
+    "Mushroom Kingdom I",
+    "Mushroom Kingdom II",
     "Grand final reset",
     "Head to head",
 ];

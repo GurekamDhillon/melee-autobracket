@@ -854,7 +854,7 @@ async fn documented_routes_exist() {
         }
     }
     // Exact: a route added to the section 4 router must be added to its table too.
-    assert_eq!(section_4, 38, "routes in the section 4 table");
+    assert_eq!(section_4, 40, "routes in the section 4 table");
 }
 
 /// The final-review fixes that live in page scripts, pinned as text.
@@ -927,11 +927,12 @@ fn class_tokens(page: &str) -> Vec<String> {
 }
 
 /// Every page assembles, and asks for no class Task 8 removed. The served pages draw the
-/// shared Signal layout: a title row (`ld-head`; the recap's own `rd-head`) on the 90rem column.
+/// shared Signal layout: a title row (`ld-head`; the recap's `rd-head`, Moonwalk's `mw-bar`) on
+/// the 90rem column.
 #[tokio::test]
 async fn every_page_assembles_and_uses_new_tokens() {
     let pages = autobracket_server::routes::assembled_pages();
-    assert_eq!(pages.len(), 17, "{:?}", pages.iter().map(|p| p.0).collect::<Vec<_>>());
+    assert_eq!(pages.len(), 18, "{:?}", pages.iter().map(|p| p.0).collect::<Vec<_>>());
     for (name, page) in &pages {
         assert!(!page.contains("{{"), "{name}: a placeholder is left");
         let tokens = class_tokens(page);
@@ -941,7 +942,12 @@ async fn every_page_assembles_and_uses_new_tokens() {
         if ["account", "admin", "privacy", "terms"].contains(name) {
             continue; // placeholders, unrouted: an empty <main>
         }
-        let head = if *name == "recap" { "rd-head" } else { "ld-head" };
+        // The recap and Moonwalk draw their own title rows.
+        let head = match *name {
+            "recap" => "rd-head",
+            "moonwalk" => "mw-bar",
+            _ => "ld-head",
+        };
         assert!(page.contains(head), "{name}: the Signal title row");
         // The calm pages are built from the shared ld-* pieces in site.css, not page sheets.
         assert!(page.contains(".ld-stage {"), "{name}: the shared layout");
@@ -984,4 +990,42 @@ async fn a_notice_clears_aria_busy() {
     let notice = page.split("function setNotice").nth(1).unwrap();
     let notice = notice.split("\n  }\n").next().unwrap();
     assert!(notice.contains(r#"if (text && main) main.removeAttribute("aria-busy");"#), "{notice}");
+}
+
+/// Moonwalk: the page's policy is every page's plus `'wasm-unsafe-eval'`, and the parser is
+/// served as wasm.
+#[tokio::test]
+async fn moonwalk_page_and_wasm() {
+    use sha2::{Digest, Sha256};
+    let app = TestApp::spawn(|_| {}).await;
+    let res = fetch(&app, "/moonwalk").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let csp = res.headers()["content-security-policy"]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let page = res.text().await.unwrap();
+    let hash = base64(&Sha256::digest(inline_block(&page, "script").as_bytes()));
+    assert!(
+        csp.contains(&format!("script-src 'wasm-unsafe-eval' 'sha256-{hash}';")),
+        "{csp}"
+    );
+    for directive in [
+        "default-src 'none'",
+        "connect-src 'self';",
+        "form-action 'none'",
+    ] {
+        assert!(csp.contains(directive), "{directive} in {csp}");
+    }
+    assert!(!csp.contains("http") && !csp.contains('*'), "{csp}");
+    assert_eq!(csp.matches("unsafe").count(), 1, "{csp}");
+    assert!(page.contains("id=\"mw-dir\" webkitdirectory"));
+    let other = fetch(&app, "/schedule").await;
+    let other_csp = other.headers()["content-security-policy"].to_str().unwrap();
+    assert!(!other_csp.contains("wasm"), "{other_csp}");
+
+    let res = fetch(&app, "/assets/moonwalk.wasm").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()["content-type"], "application/wasm");
+    assert_eq!(&res.bytes().await.unwrap()[..4], b"\0asm");
 }

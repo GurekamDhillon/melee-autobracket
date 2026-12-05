@@ -1713,6 +1713,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "moonwalk"
+version = "0.1.0"
+dependencies = [
+ "replay",
+ "sha2 0.10.9",
+ "winprob",
+]
+
+[[package]]
 name = "nonempty"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

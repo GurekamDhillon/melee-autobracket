@@ -50,6 +50,7 @@ pub struct SlpBuilder {
     online: Vec<(u8, String, String, String)>,
     seed: u32,
     match_id: Option<(String, u32)>,
+    costumes: Vec<(u8, u8)>,
 }
 
 impl Default for SlpBuilder {
@@ -83,6 +84,7 @@ impl SlpBuilder {
             online: Vec::new(),
             seed: 0,
             match_id: None,
+            costumes: Vec::new(),
         }
     }
     pub fn stage(mut self, stage: u16) -> Self {
@@ -179,6 +181,12 @@ impl SlpBuilder {
         index(port);
         self.online
             .push((port, name.to_string(), code.to_string(), uid.to_string()));
+        self
+    }
+    /// `port`'s costume index (default 0).
+    pub fn costume(mut self, port: u8, costume: u8) -> Self {
+        index(port);
+        self.costumes.push((port, costume));
         self
     }
     /// Game Start's random seed.
@@ -362,6 +370,11 @@ impl SlpBuilder {
                 PlayerKind::Empty => 3,
             };
             ev[base + 0x62] = self.stocks;
+            ev[base + 0x63] = self
+                .costumes
+                .iter()
+                .find(|(p, _)| *p == port)
+                .map_or(0, |(_, c)| *c);
         }
         ev[0x1A4] = 0x2; // major scene: VS mode
         ev[0x13D..0x141].copy_from_slice(&self.seed.to_be_bytes());
@@ -433,4 +446,23 @@ pub fn simple_game(winner_port: u8, start_at: &str) -> Vec<u8> {
         .end(2, None)
         .start_at(start_at)
         .build()
+}
+
+/// `file` (a [`SlpBuilder`] replay) as its writer leaves it while the game is still being
+/// recorded: the `raw` length still 0, no metadata, no Game End, and the stream's last `cut`
+/// bytes not yet written (so it can stop inside an event).
+pub fn unfinished(file: &[u8], cut: usize) -> Vec<u8> {
+    let header = crate::raw::RAW_HEADER.len();
+    let raw_len = u32::from_be_bytes(file[header..header + 4].try_into().expect("raw length"));
+    let start = header + 4;
+    let mut stream = file[start..start + raw_len as usize].to_vec();
+    let end = 1 + GAME_END_SIZE;
+    if stream.len() >= end && stream[stream.len() - end] == GAME_END {
+        stream.truncate(stream.len() - end);
+    }
+    stream.truncate(stream.len() - cut);
+    let mut out = file[..header].to_vec();
+    out.extend_from_slice(&[0; 4]);
+    out.extend_from_slice(&stream);
+    out
 }
