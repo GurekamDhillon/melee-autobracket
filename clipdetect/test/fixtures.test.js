@@ -2,8 +2,8 @@
 
 // End-to-end checks against the real replay corpus. The replays are NOT in the
 // repo: point AUTOBRACKET_FIXTURES at the directory that holds MANIFEST.txt
-// (default /home/gd/autobracket-fixtures/autobracket-fixtures). Every test here
-// is skipped when that directory is absent.
+// (no default). Every test here is skipped when it is unset or the directory is
+// absent.
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -11,10 +11,14 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 
-const FIXTURES = process.env.AUTOBRACKET_FIXTURES || "/home/gd/autobracket-fixtures/autobracket-fixtures";
+const FIXTURES = process.env.AUTOBRACKET_FIXTURES || "";
 const CLI = path.join(__dirname, "..", "cli.js");
-const have = fs.existsSync(path.join(FIXTURES, "MANIFEST.txt"));
-const skip = have ? false : `fixtures not found at ${FIXTURES} (set AUTOBRACKET_FIXTURES)`;
+const have = FIXTURES !== "" && fs.existsSync(path.join(FIXTURES, "MANIFEST.txt"));
+const skip = have
+  ? false
+  : FIXTURES === ""
+    ? "AUTOBRACKET_FIXTURES not set"
+    : `fixtures not found at ${FIXTURES} (set AUTOBRACKET_FIXTURES)`;
 
 const KINDS = new Set(["combo", "low_kill", "edgeguard", "comeback", "zero_to_death"]);
 

@@ -119,8 +119,8 @@ AUTOBRACKET_FIXTURES=/path/to/fixtures npm test
 
 `test/detect.test.js` drives `lib/detect.js` with small synthetic models.
 `test/fixtures.test.js` runs the CLI over the real replay corpus named by
-`AUTOBRACKET_FIXTURES` (default `/home/gd/autobracket-fixtures/autobracket-fixtures`,
-the directory holding `MANIFEST.txt`) and skips when it is absent. Replays are
+`AUTOBRACKET_FIXTURES` (the directory holding `MANIFEST.txt`; there is no default)
+and skips when it is unset or absent. Replays are
 never copied into the repo.
 
 ## Known gaps (prototype)
