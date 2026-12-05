@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
+use sha2::{Digest, Sha256};
 use stats_engine::Models;
 use tracing::{info, warn};
 
@@ -58,6 +59,9 @@ impl ModelStore {
             // Loaded into a scratch set first, so the id is the engine's own.
             let mut probe = Models::default();
             let id = match probe.set(kind, &bytes) {
+                // The population table is approved by its content, like the weights: the
+                // first 12 hex digits of its SHA-256 (its `version` stays a label).
+                Ok(_) if kind == "habits" => hex::encode(Sha256::digest(&bytes))[..12].to_owned(),
                 Ok(id) => id,
                 Err(e) => {
                     warn!(file, error = %e, "model file did not load");

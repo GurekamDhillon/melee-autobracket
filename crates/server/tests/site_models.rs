@@ -15,6 +15,7 @@ use replay::testkit::SlpBuilder;
 use replay::{PlayerFrame, PlayerKind};
 use reqwest::StatusCode;
 use serde_json::{json, Value};
+use sha2::Digest;
 use sqlx::SqlitePool;
 use stats_engine::testkit::{site_danger_weights, site_punish_weights};
 use stats_engine::{Models, Weights};
@@ -48,6 +49,11 @@ fn id_of(bytes: &[u8]) -> String {
 }
 
 const HABITS: &str = r#"{"version":"pop-1","bands":[1.0,2.0,3.0],"min_n":1,"cells":{}}"#;
+
+/// The table's id: the first 12 hex digits of the SHA-256 of its bytes (its `version` is a label).
+fn habits_id() -> String {
+    hex::encode(sha2::Sha256::digest(HABITS.as_bytes()))[..12].to_owned()
+}
 
 /// A models directory with `danger.bin` and `punish.bin`, and `habits_pop.json` when asked.
 fn models_dir(habits: bool) -> tempfile::TempDir {
@@ -103,14 +109,19 @@ async fn models_route_serves_only_approved() {
         "/models/danger.bin".to_owned(),
         format!("/models/danger.bin?v={did}0"),
         format!("/models/other.bin?v={did}"),
-        "/models/habits_pop.json?v=pop-1".to_owned(),
+        format!("/models/habits_pop.json?v={}", habits_id()),
     ] {
         assert_eq!(get(&app, &path).await.status(), StatusCode::NOT_FOUND, "{path}");
     }
 
     // The table is approved by its version, and served as JSON.
+    // Approving the table's version label approves nothing; its content id does.
     let app = app_with(dir.path(), &["pop-1".into()], false).await;
-    let res = get(&app, "/models/habits_pop.json?v=pop-1").await;
+    assert_eq!(get(&app, "/models/habits_pop.json?v=pop-1").await.status(), StatusCode::NOT_FOUND);
+    let hid = habits_id();
+    let app = app_with(dir.path(), &[hid.clone()], false).await;
+    assert_eq!(get(&app, "/models/habits_pop.json?v=pop-1").await.status(), StatusCode::NOT_FOUND);
+    let res = get(&app, &format!("/models/habits_pop.json?v={hid}")).await;
     assert_eq!(res.status(), StatusCode::OK);
     assert_eq!(res.headers()["content-type"], "application/json");
     assert_eq!(res.text().await.unwrap(), HABITS);
@@ -132,7 +143,7 @@ async fn models_api_lists_servable_only() {
     // Local development serves what is loaded (the test app binds loopback).
     let app = app_with(dir.path(), &[], true).await;
     let v: Value = get(&app, "/ladder/api/models").await.json().await.unwrap();
-    assert_eq!(v, json!({"danger": did, "punish": pid, "habits": "pop-1"}));
+    assert_eq!(v, json!({"danger": did, "punish": pid, "habits": habits_id()}));
     assert_eq!(get(&app, &format!("/models/danger.bin?v={did}")).await.status(), StatusCode::OK);
 }
 
@@ -414,4 +425,116 @@ fn old_cards_json_still_loads() {
         "rating_after":1520.0,"delta":20.0}]"#;
     let cards: Vec<Card> = serde_json::from_str(old).unwrap();
     assert!(matches!(&cards[0], Card::Result { set_series: Some(_), set_danger: None, .. }));
+}
+
+// ---- approval changes after games were processed ----
+
+async fn cards_of(app: &TestApp, viewer: i64) -> Vec<Card> {
+    recap_for(app, viewer).await.1
+}
+
+fn openings(cards: &[Card]) -> usize {
+    cards.iter().filter(|c| matches!(c, Card::Opening { .. })).count()
+}
+
+fn set_danger(cards: &[Card]) -> Option<Vec<f32>> {
+    match &cards[0] {
+        Card::Result { set_danger, .. } => set_danger.clone(),
+        c => panic!("{c:?}"),
+    }
+}
+
+fn only(kind: &str) -> Arc<Models> {
+    let mut m = Models::default();
+    match kind {
+        "danger" => m.set("danger", &danger_bytes()).unwrap(),
+        _ => m.set("punish", &punish_bytes()).unwrap(),
+    };
+    Arc::new(m)
+}
+
+#[tokio::test]
+async fn revoked_model_numbers_vanish() {
+    let app = app().await;
+    let (a, _) = rated_set(&app).await;
+    assert_eq!(worker::models_step(&app.state, &loaded(), 5).await.unwrap(), 2);
+    let cards = cards_of(&app, a).await;
+    assert!(openings(&cards) > 0 && set_danger(&cards).is_some());
+    let png = recap::panels(&cards).iter().position(|p| p.kind == recap::PanelKind::Openings).unwrap();
+    let share: String = sqlx::query_scalar("SELECT share_id FROM recaps WHERE account_id = ?")
+        .bind(a)
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(get(&app, &format!("/r/{share}/{png}.png")).await.status(), StatusCode::OK);
+
+    // Read time: a rebuild under other ids ignores the stored rows without any worker run.
+    let mut c = app.state.db.acquire().await.unwrap();
+    let other = std::collections::BTreeMap::from([("danger".to_owned(), "000000000000".to_owned())]);
+    recap::build_set_recaps_with(&mut c, 1, 6, &other).await.unwrap();
+    drop(c);
+    let cards = cards_of(&app, a).await;
+    assert_eq!((openings(&cards), set_danger(&cards)), (0, None));
+
+    // The punish model is revoked: openings go, danger stays.
+    assert_eq!(worker::models_step(&app.state, &only("danger"), 7).await.unwrap(), 2);
+    let cards = cards_of(&app, a).await;
+    assert_eq!(openings(&cards), 0);
+    assert_eq!(set_danger(&cards).map(|d| d.len()), Some(2));
+    assert!(!recap::panels(&cards).iter().any(|p| p.kind == recap::PanelKind::Openings));
+    // One panel fewer: the old last index is gone from the images.
+    let n = recap::panels(&cards).len();
+    assert_eq!(get(&app, &format!("/r/{share}/{n}.png")).await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(get(&app, &format!("/r/{share}/{}.png", n - 1)).await.status(), StatusCode::OK);
+    // Settled: nothing to redo.
+    assert_eq!(worker::models_step(&app.state, &only("danger"), 8).await.unwrap(), 0);
+
+    // Every model revoked: the rows are cleared too.
+    assert_eq!(worker::models_step(&app.state, &Arc::new(Models::default()), 9).await.unwrap(), 2);
+    assert_eq!(set_danger(&cards_of(&app, a).await), None);
+    assert_eq!(worker::models_step(&app.state, &Arc::new(Models::default()), 10).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn punish_approved_later_adds_openings() {
+    let app = app().await;
+    let (a, _) = rated_set(&app).await;
+    assert_eq!(worker::models_step(&app.state, &only("danger"), 5).await.unwrap(), 2);
+    let cards = cards_of(&app, a).await;
+    assert_eq!(openings(&cards), 0);
+    assert!(set_danger(&cards).is_some());
+    // Punish is approved afterwards: the same games are redone and the openings appear.
+    assert_eq!(worker::models_step(&app.state, &loaded(), 6).await.unwrap(), 2);
+    assert!(openings(&cards_of(&app, a).await) > 0);
+    assert_eq!(worker::models_step(&app.state, &loaded(), 7).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn worker_and_routes_carry_only_approved() {
+    let dir = models_dir(false);
+    let (did, pid) = (id_of(&danger_bytes()), id_of(&punish_bytes()));
+    let app = app_with(dir.path(), std::slice::from_ref(&did), false).await;
+    // The store the app loaded: one approved, one not.
+    let store = &app.state.models;
+    assert!(store.analysis_on());
+    assert!(store.analysis().danger.is_some() && store.analysis().punish.is_none());
+    assert_eq!(store.analysis().ids().into_iter().collect::<Vec<_>>(), [("danger".to_owned(), did.clone())]);
+    // Nothing approved: the worker has nothing to run.
+    let none = autobracket_server::models::ModelStore::load(&autobracket_server::config::ModelsConfig {
+        dir: Some(dir.path().to_path_buf()),
+        ..Default::default()
+    });
+    assert!(!none.analysis_on());
+
+    let (a, _) = rated_set(&app).await;
+    assert_eq!(worker::models_step(&app.state, store.analysis(), 5).await.unwrap(), 2);
+    let ids: Vec<String> = sqlx::query_scalar("SELECT ids_json FROM game_models").fetch_all(&app.state.db).await.unwrap();
+    for i in &ids {
+        assert_eq!(serde_json::from_str::<Value>(i).unwrap(), json!({"danger": did}));
+    }
+    let cards = cards_of(&app, a).await;
+    assert_eq!(openings(&cards), 0);
+    assert!(set_danger(&cards).is_some());
+    assert_eq!(get(&app, &format!("/models/danger.bin?v={did}")).await.status(), StatusCode::OK);
+    assert_eq!(get(&app, &format!("/models/punish.bin?v={pid}")).await.status(), StatusCode::NOT_FOUND);
 }

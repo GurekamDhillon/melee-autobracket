@@ -1,5 +1,7 @@
 //! The cards of a set recap, built from one viewer's side of a finished set.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use sqlx::SqliteConnection;
 use winprob::{Moment, Series, Swing, SwingKind};
@@ -73,6 +75,10 @@ pub enum Card {
     },
 }
 
+/// The openings fact needs at least this much expected damage in total, so a near-zero
+/// denominator does not show an absurd percentage.
+const MIN_EXPECTED_SUM: f32 = 5.0;
+
 fn orient<T>(viewer_is_a: bool, a: T, b: T) -> [T; 2] {
     if viewer_is_a { [a, b] } else { [b, a] }
 }
@@ -99,6 +105,7 @@ struct Row {
     mstate: Option<String>,
     danger_json: Option<String>,
     openings_json: Option<String>,
+    ids_json: Option<String>,
 }
 
 struct GameRow {
@@ -128,6 +135,7 @@ pub(super) async fn set_cards(
     conn: &mut SqliteConnection,
     set_id: i64,
     viewer: i64,
+    models: &BTreeMap<String, String>,
 ) -> Result<Option<Vec<Card>>, sqlx::Error> {
     let set: Option<(i64, i64, i64, i64, Option<i64>)> = sqlx::query_as(
         "SELECT a, b, wins_a, wins_b, winner FROM ladder_sets WHERE id = ? AND state = 'done'",
@@ -160,7 +168,7 @@ pub(super) async fn set_cards(
         "SELECT g.game_no, g.state, g.stage, g.char_a, g.char_b, g.stocks_a, g.stocks_b,
                 g.damage_a, g.damage_b, g.winner_side, g.last_frame, g.port_a, g.port_b,
                 w.series_json, w.moment_json, w.swings_json, w.state AS wstate,
-                m.state AS mstate, m.danger_json, m.openings_json
+                m.state AS mstate, m.danger_json, m.openings_json, m.ids_json
          FROM ladder_games g LEFT JOIN game_winprob w ON w.game_id = g.id
                              LEFT JOIN game_models m ON m.game_id = g.id
          WHERE g.set_id = ? AND g.state <> 'pending'
@@ -175,18 +183,24 @@ pub(super) async fn set_cards(
         let (viewer_port, state, wstate) = (if viewer_is_a { r.port_a } else { r.port_b }, r.state, r.wstate);
         let (series, moment) = (r.series_json, r.moment_json);
         let swings_json = r.swings_json;
-        let models_ok = state == "counted" && r.mstate.as_deref() == Some("done");
+        // A stored result counts only for the models whose id is still the current one.
+        let done = state == "counted" && r.mstate.as_deref() == Some("done");
+        let row_ids: BTreeMap<String, String> =
+            r.ids_json.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
+        let current = |kind: &str| models.get(kind).is_some_and(|id| row_ids.get(kind) == Some(id));
+        let danger_ok = done && current("danger");
+        let openings_ok = done && current("punish");
         // The viewer's side in the stored data: the lower port is side 0.
         let side_of = |lower: u8| viewer_port.map(|p| usize::from(i64::from(lower) != p));
         let peak_danger = r
             .danger_json
-            .filter(|_| models_ok)
+            .filter(|_| danger_ok)
             .and_then(|j| serde_json::from_str::<StoredDanger>(&j).ok())
             .and_then(|d| side_of(d.lower_port).map(|s| d.peak[s].1))
             .filter(|p| p.is_finite());
         let openings: Vec<(i32, f32, f32, bool)> = r
             .openings_json
-            .filter(|_| models_ok)
+            .filter(|_| openings_ok)
             .and_then(|j| serde_json::from_str::<StoredOpenings>(&j).ok())
             .map(|o| match side_of(o.lower_port) {
                 Some(side) => o
@@ -339,7 +353,7 @@ pub(super) async fn set_cards(
     }
     let facts = |cards: &[Card]| cards.iter().filter(|c| matches!(c, Card::Fact { .. })).count();
     let expected_sum: f32 = valued.iter().map(|o| o.3).sum();
-    if facts(&cards) < 2 && expected_sum > 0.0 {
+    if facts(&cards) < 2 && expected_sum >= MIN_EXPECTED_SUM {
         let over = valued.iter().map(|o| o.2).sum::<f32>() / expected_sum - 1.0;
         cards.push(Card::Fact {
             label: "Openings vs expected".into(),

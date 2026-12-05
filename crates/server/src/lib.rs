@@ -116,7 +116,7 @@ pub async fn build_app(cfg: Config, resim: Arc<dyn Resim>) -> anyhow::Result<(Ro
         state.tasks.add(worker.abort_handle());
     }
     ladder::start(&state);
-    if state.cfg.ladder.is_some() && (state.cfg.recaps.model_path.is_some() || state.models.analysis_on()) {
+    if state.cfg.ladder.is_some() {
         let model = state.cfg.recaps.model_path.as_deref().and_then(|path| {
             winprob::WinProb::load(path)
                 .map(Arc::new)

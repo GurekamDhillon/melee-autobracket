@@ -1,7 +1,7 @@
 //! Recaps: a short run of cards per player for a finished set, linked by a public share id.
 //! Cards hold account ids; names are resolved when a page is rendered.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use rand::RngCore;
 use sqlx::SqliteConnection;
@@ -64,6 +64,17 @@ pub async fn build_set_recaps(
     set_id: i64,
     now: i64,
 ) -> Result<(), sqlx::Error> {
+    build_set_recaps_with(conn, set_id, now, &BTreeMap::new()).await
+}
+
+/// [`build_set_recaps`] with the site models in use (`kind -> id`, as `Models::ids`): a
+/// game's stored danger and openings count only when made by those models.
+pub async fn build_set_recaps_with(
+    conn: &mut SqliteConnection,
+    set_id: i64,
+    now: i64,
+    models: &BTreeMap<String, String>,
+) -> Result<(), sqlx::Error> {
     let players: Option<(i64, i64)> =
         sqlx::query_as("SELECT a, b FROM ladder_sets WHERE id = ?")
             .bind(set_id)
@@ -71,7 +82,7 @@ pub async fn build_set_recaps(
             .await?;
     let Some((a, b)) = players else { return Ok(()) };
     for viewer in [a, b] {
-        let Some(cards) = cards::set_cards(conn, set_id, viewer).await? else { continue };
+        let Some(cards) = cards::set_cards(conn, set_id, viewer, models).await? else { continue };
         let json = serde_json::to_string(&cards).expect("cards serialise");
         sqlx::query(
             "INSERT INTO recaps (share_id, scope, subject_id, account_id, version, cards_json,

@@ -29,9 +29,15 @@ const SWING_MIN_DELTA: f32 = 0.08;
 /// and ends, and recaps are built without win%.
 pub async fn run(state: AppState, model: Option<Arc<WinProb>>) {
     let models = state.models.analysis().clone();
-    let models_on = state.models.analysis_on();
+    // Stored model results outlive an approval: with any left, the pass runs even when no
+    // model is approved now, to clear them.
+    let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM game_models")
+        .fetch_one(&state.db)
+        .await
+        .unwrap_or(0);
+    let models_on = state.models.analysis_on() || stored > 0;
     if model.is_none() && !models_on {
-        warn!("win% worker off: [recaps] model_path is not set or its weights did not load");
+        info!("recap worker off: no win% model, no approved site models");
         return;
     }
     info!(win = model.as_ref().map(|m| m.model_id().to_string()), models = models_on, "recap worker started");
@@ -113,9 +119,10 @@ pub async fn step(state: &AppState, model: &Arc<WinProb>, now: i64) -> Result<us
             rebuild.push(*set_id);
         }
     }
+    let current = state.models.analysis().ids();
     for set_id in rebuild {
         let mut conn = state.db.acquire().await.map_err(db_err)?;
-        if let Err(e) = super::build_set_recaps(&mut conn, set_id, now).await {
+        if let Err(e) = super::build_set_recaps_with(&mut conn, set_id, now, &current).await {
             warn!(set = set_id, error = %detail(&e), "win% worker: rebuilding recaps failed");
         }
     }
@@ -124,7 +131,7 @@ pub async fn step(state: &AppState, model: &Arc<WinProb>, now: i64) -> Result<us
 
 /// What one game's site-model pass produced.
 enum ModelsOutcome {
-    Done { ids: String, danger: Option<String>, openings: String },
+    Done { danger: Option<String>, openings: String },
     Unusable(String),
 }
 
@@ -134,15 +141,22 @@ enum ModelsOutcome {
 /// danger or punish model nothing is processed.
 pub async fn models_step(state: &AppState, models: &Arc<Models>, now: i64) -> Result<usize, String> {
     let db_err = |e: sqlx::Error| e.to_string();
-    if models.danger.is_none() && models.punish.is_none() {
-        return Ok(0);
-    }
+    let current = models.ids();
+    let ids = json(&current);
+    let none = models.danger.is_none() && models.punish.is_none();
+    // Waiting: no row yet, or a row made by other models than the current ones (a model was
+    // revoked, swapped or approved later). Without models only rows that hold results are
+    // reset, and nothing is computed for the rest.
     let waiting: Vec<(i64, i64, String)> = sqlx::query_as(
         "SELECT g.id, g.set_id, g.replay_sha256
          FROM ladder_games g LEFT JOIN game_models m ON m.game_id = g.id
-         WHERE g.state = 'counted' AND m.game_id IS NULL
+         WHERE g.state = 'counted' AND (m.game_id IS NULL AND ? = 0 OR m.ids_json IS NOT ?)
+           AND (m.game_id IS NOT NULL OR ? = 0)
          ORDER BY g.id LIMIT ?",
     )
+    .bind(i64::from(none))
+    .bind(&ids)
+    .bind(i64::from(none))
     .bind(BATCH)
     .fetch_all(&state.db)
     .await
@@ -155,7 +169,10 @@ pub async fn models_step(state: &AppState, models: &Arc<Models>, now: i64) -> Re
             .join("ladder")
             .join(set_id.to_string())
             .join(format!("{sha}.slp"));
-        let outcome = match tokio::fs::read(&path).await {
+        let outcome = if none {
+            ModelsOutcome::Unusable("no approved models".into())
+        } else {
+            match tokio::fs::read(&path).await {
             Err(e) => ModelsOutcome::Unusable(format!("replay file unreadable: {e}")),
             Ok(bytes) => {
                 let models = models.clone();
@@ -163,17 +180,17 @@ pub async fn models_step(state: &AppState, models: &Arc<Models>, now: i64) -> Re
                     .await
                     .unwrap_or_else(|e| ModelsOutcome::Unusable(format!("analysis panicked: {e}")))
             }
+            }
         };
-        let done = matches!(outcome, ModelsOutcome::Done { .. });
         let mut conn = state.db.acquire().await.map_err(db_err)?;
-        store_models(&mut conn, *game_id, outcome, now).await.map_err(db_err)?;
-        if done && !rebuild.contains(set_id) {
+        store_models(&mut conn, *game_id, &ids, outcome, now).await.map_err(db_err)?;
+        if !rebuild.contains(set_id) {
             rebuild.push(*set_id);
         }
     }
     for set_id in rebuild {
         let mut conn = state.db.acquire().await.map_err(db_err)?;
-        if let Err(e) = super::build_set_recaps(&mut conn, set_id, now).await {
+        if let Err(e) = super::build_set_recaps_with(&mut conn, set_id, now, &current).await {
             warn!(set = set_id, error = %detail(&e), "models pass: rebuilding recaps failed");
         }
     }
@@ -207,23 +224,28 @@ fn analyse_models(models: &Models, bytes: &[u8]) -> ModelsOutcome {
         })
         .collect();
     let openings = super::StoredOpenings { lower_port: g.lower_port, openings };
-    ModelsOutcome::Done { ids: json(&g.ids), danger, openings: json(&openings) }
+    ModelsOutcome::Done { danger, openings: json(&openings) }
 }
 
 async fn store_models(
     conn: &mut SqliteConnection,
     game_id: i64,
+    ids: &str,
     outcome: ModelsOutcome,
     now: i64,
 ) -> Result<(), sqlx::Error> {
-    let (state, reason, ids, danger, openings) = match outcome {
-        ModelsOutcome::Done { ids, danger, openings } => ("done", None, Some(ids), danger, Some(openings)),
-        ModelsOutcome::Unusable(reason) => ("unusable", Some(reason), None, None, None),
+    // The ids of the models in use are kept either way, so a settled game is not redone.
+    let (state, reason, danger, openings) = match outcome {
+        ModelsOutcome::Done { danger, openings } => ("done", None, danger, Some(openings)),
+        ModelsOutcome::Unusable(reason) => ("unusable", Some(reason), None, None),
     };
     sqlx::query(
         "INSERT INTO game_models (game_id, state, reason, ids_json, danger_json, openings_json, at)
          VALUES (?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT (game_id) DO NOTHING",
+         ON CONFLICT (game_id) DO UPDATE SET
+             state = excluded.state, reason = excluded.reason, ids_json = excluded.ids_json,
+             danger_json = excluded.danger_json, openings_json = excluded.openings_json,
+             at = excluded.at",
     )
     .bind(game_id)
     .bind(state)
