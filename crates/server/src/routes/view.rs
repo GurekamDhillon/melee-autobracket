@@ -134,6 +134,9 @@ const SOURCES: &[(&str, &str, &str, &str)] = &[
             include_str!("../../assets/pages/recap-panels.js"),
             "
 ",
+            include_str!("../../assets/pages/recap-models.js"),
+            "
+",
             include_str!("../../assets/pages/recap.js"),
         ),
     ),
@@ -823,7 +826,7 @@ mod tests {
         assert_eq!(fetches.len(), 3, "engine.js fetches");
         assert!(engine[fetches[0]..].starts_with("fetch(WASM_URL)"));
         let load = engine.find("function load()").unwrap();
-        let models = engine.find("async function models()").unwrap();
+        let models = engine.find("async function models(known)").unwrap();
         assert!(load < fetches[0] && fetches[0] < models, "the wasm fetch is load()'s");
         assert!(fetches[1] > models && fetches[2] > models, "the other two are models()'");
         assert!(engine[fetches[1]..].starts_with("fetch(\"/ladder/api/models\")"));

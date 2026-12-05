@@ -3,10 +3,15 @@
 //! rows), for looking at the recap viewer and the ladder pages: `cargo run -p autobracket-server
 //! --example recap_demo`, then open the printed links. Everything lives in a temporary directory
 //! that goes when the process ends. Names, codes and numbers are made up.
+//!
+//! With `RECAP_DEMO_MODELS=1` the server also has synthetic site models (random weights and a
+//! made-up habits table, served unapproved on loopback) and synthetic replays for the charted
+//! set's games, so the recap's Danger, Openings and Habits tabs have numbers. Never real data.
 
 use autobracket_server::ladder::{LadderConfig, OneSided};
 use autobracket_server::recap;
 use autobracket_server::testkit::TestApp;
+use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
 
 async fn exec(db: &SqlitePool, sql: &str) {
@@ -58,10 +63,164 @@ fn series(keys: &[(f32, f32)]) -> String {
     format!(r#"{{"lower_port":1,"points":[{}]}}"#, pts.join(","))
 }
 
+/// A synthetic game of `secs` seconds ([`stats_engine::testkit::synthetic_game`], Fox vs
+/// Marth), with ledge, getup, shield and tech situations added every four seconds, each
+/// player leaning on their own options. Never real data.
+fn demo_frames(secs: f32, seed: u32) -> Vec<replay::FrameState> {
+    let n = (secs * 60.0) as usize + 124;
+    let mut f = stats_engine::testkit::synthetic_game(n, seed);
+    let mut r = seed.wrapping_mul(2_654_435_761) | 1;
+    let mut next = move || {
+        r ^= r << 13;
+        r ^= r >> 17;
+        r ^= r << 5;
+        r as usize
+    };
+    // Per player (lower port first): the options they pick from, repeats making a habit.
+    const LEDGE: [&[u16]; 2] = [&[0xFE, 0xFE, 0xFE, 0x102, 0x104, 0x104, 0x100, 0x1D], &[0x104, 0x104, 0x102, 0x102, 0x102, 0xFE, 0x1D, 0x100]];
+    const GETUP: [&[u16]; 2] = [&[0xBC, 0xBC, 0xBC, 0xBA, 0xBB, 0xBD], &[0xBA, 0xBA, 0xBB, 0xBB, 0xBC, 0xBD, 0xBD]];
+    const OOS: [&[u16]; 2] = [&[0xD4, 0xD4, 0x18, 0x161, 0xE9, 0xEB], &[0x18, 0x18, 0x18, 0x16F, 0xD4, 0xEB, 0xE9]];
+    const TECH: [&[u16]; 2] = [&[0xC7, 0xC8, 0xC8, 0xC9], &[0xC9, 0xC9, 0xC7, 0xC8, 0xB7]];
+    // Each hit does its own damage (4–27%), and a lost stock's percent resets once the
+    // player is out of hitstun, so the conversions differ.
+    for s in 0..2 {
+        let (mut was, mut now, mut reset) = (0.0f32, 0.0f32, false);
+        for fs in f.iter_mut() {
+            let raw = fs.p[s].percent;
+            if raw > was {
+                now += 4.0 + (next() % 24) as f32;
+            } else if raw < was {
+                reset = true;
+            }
+            if reset && fs.p[s].hitstun <= 0.0 {
+                now = 0.0;
+                reset = false;
+            }
+            was = raw;
+            fs.p[s].percent = now;
+        }
+    }
+    let mut ev = 0usize;
+    let mut i = 123 + 80;
+    while i + 80 < f.len() {
+        let s = ev % 2;
+        let pick = |opts: &[u16], r: usize| opts[r % opts.len()];
+        let seq: Vec<(u16, usize)> = match (ev / 2) % 4 {
+            0 => vec![(0xFC, 20), (pick(LEDGE[s], next()), 14)],
+            1 => vec![(0xB7, 2), (0xB8, 18), (pick(GETUP[s], next()), 14)],
+            2 => vec![(0xB5, 8), (pick(OOS[s], next()), 12)],
+            _ => vec![(pick(TECH[s], next()), 14)],
+        };
+        let mut j = i;
+        for (action, len) in seq {
+            for fs in f.iter_mut().skip(j).take(len) {
+                fs.p[s].action = action;
+            }
+            j += len;
+        }
+        f[j].p[s].action = 0x0E;
+        ev += 1;
+        i += 240;
+    }
+    f
+}
+
+/// `frames` as a replay: ports 1 and 2, the given (external) characters and stage.
+fn demo_replay(frames: &[replay::FrameState], stage: u16, chars: (u8, u8)) -> Vec<u8> {
+    use replay::testkit::SlpBuilder;
+    use replay::PlayerKind;
+    let mut b = SlpBuilder::new().stage(stage).player(1, chars.0, PlayerKind::Human).player(2, chars.1, PlayerKind::Human);
+    for fs in frames {
+        let mut p = fs.p;
+        p[0].port = 1;
+        p[1].port = 2;
+        b = b.frame_state(fs.frame, 1, p[0]).frame_state(fs.frame, 2, p[1]);
+    }
+    b.end(2, None).build()
+}
+
+/// The synthetic site models: random danger weights, a punish model that values the demo's
+/// openings, and a made-up habits table for Fox vs Marth. Never real weights or counts.
+fn demo_models(dir: &std::path::Path) {
+    // Random weights give a flat line: a one-layer danger made by hand instead, rising with
+    // the player's own percent and hitstun and falling with the opponent's percent.
+    let danger = {
+        use stats_engine::encoding::{ACT_VOCAB, CH_VOCAB, NNUM, PB, ST_VOCAB};
+        let input = NNUM + 2 * 16 + 2 * 8 + 4;
+        let mut w = vec![0.0f32; input];
+        w[3] = 3.4; // own percent / 100
+        w[5] = 1.2; // own hitstun / 50
+        w[PB + 3] = -0.8; // the opponent's percent / 100
+        let zeros = |name: &str, shape: Vec<usize>| {
+            let n = shape.iter().product();
+            (name.to_string(), shape, vec![0.0; n])
+        };
+        let t = [
+            zeros("e.act", vec![ACT_VOCAB, 16]),
+            zeros("e.ch", vec![CH_VOCAB, 8]),
+            zeros("e.st", vec![ST_VOCAB, 4]),
+            ("net.0.weight".to_string(), vec![1, input], w),
+            ("net.0.bias".to_string(), vec![1], vec![-2.3]),
+        ];
+        stats_engine::testkit::write_gmsite01("danger", 1, stats_engine::ENCODING_VERSION, "mlp", &["p"], &t)
+    };
+    std::fs::write(dir.join("danger.bin"), danger).unwrap();
+    // A hand-made punish model too: more expected damage the higher the victim's percent and
+    // the closer the players stand.
+    let punish = {
+        use stats_engine::encoding::{ACT_VOCAB, CH_VOCAB, NNUM, PB, ST_VOCAB};
+        let input = NNUM + 2 * 16 + 2 * 8 + 4 + 4;
+        let zeros = |name: &str, shape: Vec<usize>| {
+            let n = shape.iter().product();
+            (name.to_string(), shape, vec![0.0; n])
+        };
+        let mut t0 = vec![0.0f32; 4 * input];
+        t0[PB + 3] = 0.16; // the victim's percent / 100
+        t0[0] = 0.05; // the attacker's x / 100
+        t0[PB] = -0.05; // the victim's x / 100
+        let one = |name: &str, shape: Vec<usize>| {
+            let mut v = vec![0.0f32; shape.iter().product()];
+            v[0] = 1.0;
+            (name.to_string(), shape, v)
+        };
+        let t = [
+            zeros("e.act", vec![ACT_VOCAB, 16]),
+            zeros("e.ch", vec![CH_VOCAB, 8]),
+            zeros("e.st", vec![ST_VOCAB, 4]),
+            zeros("e.mv", vec![8, 4]),
+            ("trunk.0.weight".to_string(), vec![4, input], t0),
+            ("trunk.0.bias".to_string(), vec![4], vec![0.08, 0.0, 0.0, 0.0]),
+            one("trunk.3.weight", vec![2, 4]),
+            zeros("trunk.3.bias", vec![2]),
+            one("trunk.6.weight", vec![1, 2]),
+            zeros("trunk.6.bias", vec![1]),
+            one("dmg.weight", vec![1, 1]),
+            zeros("dmg.bias", vec![1]),
+            zeros("kill.weight", vec![1, 1]),
+            ("kill.bias".to_string(), vec![1], vec![-1.0]),
+        ];
+        stats_engine::testkit::write_gmsite01("punish", 1, stats_engine::ENCODING_VERSION, "mlp", &["dmg", "kill"], &t)
+    };
+    let mut check = stats_engine::Models::default();
+    check.set("punish", &punish).expect("the demo's punish model loads");
+    std::fs::write(dir.join("punish.bin"), punish).unwrap();
+    let cell = r#"{"tech":[310,260,240,190],"oos":[420,380,150,90,160,110,70],"ledge":[260,210,190,120,90],"getup":[150,220,260,170]}"#;
+    let pop = format!(
+        r#"{{"version":"demo-1","bands":[1450.0,1550.0,1650.0],"min_n":30,"cells":{{"1-18-all":{cell},"1-18-2":{cell},"1-18-3":{cell},"18-1-all":{cell}}}}}"#
+    );
+    std::fs::write(dir.join("habits_pop.json"), pop).unwrap();
+}
+
 #[tokio::main]
 async fn main() {
     let port_arg = std::env::args().nth(1);
-    let app = TestApp::spawn_identity(|cfg| {
+    let with_models = std::env::var("RECAP_DEMO_MODELS").is_ok_and(|v| v == "1");
+    let models_dir = tempfile::tempdir().unwrap();
+    if with_models {
+        demo_models(models_dir.path());
+    }
+    let mdir = models_dir.path().to_path_buf();
+    let app = TestApp::spawn_identity(move |cfg| {
         cfg.ladder = Some(LadderConfig {
             members_only: false,
             one_sided: OneSided::Accept,
@@ -69,6 +228,10 @@ async fn main() {
         });
         if let Some(p) = port_arg {
             cfg.bind = format!("127.0.0.1:{p}");
+        }
+        if with_models {
+            cfg.models.dir = Some(mdir);
+            cfg.models.serve_unapproved_locally = true;
         }
     })
     .await;
@@ -134,11 +297,22 @@ async fn main() {
     ];
     for (no, stage, (ca, cb), win, (sa, sb), (da, db_), secs, keys, moment, swings) in games {
         let last = (secs * 60.0) as i64;
+        // With the models: the game's synthetic replay, where the frames route finds it.
+        let sha = if with_models {
+            let file = demo_replay(&demo_frames(secs, no as u32), stage as u16, (ca as u8, cb as u8));
+            let sha = hex::encode(Sha256::digest(&file));
+            let dir = app.state.cfg.replay_dir.join("ladder").join("101");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(format!("{sha}.slp")), file).unwrap();
+            sha
+        } else {
+            "x".to_owned()
+        };
         let id: i64 = sqlx::query_scalar(
             "INSERT INTO ladder_games (set_id, game_key, game_no, state, first_seen_at, stage, char_a,
                  char_b, winner_side, stocks_a, stocks_b, last_frame, client, replay_sha256,
                  damage_a, damage_b, port_a, port_b)
-             VALUES (101, ?, ?, 'counted', 1, ?, ?, ?, ?, ?, ?, ?, 'test', 'x', ?, ?, 1, 2) RETURNING id",
+             VALUES (101, ?, ?, 'counted', 1, ?, ?, ?, ?, ?, ?, ?, 'test', ?, ?, ?, 1, 2) RETURNING id",
         )
         .bind(format!("k{no}"))
         .bind(no)
@@ -149,6 +323,7 @@ async fn main() {
         .bind(sa)
         .bind(sb)
         .bind(last)
+        .bind(&sha)
         .bind(da)
         .bind(db_)
         .fetch_one(db)

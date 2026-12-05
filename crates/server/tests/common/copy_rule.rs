@@ -11,6 +11,9 @@ pub const LABELS: &[&str] = &[
     "Character renders and stock icons: Melee CSProject",
     // the melee:// twin page's button (owner's task brief, Dec 4)
     "Open in game",
+    // the site-models plan's recap tab labels (Task 16 brief, verbatim)
+    "Time in danger",
+    "Out of shield",
     // names
     "Mr. Game & Watch",
     "Fountain of Dreams",

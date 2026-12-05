@@ -1253,3 +1253,130 @@ async fn engine_wasm_is_compressed_on_request() {
         .unwrap();
     assert!(res.headers().get("content-encoding").is_none());
 }
+
+// ---- the recap's model tabs (Danger, Openings, Habits) -------------------------------------
+
+/// Runs `tests/recap_models.mjs` case `case` (the model tabs' logic, recap-models.js, under
+/// Node). Skipped, with a note, where Node is not installed.
+fn recap_models_js(case: &str) {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let out = match std::process::Command::new("node")
+        .arg(dir.join("tests/recap_models.mjs"))
+        .arg(dir)
+        .arg(case)
+        .output()
+    {
+        Ok(out) => out,
+        Err(e) => {
+            eprintln!("recap_models.mjs skipped: node is not available ({e})");
+            return;
+        }
+    };
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "{text}");
+    assert!(text.contains(&format!("recap models ok: {case}")), "{text}");
+}
+
+/// The recap API as the page gets it.
+async fn recap_api(app: &TestApp, share: &str) -> serde_json::Value {
+    fetch(app, &format!("/ladder/api/recaps/{share}")).await.json().await.unwrap()
+}
+
+/// Without model ids the Danger and Openings tabs are absent; Habits (no weights) stays. The
+/// API says which models there are: none on a server without any.
+#[tokio::test]
+async fn recap_without_models_has_no_model_tabs() {
+    let (app, share) = recap_app().await;
+    let r = recap_api(&app, &share).await;
+    assert_eq!(r["models"], serde_json::json!({"danger": null, "punish": null, "habits": null}));
+    // The page's tab list, on the shared logic.
+    recap_models_js("noModels");
+    // The page takes its tabs from that logic, and only starts the engine for frames.
+    let page = fetch(&app, &format!("/r/{share}")).await.text().await.unwrap();
+    let script = inline_block(&page, "script");
+    assert_eq!(script.matches("const RecapModels = ").count(), 1);
+    assert!(script.contains("RecapModels.tabs(R, M)"));
+    assert!(script.contains("Engine.pool(1, "));
+    recap_models_js("numbers");
+}
+
+/// A game whose replay the server cannot give as frames has `frames: null`, and the page leaves
+/// it out of the worker's jobs and the model tabs. `ports` are the viewer's, per game.
+#[tokio::test]
+async fn recap_tabs_hide_game_without_frames() {
+    let (app, share) = recap_app().await;
+    let db = &app.state.db;
+    let set: i64 = sqlx::query_scalar("SELECT id FROM ladder_sets").fetch_one(db).await.unwrap();
+    // Game 1's replay is on disk; game 2's is not.
+    sqlx::query("UPDATE ladder_games SET replay_sha256 = 'y' WHERE game_no = 2").execute(db).await.unwrap();
+    let path = app.state.cfg.replay_dir.join("ladder").join(set.to_string());
+    std::fs::create_dir_all(&path).unwrap();
+    std::fs::write(path.join("x.slp"), b"synthetic").unwrap();
+    let r = recap_api(&app, &share).await;
+    assert_eq!(
+        r["frames"],
+        serde_json::json!([format!("/ladder/api/sets/{set}/frames/1"), null])
+    );
+    assert_eq!(r["ports"], serde_json::json!([1, 1]));
+    // A set that is no longer finished gives no frames at all.
+    sqlx::query("UPDATE ladder_sets SET state = 'disputed'").execute(db).await.unwrap();
+    let r = recap_api(&app, &share).await;
+    assert_eq!(r["frames"], serde_json::json!([null, null]));
+    recap_models_js("framesGate");
+}
+
+/// `band` is the viewer's rating quartile among the season's rated players (0..3), `null`
+/// while the viewer is unrated.
+#[tokio::test]
+async fn recap_band_is_the_viewers_quartile() {
+    let (app, share) = recap_app().await;
+    let db = &app.state.db;
+    assert_eq!(recap_api(&app, &share).await["band"], serde_json::Value::Null);
+    let viewer: i64 = recap_api(&app, &share).await["viewer"].as_i64().unwrap();
+    let mut others = Vec::new();
+    for sub in ["c", "d", "e", "f", "g", "h"] {
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO accounts (sub, created_at, last_seen_at) VALUES (?, 1, 1) RETURNING id",
+        )
+        .bind(sub)
+        .fetch_one(db)
+        .await
+        .unwrap();
+        others.push(id);
+    }
+    // Five rated players below the viewer, and one above who never played a set (not rated).
+    let rate = |id: i64, rating: f64, sets: i64| {
+        sqlx::query(
+            "INSERT INTO ladder_ratings (account_id, season_id, rating, rd, vol, sets, wins, losses, rated_at)
+             VALUES (?, 1, ?, 60, 0.06, ?, 0, 0, 1)",
+        )
+        .bind(id)
+        .bind(rating)
+        .bind(sets)
+    };
+    rate(viewer, 1600.0, 3).execute(db).await.unwrap();
+    for (i, &id) in others[..5].iter().enumerate() {
+        rate(id, 1400.0 + i as f64, 2).execute(db).await.unwrap();
+    }
+    rate(others[5], 1900.0, 0).execute(db).await.unwrap();
+    assert_eq!(recap_api(&app, &share).await["band"], 3);
+    sqlx::query("UPDATE ladder_ratings SET rating = 1000 WHERE account_id = ?").bind(viewer).execute(db).await.unwrap();
+    assert_eq!(recap_api(&app, &share).await["band"], 0);
+}
+
+/// The structural prose guard covers the model tabs' strings: the recap page still carries
+/// labels and numbers only, and the new labels are in it.
+#[test]
+fn prose_guard_passes() {
+    #[path = "common/copy_rule.rs"]
+    mod copy_rule;
+    let (_, page) = autobracket_server::routes::assembled_pages()
+        .into_iter()
+        .find(|(name, _)| *name == "recap")
+        .expect("the recap page");
+    for label in ["\"Danger\"", "\"Openings\"", "\"Habits\"", "\"Time in danger\"", "\"Peak\"", "\"Actual\"",
+        "\"Expected\"", "\"vs expected\"", "\"Best\"", "\"Worst\"", "\"Out of shield\"", "\"Ledge\"", "\"Getup\""] {
+        assert!(page.contains(label), "{label}");
+    }
+    assert_eq!(copy_rule::prose_in(&page), Vec::<String>::new());
+}

@@ -18,7 +18,8 @@
 //   Engine.run(pool, jobs, onResult) -> Promise<[{ok, result|error}]>: every job through submit;
 //                                onResult(index, result, error) as each settles. It never rejects
 //                                and settles once every job has. Calls may overlap on one pool.
-//   Engine.models()           -> Promise<{kind: bytes}>: the servable model files
+//   Engine.models(ids?)       -> Promise<{kind: bytes}>: the servable model files (of `ids`,
+//                                {kind: id|null}, when the page has them)
 //   Engine.call(wasm, fn, args, out) -> string (out "text", the default) | Uint8Array ("bytes")
 //                                | number ("int"): args are Uint8Arrays and strings (each passed
 //                                as ptr, len) and numbers; a "text" or "bytes" result is the
@@ -285,16 +286,20 @@ const Engine = (() => {
   }
 
   // The model files the server may serve: {danger, punish, habits} -> bytes, for those it has.
+  // `known` is the ids a page already has ({kind: id|null}, as the recap API's `models`);
+  // without it they are asked of /ladder/api/models.
   const MODEL_FILES = { danger: "danger.bin", punish: "punish.bin", habits: "habits_pop.json" };
-  async function models() {
+  async function models(known) {
     const got = {};
-    let ids;
-    try {
-      const res = await fetch("/ladder/api/models");
-      if (!res.ok) return got;
-      ids = await res.json();
-    } catch (_) {
-      return got;
+    let ids = known;
+    if (!ids) {
+      try {
+        const res = await fetch("/ladder/api/models");
+        if (!res.ok) return got;
+        ids = await res.json();
+      } catch (_) {
+        return got;
+      }
     }
     await Promise.all(Object.keys(MODEL_FILES).map(async (kind) => {
       const id = ids && ids[kind];

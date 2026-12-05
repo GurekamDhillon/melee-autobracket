@@ -160,9 +160,16 @@
   // ---- the wide view (≥ 1024 px): title row, tabs, a wide panel, the side column, the table ----
 
   const wide = window.matchMedia("(min-width: 1024px)");
-  let tabs = []; // [{ key, label }], empty when no game has a chart
+  let tabs = []; // [{ key, label }], empty when no game has a chart and no model tab is ready
   let tab = null; // the shown tab's key
+  let picked = false; // whether the visitor chose a tab (else a ?tab= that comes ready is shown)
+  const urlTab = new URLSearchParams(location.search).get("tab");
   const W = 900; // the wide charts' width in viewBox units
+
+  // The model tabs (recap-models.js): what the engine worker has given so far.
+  let M = RecapModels.state();
+  const MODEL_TABS = { danger: "Danger", openings: "Openings", habits: "Habits" };
+  const isModelTab = (key) => Object.prototype.hasOwnProperty.call(MODEL_TABS, key);
 
   const charted = (g) => !!(g && g.series && g.series.length);
   const isMe = () => me !== null && me === R.viewer;
@@ -182,11 +189,17 @@
 
   function tabList() {
     const gs = games();
-    if (!gs.some(charted)) return [];
-    const t = [{ key: "set", label: "Set" }];
-    if (turning()) t.push({ key: "turning", label: "Turning point" });
-    if (R.cards.some((c) => c.type === "swing")) t.push({ key: "swings", label: "Swings" });
+    const models = RecapModels.tabs(R, M);
+    const charts = gs.some(charted);
+    if (!charts && !models.length) return [];
+    const t = [];
+    if (charts) {
+      t.push({ key: "set", label: "Set" });
+      if (turning()) t.push({ key: "turning", label: "Turning point" });
+      if (R.cards.some((c) => c.type === "swing")) t.push({ key: "swings", label: "Swings" });
+    }
     gs.forEach((g) => t.push({ key: "game-" + g.game_no, label: "Game " + g.game_no }));
+    for (const k of models) t.push({ key: k, label: MODEL_TABS[k] });
     t.push({ key: "table", label: "Table" });
     return t;
   }
@@ -436,10 +449,205 @@
     return out;
   }
 
-  // The side column: turning point, biggest swings, stats. Boxes without data are left out.
-  function renderSide() {
+  // ---- the model tabs: Danger, Openings, Habits ------------------------------------------
+
+  const opponent = () => result().opponent;
+  // The two players' keys: the viewer's line in accent, the opponent's in the second text colour.
+  function legend() {
+    const d = el("span", "rd-legend");
+    d.append(el("span", "rd-key rd-key-acc", who(R.viewer)), el("span", "rd-key", name(opponent())));
+    return d;
+  }
+
+  function modelHead(text, aside) {
+    const d = el("div", "rd-panel-head");
+    d.append(label((isMe() ? "" : name(R.viewer) + " · ") + text));
+    if (aside) d.append(aside);
+    return d;
+  }
+
+  // Both players' danger (0..1) across a game, the 50% line dashed; the viewer's on top.
+  function dangerChart(series, h, no) {
+    const pad = 6;
+    const s = wideChart(h, "Danger · " + gameNo(no));
+    s.classList.add("rd-danger");
+    const mid = pad + 0.5 * (h - 2 * pad);
+    s.append(svg("line", { x1: 0, y1: mid, x2: W, y2: mid, stroke: C.grid, "stroke-dasharray": "5 5" }));
+    const t = svg("text", { x: 8, y: pad + 8, fill: C.muted });
+    t.textContent = "Danger";
+    s.append(t);
+    if (series[1].length > 1) s.append(polyline(points(series[1], 0, W, h, pad), C.text2, 2));
+    if (series[0].length > 1) s.append(polyline(points(series[0], 0, W, h, pad), C.accent, 2.5));
+    return s;
+  }
+
+  // Danger: per game, the win% line with the danger lines beneath.
+  function dangerTab() {
+    const d = RecapModels.danger(M);
+    const out = [modelHead("Danger", legend())];
+    for (const r of d.rows) {
+      const g = gameOf(r.game_no);
+      const box = el("div", "rd-mgame");
+      box.append(label(gameNo(r.game_no) + (g ? " · " + stage(g.stage) : "")));
+      if (charted(g)) box.append(gameChart(g, 110, {}));
+      box.append(dangerChart(r.series, 72, r.game_no));
+      out.push(box);
+    }
+    return out;
+  }
+
+  // Danger's side column: each player's time in danger and peak across the set.
+  function dangerSide() {
+    const d = RecapModels.danger(M);
+    return [R.viewer, opponent()].map((id, k) => {
+      const b = el("div", "rd-box");
+      const pk = d.set.peak[k];
+      b.append(label(who(id)), statList([
+        ["Time in danger", d.set.time[k] === null ? dash : pct(d.set.time[k]), k === 0],
+        ["Peak", pk ? pct(pk.p) : dash],
+      ], "rd-facts rd-mfacts"));
+      if (pk) {
+        const chips = el("div", "rc-chips");
+        chips.append(chip(gameNo(pk.game_no) + " " + clock(pk.frame)));
+        b.append(chips);
+      }
+      return b;
+    });
+  }
+
+  function fillDanger(t) {
+    t.textContent = "";
+    const thead = el("thead");
+    thead.append(row(["Game", "Time in danger", "Peak"], "th"));
+    const tbody = el("tbody");
+    for (const r of RecapModels.danger(M).rows) {
+      tbody.append(row([{ text: String(r.game_no), cls: "n" }, { text: pair(r.time, pct), cls: "n" },
+        { text: pair(r.peak.map((x) => x[1]), pct), cls: "n" }]));
+    }
+    t.append(thead, tbody);
+  }
+
+  const dmg = (d) => Math.round(d) + "%";
+
+  // Openings: per conversion of the viewer's, the damage done (accent when over) against the
+  // damage expected (the wide grey bar), in game order.
+  function openingsChart(o, h) {
+    const top = 22, base = h - 24;
+    const s = wideChart(h, "Openings");
+    const max = Math.max(10, ...o.rows.map((r) => Math.max(r.damage, r.expected)));
+    const y = (v) => base - (Math.max(0, v) / max) * (base - top);
+    s.append(svg("line", { x1: 0, y1: base, x2: W, y2: base, stroke: C.chart }));
+    const tm = svg("text", { x: 0, y: top - 8, fill: C.muted });
+    tm.textContent = dmg(max);
+    s.append(tm, svg("line", { x1: 0, y1: top, x2: W, y2: top, stroke: C.grid, "stroke-dasharray": "5 5" }));
+    const slot = W / Math.max(1, o.rows.length);
+    let last = null;
+    o.rows.forEach((r, i) => {
+      const x = i * slot;
+      if (r.game_no !== last) {
+        if (last !== null) s.append(svg("line", { x1: x, y1: top, x2: x, y2: base, stroke: C.divider }));
+        const t = svg("text", { x: x + 4, y: h - 6, fill: C.muted });
+        t.textContent = gameNo(r.game_no);
+        s.append(t);
+        last = r.game_no;
+      }
+      const ye = y(r.expected), ya = y(r.damage);
+      s.append(svg("rect", { x: (x + slot * 0.14).toFixed(1), y: ye.toFixed(1), width: (slot * 0.72).toFixed(1),
+        height: Math.max(0, base - ye).toFixed(1), fill: C.grid }));
+      s.append(svg("rect", { x: (x + slot * 0.32).toFixed(1), y: ya.toFixed(1), width: (slot * 0.36).toFixed(1),
+        height: Math.max(0, base - ya).toFixed(1), fill: r.damage >= r.expected ? C.accent : C.text2 }));
+      if (r.mark) {
+        const t = svg("text", { x: (x + slot / 2).toFixed(1), y: (Math.min(ya, ye) - 6).toFixed(1),
+          fill: r.mark === "best" ? C.accent : C.text2, "text-anchor": "middle" });
+        t.textContent = r.mark === "best" ? "Best" : "Worst";
+        s.append(t);
+      }
+    });
+    return s;
+  }
+
+  function openingsTab() {
+    const o = RecapModels.openings(M);
+    const keys = el("span", "rd-legend");
+    keys.append(el("span", "rd-key rd-key-acc", "Actual"), el("span", "rd-key rd-key-grid", "Expected"));
+    return [modelHead("Openings", keys), openingsChart(o, 300)];
+  }
+
+  function openingsSide() {
+    const o = RecapModels.openings(M);
+    const b = el("div", "rd-box");
+    b.append(statList([
+      ["Openings", String(o.n)],
+      ["vs expected", o.over === null ? dash : signed(Math.round(o.over * 100), "%"), true],
+      ["Actual", dmg(o.actual)],
+      ["Expected", dmg(o.expected)],
+    ], "rd-facts rd-mfacts"));
+    return [b];
+  }
+
+  function fillOpenings(t) {
+    t.textContent = "";
+    const thead = el("thead");
+    thead.append(row(["Time", "Damage", "Expected", "Kill", ""], "th"));
+    const tbody = el("tbody");
+    for (const r of RecapModels.openings(M).rows) {
+      let mark = el("span");
+      if (r.mark) {
+        mark = chip(r.mark === "best" ? "Best" : "Worst");
+        if (r.mark === "best") mark.classList.add("rd-chip-acc");
+      }
+      tbody.append(row([
+        { text: gameNo(r.game_no) + " " + clock(r.frame), cls: "n" },
+        { text: dmg(r.damage), cls: "n" + (r.damage >= r.expected ? " rc-acc" : "") },
+        { text: dmg(r.expected), cls: "n" },
+        { text: r.kill ? "Yes" : dash },
+        { node: mark },
+      ]));
+    }
+    t.append(thead, tbody);
+  }
+
+  // Habits: per group, each option's share (shrunk towards the population), its count and,
+  // with the habits table, the population's share.
+  function habitsTab() {
+    const h = M.habits;
+    const rows = RecapModels.habitRows(h.counts, h.splits, h.pop);
+    const withPop = RecapModels.hasPop(R);
+    const grid = el("div", "rd-habits");
+    for (const grp of RecapModels.GROUPS) {
+      const t = el("table", "rc-table rd-table");
+      const head = [grp.label, "%", "n"];
+      if (withPop) head.push("Population");
+      const thead = el("thead");
+      thead.append(row(head, "th"));
+      const tbody = el("tbody");
+      const rs = rows[grp.key];
+      const top = rs.reduce((b, r) => (r.p !== null && (b === null || r.p > b.p) ? r : b), null);
+      for (const r of rs) {
+        const cells = [{ text: r.option }, { text: r.p === null ? dash : pct(r.p), cls: "n" + (r === top ? " rc-acc" : "") },
+          { text: String(r.n), cls: "n" }];
+        if (withPop) cells.push({ text: r.pop === null ? dash : pct(r.pop), cls: "n rc-t2" });
+        tbody.append(row(cells));
+      }
+      t.append(thead, tbody);
+      const box = el("div", "rd-hgroup rc-scroll");
+      box.append(t);
+      grid.append(box);
+    }
+    return [modelHead("Habits"), grid];
+  }
+
+  // The side column: turning point, biggest swings, stats; a model tab's own numbers. Boxes
+  // without data are left out.
+  function renderSide(key) {
     const side = $("rd-side");
     side.textContent = "";
+    if (isModelTab(key)) {
+      const boxes = key === "danger" ? dangerSide() : key === "openings" ? openingsSide() : [];
+      for (const b of boxes) side.append(b);
+      side.hidden = !side.firstChild;
+      return;
+    }
     const t = turning();
     if (t) {
       const b = el("div", "rd-box");
@@ -487,6 +695,9 @@
 
   function tabNodes(key) {
     if (key === "set") return setTab();
+    if (key === "danger") return dangerTab();
+    if (key === "openings") return openingsTab();
+    if (key === "habits") return habitsTab();
     if (key === "turning") return turningTab();
     if (key === "swings") return swingsTab();
     if (key === "table") return tableTab();
@@ -498,7 +709,7 @@
   function pngIndex() {
     if (!wide.matches) return at;
     const kind = tab === "turning" ? "turning" : tab === "swings" ? "swings" : tab && tab.startsWith("game-") ? "games"
-      : tab === "table" ? "summary" : "result";
+      : tab === "table" ? "summary" : tab === "openings" ? "openings" : "result";
     const i = R.panels.findIndex((p) => p.kind === kind);
     return i < 0 ? 0 : i;
   }
@@ -521,9 +732,17 @@
     panel.dataset.tab = key;
     panel.setAttribute("aria-labelledby", "rd-tab-" + key);
     for (const n of tabNodes(key)) panel.append(n);
+    renderSide(key);
     const full = key === "table";
     $("rd-stage").classList.toggle("rd-full", full || !$("rd-side").firstChild);
     $("rd-below").hidden = full;
+    const below = $("rd-games");
+    below.parentElement.classList.toggle("rd-tall", key === "openings");
+    if (key === "danger") fillDanger(below);
+    else if (key === "openings") fillOpenings(below);
+    else fillGames(below, false);
+    // A model tab's data credit is the footer's line.
+    $("rd-credit").hidden = isModelTab(key) || !hasWinProb();
     if (animate && !reduce.matches) {
       panel.classList.remove("rd-in");
       void panel.offsetWidth;
@@ -541,7 +760,10 @@
     if (!tabs.length) return;
     const i = tabs.findIndex((t) => t.key === tab);
     const next = Math.min(tabs.length - 1, Math.max(0, i + d));
-    if (next !== i) showTab(tabs[next].key, true, document.activeElement && document.activeElement.closest("#rd-tabs"));
+    if (next !== i) {
+      picked = true;
+      showTab(tabs[next].key, true, document.activeElement && document.activeElement.closest("#rd-tabs"));
+    }
   }
 
   function renderWide() {
@@ -556,21 +778,81 @@
       b.dataset.tab = t.key;
       b.setAttribute("role", "tab");
       b.setAttribute("aria-controls", "rd-panel");
-      b.addEventListener("click", () => showTab(t.key, true));
+      b.addEventListener("click", () => {
+        picked = true;
+        showTab(t.key, true);
+      });
       bar.append(b);
     }
     bar.hidden = !tabs.length;
     $("rd-stage").hidden = !tabs.length;
-    renderSide();
     if (tabs.length) {
-      const want = tab || new URLSearchParams(location.search).get("tab");
+      // The ?tab= asked for, until the visitor picks one: a model tab shows once it is ready.
+      const want = picked ? tab : urlTab && tabs.some((t) => t.key === urlTab) ? urlTab : tab;
       showTab(tabs.some((t) => t.key === want) ? want : tabs[0].key, false);
     } else {
+      renderSide(null);
       $("rd-below").hidden = false;
+      fillGames($("rd-games"), false);
+      $("rd-credit").hidden = !hasWinProb();
     }
-    fillGames($("rd-games"), false);
-    $("rd-credit").hidden = !hasWinProb();
     $("rc-queue").hidden = me === null;
+  }
+
+  // ---- the engine worker: each game's models, off the main thread ---------------------------
+
+  let modelsRun = null;
+
+  // Runs once (wide screens show the model tabs): one worker through the shared engine glue,
+  // with the recap's models; each game's frames analysed (sm_analyse_blob) as they arrive, then
+  // the viewer's habits shrunk (sm_shrink). Tabs appear as their data comes in; the total time
+  // is body[data-sm-ms].
+  function runModels() {
+    if (modelsRun || typeof Engine === "undefined") return modelsRun;
+    const js = RecapModels.jobs(R);
+    if (!js.length) return null;
+    modelsRun = (async () => {
+      const t0 = performance.now();
+      let pool = null;
+      try {
+        const files = await Engine.models(R.models || {});
+        pool = await Engine.pool(1, Object.keys(files).map((k) => ["sm_set_model", k, files[k]]));
+        await Promise.all(js.map(async (j) => {
+          try {
+            const res = await fetch(j.url);
+            if (!res.ok) return;
+            const text = await Engine.submit(pool, { fn: "sm_analyse_blob", args: [await res.blob()], out: "text" });
+            const gm = JSON.parse(text);
+            if (gm && !gm.error) {
+              RecapModels.add(M, R, j.index, gm);
+              renderWide();
+            }
+          } catch (_) { /* that game stays out of the model tabs */ }
+        }));
+        if (M.games.length) {
+          const h = RecapModels.habitCounts(M);
+          const [a, b] = h.pair || [RecapModels.NO_BAND, RecapModels.NO_BAND];
+          const band = RecapModels.band(R);
+          const shrink = async (counts) => {
+            const out = JSON.parse(await Engine.submit(pool, { fn: "sm_shrink", args: [JSON.stringify(counts), a, b, band], out: "text" }));
+            return out && !out.error ? out : null;
+          };
+          const zero = {};
+          for (const g of RecapModels.GROUPS) zero[g.key] = g.options.map(() => 0);
+          const [splits, pop] = await Promise.all([shrink(h.counts), RecapModels.hasPop(R) ? shrink(zero) : null]);
+          if (splits) {
+            M.habits = { counts: h.counts, splits, pop };
+            renderWide();
+          }
+        }
+      } catch (_) {
+        /* no engine here: the page stays as it is */
+      } finally {
+        if (pool) Engine.close(pool);
+        document.body.dataset.smMs = String(Math.round(performance.now() - t0));
+      }
+    })();
+    return modelsRun;
   }
 
   // ---- the viewer ---------------------------------------------------------------------------
@@ -600,6 +882,7 @@
     renderPanel(0);
     renderTable();
     renderWide();
+    if (wide.matches) runModels();
   }
 
   function go(d) {
@@ -686,6 +969,9 @@
     $("bar-end").prepend($("rc-head-actions"));
     $("main").hidden = false;
     wire();
+    wide.addEventListener("change", () => {
+      if (wide.matches) runModels();
+    });
     setView(new URLSearchParams(location.search).get("view") === "table" ? "table" : "story");
     renderAll();
     getJson("/ladder/api/me").then((m) => {

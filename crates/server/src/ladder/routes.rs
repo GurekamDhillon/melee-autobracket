@@ -701,6 +701,11 @@ fn unlisted(res: &mut Response) {
 /// (viewer-first); `panels` groups them (indexes into `cards`); `game_ids` holds one game id
 /// per Game card, in card order, and `game_frames` each one's length in frames; `players` are
 /// the set's two accounts, who may report a game.
+///
+/// For the page's model tabs: `models` are the ids of the site models the page may fetch
+/// (`/ladder/api/models`); `band` the viewer's rating quartile (0..3, `null` unrated); per
+/// game, in card order, `frames` the address of its frames blob (`null` when the server has
+/// none to give) and `ports` the viewer's port in it.
 async fn recap_json(
     State(state): State<AppState>,
     Path(share_id): Path<String>,
@@ -709,6 +714,31 @@ async fn recap_json(
     let mut conn = state.db.acquire().await?;
     let (r, names) = load_recap(&mut conn, &share_id).await?;
     let info = recap::set_info(&mut conn, &share_id).await?;
+    let band = match &info {
+        Some(i) => rating_band(&mut conn, i.season_id, r.viewer).await?,
+        None => None,
+    };
+    drop(conn);
+    let mut frames = Vec::new();
+    let mut ports = Vec::new();
+    if let Some(i) = &info {
+        let viewer_is_a = r.viewer == i.players.0;
+        for g in &i.games {
+            ports.push(if viewer_is_a { g.ports.0 } else { g.ports.1 });
+            let url = match (&g.replay_sha256, g.game_no) {
+                (Some(sha), Some(no)) if i.done && g.counted && is_sha(sha) => {
+                    let path = state.cfg.replay_dir.join("ladder").join(i.set_id.to_string()).join(format!("{sha}.slp"));
+                    tokio::fs::try_exists(&path)
+                        .await
+                        .unwrap_or(false)
+                        .then(|| format!("/ladder/api/sets/{}/frames/{no}", i.set_id))
+                }
+                _ => None,
+            };
+            frames.push(url);
+        }
+    }
+    let ids = state.models.servable_ids();
     let names: serde_json::Map<String, Value> =
         names.into_iter().map(|(id, n)| (id.to_string(), Value::String(n))).collect();
     Ok(Json(json!({
@@ -720,9 +750,42 @@ async fn recap_json(
         "players": info.as_ref().map(|i| [i.players.0, i.players.1]),
         "game_ids": info.as_ref().map(|i| i.game_ids.clone()).unwrap_or_default(),
         "game_frames": info.as_ref().map(|i| i.game_frames.clone()).unwrap_or_default(),
+        "frames": frames,
+        "ports": ports,
+        "band": band,
+        "models": {
+            "danger": ids.get("danger"),
+            "punish": ids.get("punish"),
+            "habits": ids.get("habits"),
+        },
         "panels": recap::panels(&r.cards),
         "cards": r.cards,
     })))
+}
+
+/// A replay's stored name: hex only, so it is safe as a file name.
+fn is_sha(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+/// `account`'s rating quartile among the season's rated players (those with a set): 0 for the
+/// lowest quarter, 3 for the highest. `None` while the account is unrated.
+async fn rating_band(
+    conn: &mut sqlx::SqliteConnection,
+    season_id: i64,
+    account: i64,
+) -> Result<Option<u8>, sqlx::Error> {
+    let row: Option<(i64, i64)> = sqlx::query_as(
+        "SELECT (SELECT COUNT(*) FROM ladder_ratings o
+                  WHERE o.season_id = r.season_id AND o.sets > 0 AND o.rating < r.rating),
+                (SELECT COUNT(*) FROM ladder_ratings o WHERE o.season_id = r.season_id AND o.sets > 0)
+         FROM ladder_ratings r WHERE r.season_id = ? AND r.account_id = ? AND r.sets > 0",
+    )
+    .bind(season_id)
+    .bind(account)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(row.filter(|&(_, n)| n > 0).map(|(below, n)| ((4 * below) / n).clamp(0, 3) as u8))
 }
 
 #[derive(Deserialize)]

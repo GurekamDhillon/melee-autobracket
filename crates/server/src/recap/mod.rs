@@ -251,6 +251,20 @@ pub struct SetInfo {
     pub game_ids: Vec<i64>,
     /// Each game's length in frames, one per entry of `game_ids`, in the same order.
     pub game_frames: Vec<i64>,
+    /// The set's season id, and whether the set is finished (`done`).
+    pub season_id: i64,
+    pub done: bool,
+    /// Per entry of `game_ids`: its game number, whether it counted, its replay's SHA-256 and
+    /// the ports of `a` and `b`.
+    pub games: Vec<SetGame>,
+}
+
+/// One game of a [`SetInfo`].
+pub struct SetGame {
+    pub game_no: Option<i64>,
+    pub counted: bool,
+    pub replay_sha256: Option<String>,
+    pub ports: (Option<i64>, Option<i64>),
 }
 
 /// The [`SetInfo`] of the set recap `share_id`; `None` for an unknown id or another scope.
@@ -258,25 +272,42 @@ pub async fn set_info(
     conn: &mut SqliteConnection,
     share_id: &str,
 ) -> Result<Option<SetInfo>, sqlx::Error> {
-    let row: Option<(i64, i64, i64, Option<String>)> = sqlx::query_as(
-        "SELECT s.id, s.a, s.b, (SELECT name FROM ladder_seasons WHERE id = s.season_id)
+    let row: Option<(i64, i64, i64, Option<String>, i64, String)> = sqlx::query_as(
+        "SELECT s.id, s.a, s.b, (SELECT name FROM ladder_seasons WHERE id = s.season_id), s.season_id, s.state
          FROM recaps r JOIN ladder_sets s ON s.id = r.subject_id
          WHERE r.share_id = ? AND r.scope = 'set'",
     )
     .bind(share_id)
     .fetch_optional(&mut *conn)
     .await?;
-    let Some((set_id, a, b, season)) = row else { return Ok(None) };
+    let Some((set_id, a, b, season, season_id, state)) = row else { return Ok(None) };
     // The same games, in the same order, as the cards builder reads them.
-    let games: Vec<(i64, i64)> = sqlx::query_as(
-        "SELECT id, last_frame FROM ladder_games WHERE set_id = ? AND state <> 'pending'
-         ORDER BY game_no, id",
+    type GameRow = (i64, i64, Option<i64>, String, Option<String>, Option<i64>, Option<i64>);
+    let rows: Vec<GameRow> = sqlx::query_as(
+        "SELECT id, last_frame, game_no, state, replay_sha256, port_a, port_b FROM ladder_games
+         WHERE set_id = ? AND state <> 'pending' ORDER BY game_no, id",
     )
     .bind(set_id)
     .fetch_all(&mut *conn)
     .await?;
-    let (game_ids, game_frames) = games.into_iter().unzip();
-    Ok(Some(SetInfo { set_id, players: (a, b), season, game_ids, game_frames }))
+    let mut game_ids = Vec::with_capacity(rows.len());
+    let mut game_frames = Vec::with_capacity(rows.len());
+    let mut games = Vec::with_capacity(rows.len());
+    for (id, last, game_no, gstate, replay_sha256, port_a, port_b) in rows {
+        game_ids.push(id);
+        game_frames.push(last);
+        games.push(SetGame { game_no, counted: gstate == "counted", replay_sha256, ports: (port_a, port_b) });
+    }
+    Ok(Some(SetInfo {
+        set_id,
+        players: (a, b),
+        season,
+        game_ids,
+        game_frames,
+        season_id,
+        done: state == "done",
+        games,
+    }))
 }
 
 /// A share id as the builder makes them: 32 lowercase hex digits.
