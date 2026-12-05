@@ -63,68 +63,6 @@ fn series(keys: &[(f32, f32)]) -> String {
     format!(r#"{{"lower_port":1,"points":[{}]}}"#, pts.join(","))
 }
 
-/// A synthetic game of `secs` seconds ([`stats_engine::testkit::synthetic_game`], Fox vs
-/// Marth), with ledge, getup, shield and tech situations added every four seconds, each
-/// player leaning on their own options. Never real data.
-fn demo_frames(secs: f32, seed: u32) -> Vec<replay::FrameState> {
-    let n = (secs * 60.0) as usize + 124;
-    let mut f = stats_engine::testkit::synthetic_game(n, seed);
-    let mut r = seed.wrapping_mul(2_654_435_761) | 1;
-    let mut next = move || {
-        r ^= r << 13;
-        r ^= r >> 17;
-        r ^= r << 5;
-        r as usize
-    };
-    // Per player (lower port first): the options they pick from, repeats making a habit.
-    const LEDGE: [&[u16]; 2] = [&[0xFE, 0xFE, 0xFE, 0x102, 0x104, 0x104, 0x100, 0x1D], &[0x104, 0x104, 0x102, 0x102, 0x102, 0xFE, 0x1D, 0x100]];
-    const GETUP: [&[u16]; 2] = [&[0xBC, 0xBC, 0xBC, 0xBA, 0xBB, 0xBD], &[0xBA, 0xBA, 0xBB, 0xBB, 0xBC, 0xBD, 0xBD]];
-    const OOS: [&[u16]; 2] = [&[0xD4, 0xD4, 0x18, 0x161, 0xE9, 0xEB], &[0x18, 0x18, 0x18, 0x16F, 0xD4, 0xEB, 0xE9]];
-    const TECH: [&[u16]; 2] = [&[0xC7, 0xC8, 0xC8, 0xC9], &[0xC9, 0xC9, 0xC7, 0xC8, 0xB7]];
-    // Each hit does its own damage (4–27%), and a lost stock's percent resets once the
-    // player is out of hitstun, so the conversions differ.
-    for s in 0..2 {
-        let (mut was, mut now, mut reset) = (0.0f32, 0.0f32, false);
-        for fs in f.iter_mut() {
-            let raw = fs.p[s].percent;
-            if raw > was {
-                now += 4.0 + (next() % 24) as f32;
-            } else if raw < was {
-                reset = true;
-            }
-            if reset && fs.p[s].hitstun <= 0.0 {
-                now = 0.0;
-                reset = false;
-            }
-            was = raw;
-            fs.p[s].percent = now;
-        }
-    }
-    let mut ev = 0usize;
-    let mut i = 123 + 80;
-    while i + 80 < f.len() {
-        let s = ev % 2;
-        let pick = |opts: &[u16], r: usize| opts[r % opts.len()];
-        let seq: Vec<(u16, usize)> = match (ev / 2) % 4 {
-            0 => vec![(0xFC, 20), (pick(LEDGE[s], next()), 14)],
-            1 => vec![(0xB7, 2), (0xB8, 18), (pick(GETUP[s], next()), 14)],
-            2 => vec![(0xB5, 8), (pick(OOS[s], next()), 12)],
-            _ => vec![(pick(TECH[s], next()), 14)],
-        };
-        let mut j = i;
-        for (action, len) in seq {
-            for fs in f.iter_mut().skip(j).take(len) {
-                fs.p[s].action = action;
-            }
-            j += len;
-        }
-        f[j].p[s].action = 0x0E;
-        ev += 1;
-        i += 240;
-    }
-    f
-}
-
 /// `frames` as a replay: ports 1 and 2, the given (external) characters and stage.
 fn demo_replay(frames: &[replay::FrameState], stage: u16, chars: (u8, u8)) -> Vec<u8> {
     use replay::testkit::SlpBuilder;
@@ -142,65 +80,11 @@ fn demo_replay(frames: &[replay::FrameState], stage: u16, chars: (u8, u8)) -> Ve
 /// The synthetic site models: random danger weights, a punish model that values the demo's
 /// openings, and a made-up habits table for Fox vs Marth. Never real weights or counts.
 fn demo_models(dir: &std::path::Path) {
-    // Random weights give a flat line: a one-layer danger made by hand instead, rising with
-    // the player's own percent and hitstun and falling with the opponent's percent.
-    let danger = {
-        use stats_engine::encoding::{ACT_VOCAB, CH_VOCAB, NNUM, PB, ST_VOCAB};
-        let input = NNUM + 2 * 16 + 2 * 8 + 4;
-        let mut w = vec![0.0f32; input];
-        w[3] = 3.4; // own percent / 100
-        w[5] = 1.2; // own hitstun / 50
-        w[PB + 3] = -0.8; // the opponent's percent / 100
-        let zeros = |name: &str, shape: Vec<usize>| {
-            let n = shape.iter().product();
-            (name.to_string(), shape, vec![0.0; n])
-        };
-        let t = [
-            zeros("e.act", vec![ACT_VOCAB, 16]),
-            zeros("e.ch", vec![CH_VOCAB, 8]),
-            zeros("e.st", vec![ST_VOCAB, 4]),
-            ("net.0.weight".to_string(), vec![1, input], w),
-            ("net.0.bias".to_string(), vec![1], vec![-2.3]),
-        ];
-        stats_engine::testkit::write_gmsite01("danger", 1, stats_engine::ENCODING_VERSION, "mlp", &["p"], &t)
-    };
+    // Hand-made (random weights give a flat line): stats_engine::testkit::demo_danger.
+    let danger = stats_engine::testkit::demo_danger();
     std::fs::write(dir.join("danger.bin"), danger).unwrap();
-    // A hand-made punish model too: more expected damage the higher the victim's percent and
-    // the closer the players stand.
-    let punish = {
-        use stats_engine::encoding::{ACT_VOCAB, CH_VOCAB, NNUM, PB, ST_VOCAB};
-        let input = NNUM + 2 * 16 + 2 * 8 + 4 + 4;
-        let zeros = |name: &str, shape: Vec<usize>| {
-            let n = shape.iter().product();
-            (name.to_string(), shape, vec![0.0; n])
-        };
-        let mut t0 = vec![0.0f32; 4 * input];
-        t0[PB + 3] = 0.16; // the victim's percent / 100
-        t0[0] = 0.05; // the attacker's x / 100
-        t0[PB] = -0.05; // the victim's x / 100
-        let one = |name: &str, shape: Vec<usize>| {
-            let mut v = vec![0.0f32; shape.iter().product()];
-            v[0] = 1.0;
-            (name.to_string(), shape, v)
-        };
-        let t = [
-            zeros("e.act", vec![ACT_VOCAB, 16]),
-            zeros("e.ch", vec![CH_VOCAB, 8]),
-            zeros("e.st", vec![ST_VOCAB, 4]),
-            zeros("e.mv", vec![8, 4]),
-            ("trunk.0.weight".to_string(), vec![4, input], t0),
-            ("trunk.0.bias".to_string(), vec![4], vec![0.08, 0.0, 0.0, 0.0]),
-            one("trunk.3.weight", vec![2, 4]),
-            zeros("trunk.3.bias", vec![2]),
-            one("trunk.6.weight", vec![1, 2]),
-            zeros("trunk.6.bias", vec![1]),
-            one("dmg.weight", vec![1, 1]),
-            zeros("dmg.bias", vec![1]),
-            zeros("kill.weight", vec![1, 1]),
-            ("kill.bias".to_string(), vec![1], vec![-1.0]),
-        ];
-        stats_engine::testkit::write_gmsite01("punish", 1, stats_engine::ENCODING_VERSION, "mlp", &["dmg", "kill"], &t)
-    };
+    // A hand-made punish model too: stats_engine::testkit::demo_punish.
+    let punish = stats_engine::testkit::demo_punish();
     let mut check = stats_engine::Models::default();
     check.set("punish", &punish).expect("the demo's punish model loads");
     std::fs::write(dir.join("punish.bin"), punish).unwrap();
@@ -299,7 +183,7 @@ async fn main() {
         let last = (secs * 60.0) as i64;
         // With the models: the game's synthetic replay, where the frames route finds it.
         let sha = if with_models {
-            let file = demo_replay(&demo_frames(secs, no as u32), stage as u16, (ca as u8, cb as u8));
+            let file = demo_replay(&stats_engine::testkit::demo_game(secs, no as u32), stage as u16, (ca as u8, cb as u8));
             let sha = hex::encode(Sha256::digest(&file));
             let dir = app.state.cfg.replay_dir.join("ladder").join("101");
             std::fs::create_dir_all(&dir).unwrap();

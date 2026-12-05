@@ -265,3 +265,141 @@ pub fn synthetic_game(n: usize, seed: u32) -> Vec<replay::FrameState> {
 pub fn winprob_model_bytes(nextra: usize) -> Vec<u8> {
     crate::winprob::model::testutil::synthetic_model_bytes(nextra)
 }
+
+/// A synthetic game of `secs` seconds ([`synthetic_game`], Fox vs Marth), with ledge, getup,
+/// shield and tech situations added every four seconds, each player leaning on their own
+/// options, and each hit doing its own damage. The recap demo's and Moonwalk's model tests'
+/// games. Never real data.
+pub fn demo_game(secs: f32, seed: u32) -> Vec<replay::FrameState> {
+    let n = (secs * 60.0) as usize + 124;
+    let mut f = synthetic_game(n, seed);
+    let mut r = seed.wrapping_mul(2_654_435_761) | 1;
+    let mut next = move || {
+        r ^= r << 13;
+        r ^= r >> 17;
+        r ^= r << 5;
+        r as usize
+    };
+    // Per player (lower port first): the options they pick from, repeats making a habit.
+    const LEDGE: [&[u16]; 2] = [&[0xFE, 0xFE, 0xFE, 0x102, 0x104, 0x104, 0x100, 0x1D], &[0x104, 0x104, 0x102, 0x102, 0x102, 0xFE, 0x1D, 0x100]];
+    const GETUP: [&[u16]; 2] = [&[0xBC, 0xBC, 0xBC, 0xBA, 0xBB, 0xBD], &[0xBA, 0xBA, 0xBB, 0xBB, 0xBC, 0xBD, 0xBD]];
+    const OOS: [&[u16]; 2] = [&[0xD4, 0xD4, 0x18, 0x161, 0xE9, 0xEB], &[0x18, 0x18, 0x18, 0x16F, 0xD4, 0xEB, 0xE9]];
+    const TECH: [&[u16]; 2] = [&[0xC7, 0xC8, 0xC8, 0xC9], &[0xC9, 0xC9, 0xC7, 0xC8, 0xB7]];
+    // Each hit does its own damage (4–27%), and a lost stock's percent resets once the
+    // player is out of hitstun, so the conversions differ.
+    for s in 0..2 {
+        let (mut was, mut now, mut reset) = (0.0f32, 0.0f32, false);
+        for fs in f.iter_mut() {
+            let raw = fs.p[s].percent;
+            if raw > was {
+                now += 4.0 + (next() % 24) as f32;
+            } else if raw < was {
+                reset = true;
+            }
+            if reset && fs.p[s].hitstun <= 0.0 {
+                now = 0.0;
+                reset = false;
+            }
+            was = raw;
+            fs.p[s].percent = now;
+        }
+    }
+    let mut ev = 0usize;
+    let mut i = 123 + 80;
+    while i + 80 < f.len() {
+        let s = ev % 2;
+        let pick = |opts: &[u16], r: usize| opts[r % opts.len()];
+        let seq: Vec<(u16, usize)> = match (ev / 2) % 4 {
+            0 => vec![(0xFC, 20), (pick(LEDGE[s], next()), 14)],
+            1 => vec![(0xB7, 2), (0xB8, 18), (pick(GETUP[s], next()), 14)],
+            2 => vec![(0xB5, 8), (pick(OOS[s], next()), 12)],
+            _ => vec![(pick(TECH[s], next()), 14)],
+        };
+        let mut j = i;
+        for (action, len) in seq {
+            for fs in f.iter_mut().skip(j).take(len) {
+                fs.p[s].action = action;
+            }
+            j += len;
+        }
+        f[j].p[s].action = 0x0E;
+        ev += 1;
+        i += 240;
+    }
+    f
+}
+
+/// A hand-made one-layer danger `mlp`: it rises with the player's own percent and hitstun and
+/// falls with the opponent's percent, so the line moves (random weights give a flat one).
+/// Never real weights.
+pub fn demo_danger() -> Vec<u8> {
+    use crate::encoding::PB;
+    let input = NNUM + 2 * 16 + 2 * 8 + 4;
+    let mut w = vec![0.0f32; input];
+    w[3] = 3.4; // own percent / 100
+    w[5] = 1.2; // own hitstun / 50
+    w[PB + 3] = -0.8; // the opponent's percent / 100
+    let zeros = |name: &str, shape: Vec<usize>| {
+        let n = shape.iter().product();
+        (name.to_string(), shape, vec![0.0; n])
+    };
+    let t = [
+        zeros("e.act", vec![ACT_VOCAB, 16]),
+        zeros("e.ch", vec![CH_VOCAB, 8]),
+        zeros("e.st", vec![ST_VOCAB, 4]),
+        ("net.0.weight".to_string(), vec![1, input], w),
+        ("net.0.bias".to_string(), vec![1], vec![-2.3]),
+    ];
+    write_gmsite01("danger", 1, ENCODING_VERSION, "mlp", &["p"], &t)
+}
+
+/// A hand-made punish model: more expected damage the higher the victim's percent and the
+/// closer the players stand. Never real weights.
+pub fn demo_punish() -> Vec<u8> {
+    use crate::encoding::PB;
+    let input = NNUM + 2 * 16 + 2 * 8 + 4 + 4;
+    let zeros = |name: &str, shape: Vec<usize>| {
+        let n = shape.iter().product();
+        (name.to_string(), shape, vec![0.0; n])
+    };
+    let mut t0 = vec![0.0f32; 4 * input];
+    t0[PB + 3] = 0.16; // the victim's percent / 100
+    t0[0] = 0.05; // the attacker's x / 100
+    t0[PB] = -0.05; // the victim's x / 100
+    let one = |name: &str, shape: Vec<usize>| {
+        let mut v = vec![0.0f32; shape.iter().product()];
+        v[0] = 1.0;
+        (name.to_string(), shape, v)
+    };
+    let t = [
+        zeros("e.act", vec![ACT_VOCAB, 16]),
+        zeros("e.ch", vec![CH_VOCAB, 8]),
+        zeros("e.st", vec![ST_VOCAB, 4]),
+        zeros("e.mv", vec![8, 4]),
+        ("trunk.0.weight".to_string(), vec![4, input], t0),
+        ("trunk.0.bias".to_string(), vec![4], vec![0.08, 0.0, 0.0, 0.0]),
+        one("trunk.3.weight", vec![2, 4]),
+        zeros("trunk.3.bias", vec![2]),
+        one("trunk.6.weight", vec![1, 2]),
+        zeros("trunk.6.bias", vec![1]),
+        one("dmg.weight", vec![1, 1]),
+        zeros("dmg.bias", vec![1]),
+        zeros("kill.weight", vec![1, 1]),
+        ("kill.bias".to_string(), vec![1], vec![-1.0]),
+    ];
+    write_gmsite01("punish", 1, ENCODING_VERSION, "mlp", &["dmg", "kill"], &t)
+}
+
+/// A made-up habits population table (JSON): one cell, the same for every rating, for each of
+/// `pairs` (internal ids, own first), keyed `all`, `2` and `3`. Never real counts.
+pub fn demo_habits_pop(pairs: &[(u8, u8)]) -> String {
+    let cell = r#"{"tech":[310,260,240,190],"oos":[420,380,150,90,160,110,70],"ledge":[260,210,190,120,90],"getup":[150,220,260,170]}"#;
+    let cells: Vec<String> = pairs
+        .iter()
+        .flat_map(|(a, b)| ["all", "2", "3"].map(|band| format!(r#""{a}-{b}-{band}":{cell}"#)))
+        .collect();
+    format!(
+        r#"{{"version":"demo-1","bands":[1450.0,1550.0,1650.0],"min_n":30,"cells":{{{}}}}}"#,
+        cells.join(",")
+    )
+}
