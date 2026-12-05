@@ -9,6 +9,7 @@ use crate::raw::RAW_HEADER;
 enum V {
     Obj(Vec<(String, V)>),
     Str(String),
+    Int(i64),
     Other,
 }
 
@@ -26,17 +27,20 @@ impl<'a> Cur<'a> {
     fn peek(&self) -> Option<u8> {
         self.0.first().copied()
     }
-    /// An integer of marker `m` (i U I l L).
+    /// A non-negative integer of marker `m` (i U I l L).
     fn int(&mut self, m: u8) -> Option<usize> {
-        let v: i64 = match m {
+        usize::try_from(self.signed(m)?).ok()
+    }
+    /// An integer of marker `m` (i U I l L).
+    fn signed(&mut self, m: u8) -> Option<i64> {
+        Some(match m {
             b'i' => i64::from(self.byte()? as i8),
             b'U' => i64::from(self.byte()?),
             b'I' => i64::from(i16::from_be_bytes(self.take(2)?.try_into().ok()?)),
             b'l' => i64::from(i32::from_be_bytes(self.take(4)?.try_into().ok()?)),
             b'L' => i64::from_be_bytes(self.take(8)?.try_into().ok()?),
             _ => return None,
-        };
-        usize::try_from(v).ok()
+        })
     }
     fn len(&mut self) -> Option<usize> {
         let m = self.byte()?;
@@ -62,6 +66,9 @@ fn fixed_size(m: u8) -> Option<usize> {
 fn value(c: &mut Cur, marker: u8, depth: u8) -> Option<V> {
     if depth > 12 {
         return None;
+    }
+    if matches!(marker, b'i' | b'U' | b'I' | b'l' | b'L') {
+        return Some(V::Int(c.signed(marker)?));
     }
     if let Some(n) = fixed_size(marker) {
         c.take(n)?;
@@ -125,69 +132,110 @@ fn get<'a>(v: &'a V, key: &str) -> Option<&'a V> {
     }
 }
 
-/// `(1-based port, normalized code)` for every player the metadata gives a connect code, in
-/// port order. Empty when there is no metadata, it is malformed, or no player has a code.
-pub fn metadata_codes(file: &[u8]) -> Vec<(u8, String)> {
-    let mut out = Vec::new();
-    let Some(rest) = file.strip_prefix(RAW_HEADER) else { return out };
-    let Some((len, rest)) = rest.split_first_chunk::<4>() else { return out };
-    let Ok(len) = usize::try_from(u32::from_be_bytes(*len)) else { return out };
-    let Some(rest) = rest.get(len..) else { return out };
+/// The bytes after the `raw` element: the rest of the root object (normally `metadata`).
+fn after_raw(file: &[u8]) -> Option<&[u8]> {
+    let rest = file.strip_prefix(RAW_HEADER)?;
+    let (len, rest) = rest.split_first_chunk::<4>()?;
+    let len = usize::try_from(u32::from_be_bytes(*len)).ok()?;
+    rest.get(len..)
+}
+
+/// The `metadata` value among the root keys in `rest` (the bytes right after `raw`); `None`
+/// when it is absent or anything before or in it is malformed.
+fn metadata_value(rest: &[u8]) -> Option<V> {
     let mut c = Cur(rest);
     // Root keys after raw: `U 8 "metadata"` then its object.
     while c.peek().is_some() && c.peek() != Some(b'}') {
-        let Some(key) = c.string() else { return out };
-        let Some(m) = c.byte() else { return out };
-        let Some(v) = value(&mut c, m, 0) else { return out };
-        if key != "metadata" {
-            continue;
+        let key = c.string()?;
+        let m = c.byte()?;
+        let v = value(&mut c, m, 0)?;
+        if key == "metadata" {
+            return Some(v);
         }
-        if let Some(V::Obj(players)) = get(&v, "players") {
-            for (idx, p) in players {
-                let Ok(idx) = idx.parse::<u8>() else { continue };
-                if idx > 3 {
-                    continue;
-                }
-                if let Some(V::Str(code)) = get(p, "names").and_then(|n| get(n, "code")) {
-                    if let Some(code) = normalize_code(code) {
-                        out.push((idx + 1, code));
-                    }
+    }
+    None
+}
+
+fn codes_of(meta: &V) -> Vec<(u8, String)> {
+    let mut out = Vec::new();
+    if let Some(V::Obj(players)) = get(meta, "players") {
+        for (idx, p) in players {
+            let Ok(idx) = idx.parse::<u8>() else { continue };
+            if idx > 3 {
+                continue;
+            }
+            if let Some(V::Str(code)) = get(p, "names").and_then(|n| get(n, "code")) {
+                if let Some(code) = normalize_code(code) {
+                    out.push((idx + 1, code));
                 }
             }
-            out.sort();
         }
-        break;
+        out.sort();
     }
     out
+}
+
+/// What the `metadata` element says, read from the bytes right after the `raw` element.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct Metadata {
+    pub codes: Vec<(u8, String)>,
+    pub start_at: Option<String>,
+    pub last_frame: Option<i64>,
+}
+
+pub(crate) fn metadata_after_raw(rest: &[u8]) -> Metadata {
+    let Some(meta) = metadata_value(rest) else {
+        return Metadata::default();
+    };
+    Metadata {
+        codes: codes_of(&meta),
+        start_at: match get(&meta, "startAt") {
+            Some(V::Str(s)) => Some(s.clone()),
+            _ => None,
+        },
+        last_frame: match get(&meta, "lastFrame") {
+            Some(V::Int(n)) => Some(*n),
+            _ => None,
+        },
+    }
+}
+
+/// `(1-based port, normalized code)` for every player the metadata gives a connect code, in
+/// port order. Empty when there is no metadata, it is malformed, or no player has a code.
+pub fn metadata_codes(file: &[u8]) -> Vec<(u8, String)> {
+    after_raw(file)
+        .and_then(metadata_value)
+        .map_or_else(Vec::new, |m| codes_of(&m))
+}
+
+/// The metadata's `startAt` (an ISO 8601 time as the writer put it, e.g.
+/// `2026-11-15T20:00:00Z`); `None` when absent, not a string, or the metadata is malformed.
+pub fn metadata_start_at(file: &[u8]) -> Option<String> {
+    after_raw(file).map(metadata_after_raw)?.start_at
 }
 
 /// Whether the file's `metadata` element has a top-level key named `key`. Empty/malformed
 /// metadata, or none, is `false`.
 pub fn metadata_has_key(file: &[u8], key: &str) -> bool {
-    let Some(rest) = file.strip_prefix(RAW_HEADER) else { return false };
-    let Some((len, rest)) = rest.split_first_chunk::<4>() else { return false };
-    let Ok(len) = usize::try_from(u32::from_be_bytes(*len)) else { return false };
-    let Some(rest) = rest.get(len..) else { return false };
-    let mut c = Cur(rest);
-    while c.peek().is_some() && c.peek() != Some(b'}') {
-        let Some(k) = c.string() else { return false };
-        let Some(m) = c.byte() else { return false };
-        let Some(v) = value(&mut c, m, 0) else { return false };
-        if k == "metadata" {
-            return get(&v, key).is_some();
-        }
-    }
-    false
+    after_raw(file)
+        .and_then(metadata_value)
+        .is_some_and(|m| get(&m, key).is_some())
 }
 
 /// A connect code in its comparison form: `TAG#123`, upper case, the full-width `＃` made
 /// ASCII; `None` unless it is 1 to 8 ASCII letters or digits, `#`, then 1 to 6 digits.
 pub fn normalize_code(code: &str) -> Option<String> {
-    let s: String = code.trim().chars().map(|c| if c == '\u{ff03}' { '#' } else { c }).collect();
+    let s: String = code
+        .trim()
+        .chars()
+        .map(|c| if c == '\u{ff03}' { '#' } else { c })
+        .collect();
     let s = s.to_ascii_uppercase();
     let (tag, num) = s.split_once('#')?;
     let ok = (1..=8).contains(&tag.len())
-        && tag.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        && tag
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
         && (1..=6).contains(&num.len())
         && num.bytes().all(|b| b.is_ascii_digit());
     ok.then_some(s)
@@ -214,6 +262,22 @@ mod tests {
     }
 
     #[test]
+    fn reads_start_and_last_frame() {
+        let m = b"{U\x07startAtSU\x142026-11-15T20:00:00ZU\x09lastFramel\x00\x00\x15\x18}";
+        let f = file(m);
+        assert_eq!(
+            metadata_start_at(&f).as_deref(),
+            Some("2026-11-15T20:00:00Z")
+        );
+        let rest = after_raw(&f).unwrap();
+        assert_eq!(metadata_after_raw(rest).last_frame, Some(5400));
+        assert_eq!(
+            metadata_start_at(&file(b"{U\x07startAtl\x00\x00\x00\x01}")),
+            None
+        );
+    }
+
+    #[test]
     fn garbage_is_empty() {
         assert!(metadata_codes(&file(b"{U\x07players{U\x01")).is_empty());
         assert!(metadata_codes(b"nope").is_empty());
@@ -221,7 +285,10 @@ mod tests {
 
     #[test]
     fn normalizes() {
-        assert_eq!(normalize_code(" ab1\u{ff03}123 ").as_deref(), Some("AB1#123"));
+        assert_eq!(
+            normalize_code(" ab1\u{ff03}123 ").as_deref(),
+            Some("AB1#123")
+        );
         assert_eq!(normalize_code("TOOLONGTAG#1"), None);
         assert_eq!(normalize_code("ABC123"), None);
         assert_eq!(normalize_code("A#"), None);
