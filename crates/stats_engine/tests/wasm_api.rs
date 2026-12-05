@@ -1,6 +1,6 @@
 //! The exported interface, called natively the way the page calls it.
 
-use moonwalk::wasm::{
+use stats_engine::wasm_mw::{
     mw_add_game, mw_alloc, mw_free, mw_reset, mw_result_len, mw_set_offsets, mw_summary, ADDED,
     NEED_WHOLE, UNREADABLE,
 };

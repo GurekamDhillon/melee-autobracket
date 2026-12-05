@@ -1024,10 +1024,17 @@ async fn moonwalk_page_and_wasm() {
     let other_csp = other.headers()["content-security-policy"].to_str().unwrap();
     assert!(!other_csp.contains("wasm"), "{other_csp}");
 
+    // Moonwalk runs on the shared engine: its one script carries engine.js.
+    assert_eq!(inline_block(&page, "script").matches("const Engine = ").count(), 1);
+
+    // The old wasm address stays, for open tabs and cached pages: the engine's bytes.
     let res = fetch(&app, "/assets/moonwalk.wasm").await;
     assert_eq!(res.status(), StatusCode::OK);
     assert_eq!(res.headers()["content-type"], "application/wasm");
-    assert_eq!(&res.bytes().await.unwrap()[..4], b"\0asm");
+    let old = res.bytes().await.unwrap();
+    assert_eq!(&old[..4], b"\0asm");
+    let engine = fetch(&app, "/assets/stats_engine.wasm").await.bytes().await.unwrap();
+    assert_eq!(old, engine);
 }
 
 /// A ladder server with one finished, recapped set; returns it and the recap's share id.

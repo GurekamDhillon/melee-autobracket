@@ -12,8 +12,9 @@ crate-type = ["cdylib", "rlib"]
 [features]
 # Synthetic weights and fixtures for other crates' tests. Never real weights.
 testkit = []
-# The page's `sm_*` wasm exports (`src/wasm.rs`). Off by default so a crate that links the engine
-# (Moonwalk through winprob) does not export them too; the build script turns it on.
+# The pages' wasm exports: the recap's `sm_*` (`src/wasm.rs`) and Moonwalk's `mw_*`
+# (`src/wasm_mw.rs`). Off by default so a crate that links the engine (the server, through
+# winprob) does not carry them; the build script turns it on.
 wasm-api = []
 
 [dependencies]

@@ -130,6 +130,10 @@ async function main() {
   const file = new NodeBlob([blob(300)]);
   assert.equal(JSON.parse(await within(Engine.submit(p, { fn: "sm_analyse_blob", args: [file] }), "blob job")).lower_port, 1);
 
+  // Moonwalk's exports are in the same wasm.
+  assert.equal(Engine.call(wasm, "mw_game_count", [], "int"), 0);
+  assert.deepEqual(JSON.parse(Engine.call(wasm, "mw_frame_targets", [""])), []);
+
   // A closed pool stops its workers; its running and later jobs reject.
   const closing = await Engine.pool(1, init);
   const inFlight = Engine.submit(closing, job);

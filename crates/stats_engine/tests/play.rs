@@ -1,9 +1,9 @@
 //! Frame stats and win% moments: per game from the frames, then the player's year.
 
-use moonwalk::play::{analyse, play_year, GameFrames, Side, TAKEN_WINDOW};
-use moonwalk::stats::{GameFacts, Player};
+use stats_engine::year::play::{analyse, play_year, GameFrames, Side, TAKEN_WINDOW};
+use stats_engine::year::stats::{GameFacts, Player};
 use replay::{FrameState, PlayerFrame};
-use winprob::{Series, Swing, SwingKind, WinProb};
+use stats_engine::winprob::{Series, Swing, SwingKind, WinProb};
 
 fn pf(port: u8, stocks: u8) -> PlayerFrame {
     PlayerFrame {
@@ -73,7 +73,7 @@ fn self_destructs_are_marked() {
 
 #[test]
 fn frames_roundtrip_through_bytes() {
-    let wp = WinProb::from_bytes(&winprob::synthetic_model_bytes()).unwrap();
+    let wp = WinProb::from_bytes(&stats_engine::testkit::winprob_model_bytes(0)).unwrap();
     let mut fs = frames(1500, [&[300, 900], &[600]]);
     for f in &mut fs {
         f.p[0].percent = (f.frame.max(0) % 300) as f32;
@@ -98,15 +98,15 @@ fn no_model_no_series() {
 
 #[test]
 fn model_gives_series_and_swings_from_winprob() {
-    let wp = WinProb::from_bytes(&winprob::synthetic_model_bytes()).unwrap();
+    let wp = WinProb::from_bytes(&stats_engine::testkit::winprob_model_bytes(0)).unwrap();
     let fs = frames(1000, [&[300], &[600]]);
     let g = analyse(&fs, Some(&wp));
     let s = g.series.as_ref().expect("series");
     // The winprob crate's own series at Moonwalk's sampling, unchanged.
-    assert_eq!(*s, wp.series(&fs, moonwalk::play::EVERY).unwrap());
+    assert_eq!(*s, wp.series(&fs, stats_engine::year::play::EVERY).unwrap());
     assert_eq!(
         g.swings,
-        winprob::swings(s, &fs, moonwalk::play::SWING_MIN_DELTA)
+        stats_engine::winprob::swings(s, &fs, stats_engine::year::play::SWING_MIN_DELTA)
     );
     // Too short for a series: frame stats still come.
     let short = analyse(&frames(200, [&[100], &[]]), Some(&wp));
@@ -209,7 +209,7 @@ fn year() -> Vec<(GameFacts, GameFrames)> {
     ]
 }
 
-fn run(y: Option<i32>) -> moonwalk::play::PlayYear {
+fn run(y: Option<i32>) -> stats_engine::year::play::PlayYear {
     let data = year();
     let refs: Vec<(&GameFacts, &GameFrames)> = data.iter().map(|(a, b)| (a, b)).collect();
     play_year(&refs, "ME#1", y)

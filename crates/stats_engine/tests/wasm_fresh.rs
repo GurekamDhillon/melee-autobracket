@@ -31,9 +31,11 @@ fn sources_hash() -> String {
     let mut files = vec![
         "crates/stats_engine/Cargo.toml".to_string(),
         "crates/replay/Cargo.toml".to_string(),
+        "crates/winprob/Cargo.toml".to_string(),
     ];
     files_under(&root, "crates/stats_engine/src", &mut files);
     files_under(&root, "crates/replay/src", &mut files);
+    files_under(&root, "crates/winprob/src", &mut files);
     files.sort();
     let mut h = Sha256::new();
     for f in &files {
@@ -73,7 +75,7 @@ fn committed_wasm_matches_its_sources() {
     assert_eq!(
         field("sources "),
         sources_hash(),
-        "crates/stats_engine or crates/replay changed since stats_engine.wasm was built: run \
+        "crates/stats_engine, crates/replay or crates/winprob changed since stats_engine.wasm was built: run \
          scripts/build-stats-engine-wasm.sh and commit the wasm and its stamp"
     );
 }

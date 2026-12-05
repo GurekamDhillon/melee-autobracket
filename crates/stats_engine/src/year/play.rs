@@ -1,15 +1,15 @@
 //! The frame pass: what a whole replay adds to its facts (stock lifetimes and, with the model,
 //! the win% line), and the player's year from it (frame stats and win% moments).
 //!
-//! The win% maths is the `winprob` crate's, unchanged: [`WinProb::series`] sampled every
-//! [`EVERY`] frames and [`winprob::swings`] at [`SWING_MIN_DELTA`], as the ladder recaps use them.
+//! The win% maths is the engine's ([`crate::winprob`]), unchanged: [`WinProb::series`] sampled every
+//! [`EVERY`] frames and [`crate::winprob::swings`] at [`SWING_MIN_DELTA`], as the ladder recaps use them.
 
 use std::collections::BTreeMap;
 
 use replay::FrameState;
-use winprob::{Series, Swing, SwingKind, WinProb};
+use crate::winprob::{self, Series, Swing, SwingKind, WinProb};
 
-use crate::stats::{js, list, opt_bool, opt_js, GameFacts, Player};
+use crate::year::stats::{js, list, opt_bool, opt_js, GameFacts, Player};
 
 /// The win% line's sampling, in frames: every 10, as the ladder's recaps.
 pub const EVERY: usize = 10;

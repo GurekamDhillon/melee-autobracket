@@ -1,6 +1,6 @@
 //! The v2 interface (model, frame pass), called natively the way the page calls it.
 
-use moonwalk::wasm::{
+use stats_engine::wasm_mw::{
     mw_add_frames, mw_add_game, mw_alloc, mw_analyse, mw_frame_targets, mw_free, mw_game_count,
     mw_has_model, mw_put_frames, mw_reset, mw_result_len, mw_set_model, mw_summary, ADDED,
     UNREADABLE,
@@ -114,7 +114,7 @@ fn frame_pass_flow() {
 
     // With the model, the frame pass adds a win% line.
     mw_reset();
-    let bytes = winprob::synthetic_model_bytes();
+    let bytes = stats_engine::testkit::winprob_model_bytes(0);
     assert_eq!(with(&bytes, |p, n| unsafe { mw_set_model(p, n) }), 1);
     assert_eq!(mw_has_model(), 1);
     let s = with(&a, |p, n| unsafe {
@@ -181,10 +181,10 @@ fn frame_pass_flow() {
     }
     // A panic while reading a replay (a trap in the browser) must not leave the state locked.
     let r = std::panic::catch_unwind(|| {
-        moonwalk::wasm::analyse_with(&a, |_, _| panic!("a bad replay"))
+        stats_engine::wasm_mw::analyse_with(&a, |_, _| panic!("a bad replay"))
     });
     assert!(r.is_err());
-    assert!(!moonwalk::wasm::state_poisoned());
+    assert!(!stats_engine::wasm_mw::state_poisoned());
     let p = with(&a, |p, n| unsafe { mw_analyse(p, n) });
     assert_eq!(
         unsafe { std::slice::from_raw_parts(p, mw_result_len()) }.to_vec(),

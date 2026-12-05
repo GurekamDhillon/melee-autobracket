@@ -235,9 +235,9 @@ described above; the tables list the other statuses.
 | GET | `/players` | public | — | 200 HTML players index | — |
 | GET | `/players/{tag}` | public | — | 200 HTML player profile; `{tag}` matches in any case | 404 no such player |
 | GET | `/assets/fonts/{file}` | public | — | 200 `font/woff2`, one of the page's fonts | 404 |
-| GET | `/moonwalk` | public | — | 200 HTML Moonwalk page: replays read and summed in the browser; its CSP alone adds `'wasm-unsafe-eval'` | — |
-| GET | `/assets/moonwalk.wasm` | public | — | 200 `application/wasm`, the Moonwalk parser (`crates/moonwalk`) | — |
-| GET | `/assets/stats_engine.wasm` | public | — | 200 `application/wasm`, the stats engine the recap page runs | — |
+| GET | `/moonwalk` | public | — | 200 HTML Moonwalk page: replays read and summed in the browser by the stats engine; as an engine page its CSP adds `'wasm-unsafe-eval'` and `worker-src blob:` | — |
+| GET | `/assets/moonwalk.wasm` | public | — | 200 `application/wasm`, the same bytes as `/assets/stats_engine.wasm` (the old address, for open tabs and cached pages) | — |
+| GET | `/assets/stats_engine.wasm` | public | — | 200 `application/wasm`, the stats engine the recap and Moonwalk pages run | — |
 | GET | `/v1/stream` | public | — | 200 `StreamInfo` | — |
 | GET | `/v1/events` | public | — | 200 `[EventSummary]` | — |
 | GET | `/v1/events/{id}` | public | — | 200 `EventView` | 400, 404 |

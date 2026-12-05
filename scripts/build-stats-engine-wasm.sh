@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Builds the stats engine (crates/stats_engine) for the browser and stores it where the server
 # embeds it: crates/server/assets/stats_engine/stats_engine.wasm, plus stats_engine.wasm.stamp
-# (the SHA-256 of its sources in crates/stats_engine and crates/replay, and of the wasm;
-# crates/stats_engine/tests/wasm_fresh.rs checks both).
+# (the SHA-256 of its sources in crates/stats_engine, crates/replay and the crates/winprob shim,
+# and of the wasm; crates/stats_engine/tests/wasm_fresh.rs checks both). It is the one wasm:
+# the recap's `sm_*` exports and Moonwalk's `mw_*` (/assets/moonwalk.wasm serves the same bytes).
 #
 #   scripts/build-stats-engine-wasm.sh           build, then write the wasm and the stamp
 #   scripts/build-stats-engine-wasm.sh --check   no build: is the committed wasm fresh?
@@ -17,8 +18,8 @@ out=crates/server/assets/stats_engine
 # Repo-relative paths in byte order; each as `path\n`, its bytes without `\r`, then `\n`.
 sources_hash() {
   {
-    printf '%s\n' crates/stats_engine/Cargo.toml crates/replay/Cargo.toml
-    find crates/stats_engine/src crates/replay/src -type f -name '*.rs'
+    printf '%s\n' crates/stats_engine/Cargo.toml crates/replay/Cargo.toml crates/winprob/Cargo.toml
+    find crates/stats_engine/src crates/replay/src crates/winprob/src -type f -name '*.rs'
   } | LC_ALL=C sort | while IFS= read -r f; do
     printf '%s\n' "$f"
     tr -d '\r' <"$f"

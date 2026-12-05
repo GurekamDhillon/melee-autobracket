@@ -2,9 +2,10 @@
 //!
 //! It holds the single feature and history encoding ([`encoding`]), the `GMSITE01` weights
 //! format ([`weights`]), a plain-f32 MLP runtime ([`mlp`]) and the win% model
-//! ([`winprob`]); the site models' runtime ([`analyse`]), the frames blob ([`blob`]) and the
-//! page's wasm interface ([`wasm`]). No weights are part of this repository; callers load them
-//! from files.
+//! ([`winprob`]); the site models' runtime ([`analyse`]), the frames blob ([`blob`]),
+//! Moonwalk's year in review ([`year`]) and the pages' wasm interfaces (`wasm`: `sm_*`;
+//! `wasm_mw`: Moonwalk's `mw_*`; both behind the `wasm-api` feature, in one
+//! `stats_engine.wasm`). No weights are part of this repository; callers load them from files.
 
 pub mod analyse;
 pub mod blob;
@@ -17,8 +18,11 @@ pub mod mlp;
 pub mod testkit;
 #[cfg(feature = "wasm-api")]
 pub mod wasm;
+#[cfg(feature = "wasm-api")]
+pub mod wasm_mw;
 pub mod weights;
 pub mod winprob;
+pub mod year;
 
 pub use analyse::{analyse, analyse_frames, GameModels, Models, Opening};
 pub use conversions::{conversions, Conversion, OpeningType};

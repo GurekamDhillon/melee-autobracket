@@ -6,14 +6,16 @@
 
 The file carries, inline:
 - the page's CSS (crates/server/assets/site.css) with both fonts as data: URLs (34 KB);
-- the page's markup and script (crates/server/assets/pages/moonwalk.{html,js});
-- the committed parser (crates/server/assets/moonwalk/moonwalk.wasm) as base64. Browsers do not
-  fetch wasm from file://, so the script decodes it and calls WebAssembly.instantiate.
+- the page's markup and script (crates/server/assets/pages/moonwalk.{html,js}) and the stats
+  engine's glue (crates/server/assets/pages/engine.js), as the server's page has them;
+- the committed engine (crates/server/assets/stats_engine/stats_engine.wasm, which carries
+  Moonwalk's parser) as base64 in #engine-wasm. Browsers do not fetch wasm from file://, so
+  engine.js decodes it and calls WebAssembly.instantiate.
 
 The shared site script is replaced by the one helper the page uses (`AB.el`), so the file holds no
-request code beyond the server page's own wasm fetch, which never runs here. A CSP meta tag allows
-the inline code, data: images and fonts, and the frame pass's blob: workers, and forbids every
-connection (`connect-src 'none'`).
+request code beyond engine.js's own fetches (the wasm, models), which never run here. A CSP meta
+tag allows the inline code, data: images and fonts, and the frame pass's blob: workers, and
+forbids every connection (`connect-src 'none'`).
 
 `--art <dir>` embeds an art pack (`manifest.json`, `<internal id>/<costume>/{css,stock}.png`) as
 data: URLs, every costume by default, so panels show the costume actually played (portraits
@@ -119,8 +121,8 @@ def build(art_dir=None, costumes="all", raw=False, model=None):
         url = '"/assets/fonts/%s"' % name
         css = css.replace(url, '"%s"' % data_url(os.path.join(ASSETS, "fonts", name), "font/woff2"))
     body = read("pages", "moonwalk.html")
-    script = read("pages", "moonwalk.js")
-    wasm = b64(os.path.join(ASSETS, "moonwalk", "moonwalk.wasm"))
+    script = read("pages", "engine.js") + "\n" + read("pages", "moonwalk.js")
+    wasm = b64(os.path.join(ASSETS, "stats_engine", "stats_engine.wasm"))
     art = art_json(art_dir, costumes, raw) if art_dir else None
     csp = ("default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; "
            "style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; "
@@ -149,7 +151,7 @@ def build(art_dir=None, costumes="all", raw=False, model=None):
         '<div class="wrap page">',
         body,
         "</div>",
-        '<script type="application/octet-stream" id="mw-wasm">%s</script>' % wasm,
+        '<script type="application/octet-stream" id="engine-wasm">%s</script>' % wasm,
     ]
     if art:
         parts.append('<script type="application/json" id="mw-art">%s</script>' % art)

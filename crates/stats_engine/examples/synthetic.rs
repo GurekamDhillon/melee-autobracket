@@ -1,6 +1,6 @@
 //! Writes a folder of synthetic replays for trying the page (no real players, names or codes).
 //!
-//!     cargo run -p moonwalk --example synthetic -- <out dir> [count] [seed] [stride]
+//!     cargo run -p stats_engine --example synthetic -- <out dir> [count] [seed] [stride]
 //!
 //! One player, `MOON#123`, plays a year of netplay against a pool of made-up opponents. Frames
 //! are sparse (every seventh), so files are a few hundred KB, like short real ones.
@@ -37,15 +37,24 @@ impl Rng {
 const STAGES: [u16; 6] = [31, 32, 8, 3, 2, 28];
 const MINE: [u8; 4] = [2, 20, 9, 19];
 
+#[allow(dead_code)] // the regression test includes this file for `year` alone
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let out = std::path::PathBuf::from(args.get(1).expect("out dir"));
     let count: u32 = args.get(2).map_or(400, |s| s.parse().unwrap());
-    let mut rng = Rng(args.get(3).map_or(7, |s| s.parse().unwrap()));
+    let seed: u64 = args.get(3).map_or(7, |s| s.parse().unwrap());
     // Frames written: every `stride`-th (default 7).
     let stride: i32 = args.get(4).map_or(7, |s| s.parse().unwrap());
     std::fs::create_dir_all(&out).unwrap();
+    for (n, file) in year(count, seed, stride).into_iter().enumerate() {
+        std::fs::write(out.join(format!("Game_{n:05}.slp")), file).unwrap();
+    }
+}
 
+/// `count` replays, in the order `main` names them `Game_00000.slp`, `Game_00001.slp`, ….
+pub fn year(count: u32, seed: u64, stride: i32) -> Vec<Vec<u8>> {
+    let mut rng = Rng(seed);
+    let mut files = Vec::with_capacity(count as usize);
     let opponents: Vec<(String, String, u8)> = (0..48)
         .map(|i| {
             let tag: String = (0..4)
@@ -141,6 +150,7 @@ fn main() {
             3..=7 => b.end(7, Some(l)), // quit-out by the loser
             _ => b.end(2, None),
         };
-        std::fs::write(out.join(format!("Game_{n:05}.slp")), b.build()).unwrap();
+        files.push(b.build());
     }
+    files
 }

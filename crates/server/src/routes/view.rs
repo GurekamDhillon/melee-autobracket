@@ -26,7 +26,7 @@ const SITE_JS: &str = include_str!("../../assets/site.js");
 const ENGINE_JS: &str = include_str!("../../assets/pages/engine.js");
 /// Pages that run the stats engine (wasm) in the browser: they get [`ENGINE_JS`] and
 /// [`wasm_csp`].
-const ENGINE_PAGES: &[&str] = &["recap"];
+const ENGINE_PAGES: &[&str] = &["moonwalk", "recap"];
 
 /// The pages: name, title, body fragment, page script.
 const SOURCES: &[(&str, &str, &str, &str)] = &[
@@ -284,17 +284,18 @@ fn assemble(name: &str, title: &str, body: &str, script: &str) -> Page {
 }
 
 /// `base` for a page that compiles wasm (`'wasm-unsafe-eval'`) and runs the workers its own
-/// script makes from blob: URLs: the pages of [`ENGINE_PAGES`], and Moonwalk.
+/// script makes from blob: URLs: the pages of [`ENGINE_PAGES`].
 fn wasm_csp(base: &str) -> String {
     base.replacen("script-src ", "script-src 'wasm-unsafe-eval' ", 1) + "; worker-src blob:"
 }
 
 /// The stats engine: `crates/stats_engine` built for `wasm32-unknown-unknown` and committed
 /// (`scripts/build-stats-engine-wasm.sh` rebuilds it; `crates/stats_engine/tests/wasm_fresh.rs`
-/// fails when its sources changed since).
-const STATS_ENGINE_WASM: &[u8] = include_bytes!("../../assets/stats_engine/stats_engine.wasm");
+/// fails when its sources changed since). The recap's `sm_*` and Moonwalk's `mw_*` exports.
+pub(crate) const STATS_ENGINE_WASM: &[u8] = include_bytes!("../../assets/stats_engine/stats_engine.wasm");
 
-/// `GET /assets/stats_engine.wasm`.
+/// `GET /assets/stats_engine.wasm`, and `GET /assets/moonwalk.wasm` (the same bytes, for tabs and
+/// cached pages from before Moonwalk ran on the engine).
 pub async fn stats_engine_wasm() -> Response {
     (
         [
@@ -546,35 +547,13 @@ pub async fn player(
     Ok(page("player"))
 }
 
-/// `GET /moonwalk`: a player's year from their own replays, parsed in the browser by
-/// [`MOONWALK_WASM`]. Its policy alone gains `'wasm-unsafe-eval'` (compiling wasm) and
-/// `worker-src blob:` (the frame pass's workers); it still connects to nothing but this server,
-/// and the page fetches nothing but the wasm.
+/// `GET /moonwalk`: a player's year from their own replays, read in the browser by the stats
+/// engine ([`STATS_ENGINE_WASM`], its `mw_*` exports). An engine page: its policy gains
+/// `'wasm-unsafe-eval'` (compiling wasm) and `worker-src blob:` (the frame pass's workers)
+/// through [`wasm_csp`]; it still connects to nothing but this server, and the page fetches
+/// nothing but the wasm.
 pub async fn moonwalk() -> Response {
-    page_with_csp("moonwalk", |p| moonwalk_csp(&p.csp))
-}
-
-fn moonwalk_csp(base: &str) -> String {
-    // The frame pass runs in workers the page's own script makes from blob: URLs.
-    wasm_csp(base)
-}
-
-/// The Moonwalk parser: `crates/moonwalk` built for `wasm32-unknown-unknown` and committed
-/// (`scripts/build-moonwalk-wasm.sh` rebuilds it; `crates/moonwalk/tests/wasm_fresh.rs` fails
-/// when its sources changed since).
-pub(crate) const MOONWALK_WASM: &[u8] = include_bytes!("../../assets/moonwalk/moonwalk.wasm");
-
-/// `GET /assets/moonwalk.wasm`.
-pub async fn moonwalk_wasm() -> Response {
-    (
-        [
-            (header::CONTENT_TYPE, "application/wasm"),
-            (header::CACHE_CONTROL, "public, max-age=3600"),
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-        ],
-        MOONWALK_WASM,
-    )
-        .into_response()
+    page("moonwalk")
 }
 
 /// The pages' fonts by file name (`assets/fonts/README.md` says where they come from).
@@ -646,7 +625,7 @@ fn base64(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        base64, meta_tags, moonwalk_csp, page, page_with_head, page_with_img_src, PAGES, SOURCES,
+        base64, meta_tags, page, page_with_head, page_with_img_src, wasm_csp, PAGES, SOURCES,
     };
     use axum::http::header;
 
@@ -730,42 +709,43 @@ mod tests {
         assert_eq!(csp.matches("img-src").count(), 1, "{csp}");
     }
 
-    /// Only Moonwalk and the engine pages may compile wasm, and Moonwalk's policy is otherwise
-    /// every page's.
+    /// Exactly the engine pages, Moonwalk and the recap, may compile wasm, and their policy is
+    /// otherwise every page's.
     #[test]
-    fn only_moonwalk_compiles_wasm() {
-        for (name, page) in PAGES.iter().filter(|(n, _)| !super::ENGINE_PAGES.contains(n)) {
-            assert!(!page.csp.contains("wasm"), "{name}: {}", page.csp);
+    fn only_engine_pages_compile_wasm() {
+        let mut engine: Vec<&str> = super::ENGINE_PAGES.to_vec();
+        engine.sort_unstable();
+        assert_eq!(engine, ["moonwalk", "recap"]);
+        for (name, page) in PAGES.iter() {
+            assert_eq!(page.csp.contains("wasm"), engine.contains(name), "{name}: {}", page.csp);
         }
-        let base = &PAGES["moonwalk"].csp;
-        let csp = moonwalk_csp(base);
-        assert!(
-            csp.starts_with("default-src 'none'; script-src 'wasm-unsafe-eval' 'sha256-"),
-            "{csp}"
-        );
-        assert_eq!(
-            csp.replace("'wasm-unsafe-eval' ", "")
-                .replace("; worker-src blob:", ""),
-            *base
-        );
-        assert!(csp.contains("connect-src 'self';"), "{csp}");
+        for name in engine {
+            let csp = &PAGES[name].csp;
+            assert!(
+                csp.starts_with("default-src 'none'; script-src 'wasm-unsafe-eval' 'sha256-"),
+                "{name}: {csp}"
+            );
+            let base = csp.replace("'wasm-unsafe-eval' ", "").replace("; worker-src blob:", "");
+            assert_eq!(wasm_csp(&base), *csp, "{name}");
+            assert!(csp.contains("connect-src 'self';"), "{name}: {csp}");
+        }
     }
 
-    /// Moonwalk's frame pass runs in workers made from blob: URLs (its script, so it still
-    /// only runs code the page's hash pins); no other page but the engine pages may start a
-    /// worker.
+    /// The engine pages run their wasm in workers made from blob: URLs (their own script, so
+    /// they still only run code the page's hash pins); no other page may start a worker.
     #[test]
-    fn only_moonwalk_starts_blob_workers() {
+    fn only_engine_pages_start_blob_workers() {
         for (name, page) in PAGES.iter().filter(|(n, _)| !super::ENGINE_PAGES.contains(n)) {
             assert!(!page.csp.contains("worker-src"), "{name}: {}", page.csp);
         }
-        let csp = moonwalk_csp(&PAGES["moonwalk"].csp);
-        assert_eq!(csp.matches("worker-src").count(), 1, "{csp}");
-        assert!(csp.ends_with("; worker-src blob:"), "{csp}");
-        assert!(csp.contains("script-src 'wasm-unsafe-eval' 'sha256-"), "{csp}");
+        for name in super::ENGINE_PAGES {
+            let csp = &PAGES[*name].csp;
+            assert_eq!(csp.matches("worker-src").count(), 1, "{name}: {csp}");
+            assert!(csp.ends_with("; worker-src blob:"), "{name}: {csp}");
+        }
     }
 
-    /// The Moonwalk script sends nothing anywhere: its one network call fetches the parser.
+    /// The Moonwalk script sends nothing anywhere: its one network call is the engine fetching its wasm.
     #[test]
     fn moonwalk_page_sends_nothing() {
         let (_, _, html, js) = SOURCES.iter().find(|s| s.0 == "moonwalk").unwrap();
@@ -788,21 +768,20 @@ mod tests {
             assert!(!js.contains(needle), "moonwalk.js has {needle:?}");
             assert!(!html.contains(needle), "moonwalk.html has {needle:?}");
         }
-        let fetches: Vec<&str> = js.match_indices("fetch(").map(|(i, _)| &js[i..]).collect();
-        assert_eq!(fetches.len(), 1, "one fetch only");
-        assert!(
-            fetches[0].starts_with("fetch(\"/assets/moonwalk.wasm\")"),
-            "{}",
-            &fetches[0][..40]
-        );
+        // Its one request is the engine's wasm (`Engine.load`); it never asks the engine for the
+        // server's models, the only other request engine.js can make.
+        assert!(!js.contains("fetch("), "moonwalk.js fetches nothing itself");
+        assert!(js.contains("Engine.load()"));
+        assert!(!js.contains("Engine.models"), "moonwalk.js asks for no models");
         // The page's words: labels only, never the word the owner ruled out.
         let page = &PAGES["moonwalk"].html;
         assert!(!page.to_lowercase().contains("wrapped"));
     }
 
+    /// The one wasm carries both pages' exports: Moonwalk's `mw_*` and the recap's `sm_*`.
     #[test]
-    fn moonwalk_wasm_is_a_module_with_the_exports() {
-        let w = super::MOONWALK_WASM;
+    fn engine_wasm_is_a_module_with_both_pages_exports() {
+        let w = super::STATS_ENGINE_WASM;
         assert_eq!(&w[..4], b"\0asm");
         for name in [
             "mw_alloc",
@@ -819,6 +798,13 @@ mod tests {
             "mw_add_frames",
             "mw_analyse",
             "mw_put_frames",
+            "sm_alloc",
+            "sm_free",
+            "sm_result_len",
+            "sm_set_model",
+            "sm_analyse_slp",
+            "sm_analyse_blob",
+            "sm_shrink",
             "memory",
         ] {
             assert!(

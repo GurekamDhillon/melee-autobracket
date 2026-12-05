@@ -1,7 +1,7 @@
 //! A replay file holding two games (a recorder that never closed the first): Moonwalk reads
 //! the first game, where the strict reader refuses the file.
 
-use moonwalk::wasm::{add_game, mw_game_count, mw_reset, ADDED, NEED_WHOLE};
+use stats_engine::wasm_mw::{add_game, mw_game_count, mw_reset, ADDED, NEED_WHOLE};
 use replay::testkit::{simple_game, two_games};
 
 #[test]
@@ -13,7 +13,7 @@ fn a_two_game_file_adds_its_first_game() {
     assert_eq!(add_game(&file, &[], file.len() as u64), ADDED);
     assert_eq!(mw_game_count(), 1);
     // The frame pass reads the first game too.
-    assert!(moonwalk::play::analyse_file(&file, None).is_some());
+    assert!(stats_engine::year::play::analyse_file(&file, None).is_some());
     // A head alone that is not the whole file still asks for the whole file.
     let short = &file[..file.len() / 2];
     assert_eq!(add_game(short, &[], file.len() as u64), NEED_WHOLE);

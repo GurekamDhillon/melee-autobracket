@@ -2,7 +2,7 @@
 //! parser and the stats on a real folder. Read only: files are opened for reading, nothing is
 //! written. The output names codes, so keep it out of the repository.
 //!
-//!     cargo run -p moonwalk --example scan --release -- <dir> [code]
+//!     cargo run -p stats_engine --example scan --release -- <dir> [code]
 //!
 //! With `MOONWALK_MODEL=<evalbar.bin>` it also runs the frame pass on that code's games (as the
 //! page does, every year) and prints the frame stats and win% moments per year, without lines.
@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use moonwalk::stats::{self, GameFacts};
+use stats_engine::year::stats::{self, GameFacts};
 
 const HEAD: u64 = 64 * 1024;
 const TAIL: u64 = 128 * 1024;
@@ -359,7 +359,7 @@ fn main() {
 
 /// The page's frame pass on `code`'s games, then its numbers per year (no win% lines).
 fn frame_pass(games: &[GameFacts], paths: &[PathBuf], code: &str, years: &[i32], model: &[u8]) {
-    let wp = winprob::WinProb::from_bytes(model).expect("weights");
+    let wp = stats_engine::winprob::WinProb::from_bytes(model).expect("weights");
     let t0 = std::time::Instant::now();
     let mut read = Vec::new();
     let mut failed = 0;
@@ -369,7 +369,7 @@ fn frame_pass(games: &[GameFacts], paths: &[PathBuf], code: &str, years: &[i32],
         }
         match std::fs::read(p)
             .ok()
-            .and_then(|b| moonwalk::play::analyse_file(&b, Some(&wp)))
+            .and_then(|b| stats_engine::year::play::analyse_file(&b, Some(&wp)))
         {
             Some(f) => read.push((g, f)),
             None => failed += 1,
@@ -380,13 +380,13 @@ fn frame_pass(games: &[GameFacts], paths: &[PathBuf], code: &str, years: &[i32],
         read.len(),
         t0.elapsed().as_secs_f64()
     );
-    let refs: Vec<(&GameFacts, &moonwalk::play::GameFrames)> =
+    let refs: Vec<(&GameFacts, &stats_engine::year::play::GameFrames)> =
         read.iter().map(|(g, f)| (*g, f)).collect();
     let mut ys: Vec<Option<i32>> = years.iter().copied().map(Some).collect();
     ys.push(None);
     for y in ys {
-        let p = moonwalk::play::play_year(&refs, code, y);
-        let at = |m: &Option<moonwalk::play::WinMoment>| {
+        let p = stats_engine::year::play::play_year(&refs, code, y);
+        let at = |m: &Option<stats_engine::year::play::WinMoment>| {
             m.as_ref().map(|m| {
                 (
                     (m.p * 1000.0).round() / 1000.0,

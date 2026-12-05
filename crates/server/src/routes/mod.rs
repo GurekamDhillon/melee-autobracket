@@ -43,7 +43,8 @@ pub fn router() -> Router<AppState> {
         .route("/players/{tag}", get(view::player))
         .route("/assets/fonts/{file}", get(view::font))
         .route("/moonwalk", get(view::moonwalk))
-        .route("/assets/moonwalk.wasm", get(view::moonwalk_wasm))
+        // The same bytes as /assets/stats_engine.wasm, for tabs and pages cached before the fold.
+        .route("/assets/moonwalk.wasm", get(view::stats_engine_wasm))
         .route("/l/", get(links::twin))
         .route("/l/{*rest}", get(links::twin))
         .route("/assets/stats_engine.wasm", get(view::stats_engine_wasm))

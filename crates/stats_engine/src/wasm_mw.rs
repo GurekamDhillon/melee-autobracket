@@ -8,7 +8,7 @@
 //! 3. `mw_summary(code, code_len, year)` writes a JSON document and returns a pointer to it;
 //!    `mw_result_len()` is its length. An empty code means the most frequent one; year 0 is
 //!    all time. The document is `{"unreadable":…,"overview":…,"summary":…,"model":…,"play":…}`
-//!    (see [`crate::stats`] and [`crate::play`]).
+//!    (see [`crate::year::stats`] and [`crate::year::play`]).
 //! 4. `mw_reset()` forgets every game.
 //!
 //! Before adding games, `mw_set_offsets(ptr, len, first_day)` may give the player's UTC offset
@@ -35,16 +35,15 @@
 //!   model) and writes the frames as bytes ([`GameFrames::to_bytes`]; `mw_result_len()`, 0 when
 //!   unreadable); the page's instance takes them with `mw_put_frames(index, ptr, len)`
 //!   ([`ADDED`], or [`UNREADABLE`] for empty or bad bytes, and the game is not offered again).
-//! - The summary then carries `"model"` and `"play"` ([`crate::play::PlayYear`]).
+//! - The summary then carries `"model"` and `"play"` ([`crate::year::play::PlayYear`]).
 //!
 //! Nothing here does I/O: the bytes come from the page and the JSON goes back to it.
 
 use std::sync::{Arc, Mutex};
 
-use winprob::WinProb;
-
-use crate::play::{self, GameFrames};
-use crate::stats::{self, GameFacts, Offsets};
+use crate::winprob::WinProb;
+use crate::year::play::{self, GameFrames};
+use crate::year::stats::{self, GameFacts, Offsets};
 
 pub const ADDED: i32 = 0;
 pub const NEED_WHOLE: i32 = 1;
