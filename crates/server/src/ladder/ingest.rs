@@ -225,8 +225,8 @@ pub async fn ingest(
                 "INSERT INTO ladder_games (set_id, game_key, state, reason, seen_a, seen_b,
                      seen_other, other_present, first_seen_at, stage, char_a, char_b, winner_side,
                      stocks_a, stocks_b, end_method, last_frame, client, replay_sha256,
-                     damage_a, damage_b)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+                     damage_a, damage_b, port_a, port_b)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
             )
             .bind(set_id)
             .bind(&key)
@@ -249,6 +249,8 @@ pub async fn ingest(
             .bind(&sha)
             .bind(damage_of(port_a))
             .bind(damage_of(port_b))
+            .bind(i64::from(port_a))
+            .bind(i64::from(port_b))
             .fetch_one(&mut *tx)
             .await?
         }

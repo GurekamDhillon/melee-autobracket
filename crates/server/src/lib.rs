@@ -32,6 +32,7 @@ pub mod link;
 pub mod live;
 pub mod logging;
 pub mod net;
+pub mod recap;
 pub mod resim;
 pub mod results;
 pub mod review;

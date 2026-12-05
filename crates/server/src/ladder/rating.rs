@@ -121,6 +121,7 @@ pub(crate) async fn finish_set(
         .execute(&mut *conn)
         .await?;
     }
+    crate::recap::build_set_recaps(conn, set_id, now).await?;
     let wname = super::display_name(conn, winner).await?;
     let lname = super::display_name(conn, loser).await?;
     let (ws, ls) = if a_won { (wa, wb) } else { (wb, wa) };

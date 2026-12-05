@@ -21,6 +21,7 @@ testkit = ["dep:tempfile", "replay/testkit"]
 proto.workspace = true
 bracket.workspace = true
 replay.workspace = true
+winprob.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 serde.workspace = true
