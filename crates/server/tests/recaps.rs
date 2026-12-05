@@ -750,6 +750,9 @@ async fn recap_page_has_og_tags() {
     let res = get(&app, &format!("/r/{share}")).await;
     assert_eq!(res.status(), StatusCode::OK);
     assert!(res.headers()["content-type"].to_str().unwrap().starts_with("text/html"));
+    // Shared by link only: not indexed, and the link never leaves as a referrer.
+    assert_eq!(res.headers()["x-robots-tag"], "noindex");
+    assert_eq!(res.headers()["referrer-policy"], "no-referrer");
     let page = res.text().await.unwrap();
     let head = page.split("</head>").next().unwrap();
     for needle in [

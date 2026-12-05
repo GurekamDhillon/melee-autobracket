@@ -185,6 +185,8 @@ async fn overlay_pages_serve_with_transparent_body_and_csp() {
         let res = get(&app, &path).await;
         assert_eq!(res.status(), StatusCode::OK, "{path}");
         assert_eq!(res.headers()["x-content-type-options"], "nosniff");
+        // The key is in the address: no cache keeps the page past a rotation.
+        assert_eq!(res.headers()["cache-control"], "no-store", "{path}");
         let csp = res.headers()["content-security-policy"].to_str().unwrap().to_owned();
         let page = res.text().await.unwrap();
         assert!(!page.contains('\r'), "{kind}: no CR in the page");

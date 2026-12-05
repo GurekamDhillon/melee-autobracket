@@ -722,6 +722,34 @@ async fn share_ids_go_only_to_their_own_player() {
     assert_eq!(sb["a"]["share_id"], Value::Null);
 }
 
+/// What a signed-in viewer is answered (their own `share_id`, their own row, their code) is
+/// never cached, and every answer that reads the session says so with `Vary: Cookie`.
+#[tokio::test]
+async fn signed_in_ladder_json_is_never_cached() {
+    let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(base_ladder())).await;
+    let (set, a, _) = finished_set(&app).await;
+    let paths = [
+        format!("/ladder/api/players/{a}"),
+        format!("/ladder/api/sets/{set}"),
+        "/ladder/api/leaderboard".to_owned(),
+        "/ladder/api/me".to_owned(),
+        "/ladder/api/queue".to_owned(),
+    ];
+    for path in &paths {
+        let res = app.web(&TestWeb::player("sub-1")).get(path).await;
+        assert_eq!(res.status(), 200, "{path}");
+        assert_eq!(res.headers()["cache-control"], "no-store", "{path}");
+        assert_eq!(res.headers()["vary"], "Cookie", "{path}");
+    }
+    // Signed out, the public answer may be cached, but only for requests without the cookie.
+    for path in &paths[..3] {
+        let res = reqwest::get(format!("{}{path}", app.url)).await.unwrap();
+        assert_eq!(res.status(), 200, "{path}");
+        assert!(res.headers().get("cache-control").is_none(), "{path}");
+        assert_eq!(res.headers()["vary"], "Cookie", "{path}");
+    }
+}
+
 #[tokio::test]
 async fn player_api_rows_without_a_recap_have_no_share_id() {
     let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(base_ladder())).await;

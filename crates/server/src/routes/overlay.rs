@@ -124,7 +124,11 @@ async fn subject<'a>(
 async fn page_for(state: &AppState, key: &str, name: &'static str) -> Result<Response, ApiError> {
     let mut conn = state.db.acquire().await?;
     subject(state, &mut conn, key).await?;
-    Ok(overlay(name))
+    // The key is in the address, and whether a key answers says whether it is valid: no cache
+    // may keep either past a rotation.
+    let mut res = overlay(name);
+    res.headers_mut().insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
+    Ok(res)
 }
 
 /// `GET /overlay/{key}/scorebug`: names, ratings and the set score of the player's current

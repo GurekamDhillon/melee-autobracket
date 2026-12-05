@@ -3,8 +3,8 @@
 //! Every route answers 404 when `[ladder]` is not configured.
 
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
-use axum::response::Response;
+use axum::http::{header, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
@@ -75,13 +75,27 @@ fn viewer(user: Result<WebUser, ApiError>) -> Option<i64> {
     user.ok().map(|u| u.account_id)
 }
 
+/// `body` from a route that reads the session cookie: `Vary: Cookie` always, and, when a viewer
+/// is signed in (`signed_in`), `Cache-Control: no-store`, because the answer can carry what is
+/// theirs alone (a recap `share_id` is a bearer link; `/me` has the connect code). No shared
+/// cache may hand it to anybody else.
+fn per_viewer(body: impl IntoResponse, signed_in: bool) -> Response {
+    let mut res = body.into_response();
+    let h = res.headers_mut();
+    h.insert(header::VARY, HeaderValue::from_static("Cookie"));
+    if signed_in {
+        h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    res
+}
+
 /// `GET /ladder/api/leaderboard`: the season's top [`board::PAGE`] players by conservative
 /// rating (plus the signed-in viewer's row when lower), with the season's counts (players,
 /// finished sets, players queued) and its latest finished sets. A fixed number of queries.
 async fn leaderboard(
     State(state): State<AppState>,
     user: Result<WebUser, ApiError>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Response, ApiError> {
     let cfg = cfg(&state)?;
     let me = viewer(user);
     let now = now_unix();
@@ -120,14 +134,15 @@ async fn leaderboard(
             json!({"id": id, "a": named(a, na), "b": named(b, nb), "wins": [wa, wb], "winner": winner})
         })
         .collect();
-    Ok(Json(json!({
+    let body = Json(json!({
         "season": season_name,
         "total": page.total,
         "sets": sets,
         "queued": queued,
         "players": page.rows,
         "recent": recent,
-    })))
+    }));
+    Ok(per_viewer(body, me.is_some()))
 }
 
 /// Viewer `account`'s recap of set `set`: its share id and, when its games have charts, the
@@ -193,10 +208,11 @@ async fn player(
     State(state): State<AppState>,
     Path(id): Path<i64>,
     user: Result<WebUser, ApiError>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Response, ApiError> {
     let cfg = cfg(&state)?;
     // Recap links are the player's own: only they see them.
-    let own = viewer(user) == Some(id);
+    let me = viewer(user);
+    let own = me == Some(id);
     let now = now_unix();
     let mut conn = state.db.acquire().await?;
     let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM ladder_links WHERE account_id = ?")
@@ -261,7 +277,7 @@ async fn player(
             "winprob": winprob,
         }));
     }
-    Ok(Json(json!({
+    let body = Json(json!({
         "account_id": id,
         "name": display_name(&mut conn, id).await?,
         "season": season_name,
@@ -278,7 +294,8 @@ async fn player(
             "set_id": s, "rating_before": rb, "rd_before": db, "rating_after": ra, "rd_after": da, "at": at
         })).collect::<Vec<_>>(),
         "sets": recent,
-    })))
+    }));
+    Ok(per_viewer(body, me.is_some()))
 }
 
 /// One player of set `set` as the set API shows them; their recap's `share_id` only when they
@@ -307,7 +324,7 @@ async fn set(
     State(state): State<AppState>,
     Path(id): Path<i64>,
     user: Result<WebUser, ApiError>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Response, ApiError> {
     cfg(&state)?;
     let me = viewer(user);
     let mut conn = state.db.acquire().await?;
@@ -333,7 +350,7 @@ async fn set(
     .await?;
     let side_a = set_side(&mut conn, id, a, me == Some(a)).await?;
     let side_b = set_side(&mut conn, id, b, me == Some(b)).await?;
-    Ok(Json(json!({
+    let body = Json(json!({
         "id": id,
         "a": side_a,
         "b": side_b,
@@ -349,11 +366,12 @@ async fn set(
             "stage": g.5, "char_a": g.6, "char_b": g.7, "winner": g.8, "stocks_a": g.9,
             "stocks_b": g.10, "client": g.11, "replay_sha256": g.12,
         })).collect::<Vec<_>>(),
-    })))
+    }));
+    Ok(per_viewer(body, me.is_some()))
 }
 
 /// `GET /ladder/api/me`: membership, the linked code and the queue status.
-async fn me(State(state): State<AppState>, user: WebUser) -> Result<Json<Value>, ApiError> {
+async fn me(State(state): State<AppState>, user: WebUser) -> Result<Response, ApiError> {
     let cfg = cfg(&state)?;
     let mut conn = state.db.acquire().await?;
     let member = members::is_member(&mut conn, cfg.members_only, user.account_id).await?;
@@ -364,14 +382,15 @@ async fn me(State(state): State<AppState>, user: WebUser) -> Result<Json<Value>,
             .await?;
     drop(conn);
     let status = queue::status(&state, user.account_id, now_unix()).await?;
-    Ok(Json(json!({
+    let body = Json(json!({
         "account_id": user.account_id,
         "member": member,
         "code": link.as_ref().map(|l| l.0.clone()),
         "verified": link.as_ref().is_some_and(|l| l.1.is_some()),
         "spectator_id": cfg.spectator_id,
         "queue": status,
-    })))
+    }));
+    Ok(per_viewer(body, true))
 }
 
 #[derive(Deserialize)]
@@ -447,9 +466,9 @@ async fn link(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn queue_status(State(state): State<AppState>, user: WebUser) -> Result<Json<queue::Status>, ApiError> {
+async fn queue_status(State(state): State<AppState>, user: WebUser) -> Result<Response, ApiError> {
     cfg(&state)?;
-    Ok(Json(queue::status(&state, user.account_id, now_unix()).await?))
+    Ok(per_viewer(Json(queue::status(&state, user.account_id, now_unix()).await?), true))
 }
 
 /// `POST /ladder/api/queue`: join. Refusals carry a `code`: `not_member`, `no_code`, `in_set` (with
@@ -608,7 +627,17 @@ async fn recap_page(
         ("name", "twitter:title", &title),
         ("name", "twitter:image", &image),
     ]);
-    Ok(page_with_head("recap", &head))
+    let mut res = page_with_head("recap", &head);
+    unlisted(&mut res);
+    Ok(res)
+}
+
+/// A recap is shared by link only: search engines leave it out, and its address (a bearer
+/// link) is never sent on as a referrer.
+fn unlisted(res: &mut Response) {
+    let h = res.headers_mut();
+    h.insert("x-robots-tag", HeaderValue::from_static("noindex"));
+    h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
 }
 
 /// `GET /ladder/api/recaps/{share_id}`: the recap for the viewer page. `cards` are as stored
@@ -653,7 +682,6 @@ async fn recap_png(
     Path((share_id, file)): Path<(String, String)>,
     query: Result<axum::extract::Query<PngQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Result<Response, ApiError> {
-    use axum::response::IntoResponse;
     use recap::image::{ImageCtx, ImageSize};
     cfg(&state)?;
     let idx: usize = file
@@ -683,14 +711,16 @@ async fn recap_png(
     let png = recap::image_cache::cached_png(dir, &share_id, version, idx, size, render)
         .await
         .map_err(ApiError::internal)?;
-    Ok((
+    let mut res = (
         [
-            (axum::http::header::CONTENT_TYPE, "image/png"),
-            (axum::http::header::CACHE_CONTROL, "public, max-age=300"),
+            (header::CONTENT_TYPE, "image/png"),
+            (header::CACHE_CONTROL, "public, max-age=300"),
         ],
         png,
     )
-        .into_response())
+        .into_response();
+    unlisted(&mut res);
+    Ok(res)
 }
 
 #[derive(Deserialize)]
