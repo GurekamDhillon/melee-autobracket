@@ -127,7 +127,7 @@ async function main() {
 
   // The per-job timeout is the backstop for a worker that hangs.
   const slow = await Engine.pool(1, init, { jobTimeoutMs: 1 });
-  await assert.rejects(within(Engine.submit(slow, job), "timed-out job"), /timed out/);
+  await assert.rejects(within(Engine.submit(slow, job), "timed-out job"), /timeout/);
 
   // No Worker at all: the main thread runs the jobs.
   const saved = globalThis.Worker;

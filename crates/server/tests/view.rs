@@ -1120,7 +1120,7 @@ async fn engine_js_only_on_engine_pages() {
     let hash = base64(&Sha256::digest(script.as_bytes()));
     assert!(csp.contains(&format!("'sha256-{hash}'")), "{hash} in {csp}");
     let engine = script.find("const Engine = ").expect("Engine in the recap script");
-    let site = script.find("poll, markNav, howToEnter, spark,").expect("site script");
+    let site = script.find("poll, markNav, spark, showQueue,").expect("site script");
     assert!(site < engine, "the site script comes first");
     assert_eq!(script.matches("const Engine = ").count(), 1);
     for path in all_pages(&app).await {

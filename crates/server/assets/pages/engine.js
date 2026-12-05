@@ -73,27 +73,29 @@ const Engine = (() => {
 
   // The worker: its own instance; runs the init calls, then each job it is sent. A job that
   // throws answers with its error.
-  const WORKER_SOURCE = `"use strict";
-const invoke = ${invoke.toString()};
-let w = null;
-onmessage = async (e) => {
-  const m = e.data;
-  if (m.type === "init") {
-    w = (await WebAssembly.instantiate(m.module, {})).exports;
-    for (const [fn, ...args] of m.init || []) invoke(w, fn, args, "int");
-    postMessage({ type: "ready" });
-    return;
+  function workerMain(invoke) {
+    let w = null;
+    onmessage = async (e) => {
+      const m = e.data;
+      if (m.type === "init") {
+        w = (await WebAssembly.instantiate(m.module, {})).exports;
+        for (const [fn, ...args] of m.init || []) invoke(w, fn, args, "int");
+        postMessage({ type: "ready" });
+        return;
+      }
+      let result;
+      try {
+        result = invoke(w, m.job.fn, m.job.args, m.job.out);
+      } catch (err) {
+        postMessage({ type: "job", error: String(err && err.message || err) });
+        return;
+      }
+      const moved = result instanceof Uint8Array ? [result.buffer] : [];
+      postMessage({ type: "job", result }, moved);
+    };
   }
-  let result;
-  try {
-    result = invoke(w, m.job.fn, m.job.args, m.job.out);
-  } catch (err) {
-    postMessage({ type: "job", error: String(err && err.message || err) });
-    return;
-  }
-  const moved = result instanceof Uint8Array ? [result.buffer] : [];
-  postMessage({ type: "job", result }, moved);
-};`;
+  // Built from function sources (as Moonwalk does), so no page string holds the worker's code.
+  const WORKER_SOURCE = "\"use strict\";(" + workerMain.toString() + ")(" + invoke.toString() + ");";
 
   const READY_MS = 10000;
 
@@ -125,7 +127,7 @@ onmessage = async (e) => {
           if (ev && ev.preventDefault) ev.preventDefault();
           fail(p, s, new Error("worker died" + (ev && ev.message ? ": " + ev.message : "")));
         };
-        wk.onmessageerror = () => fail(p, s, new Error("worker message could not be read"));
+        wk.onmessageerror = () => fail(p, s, new Error("worker messageerror"));
         resolve(s);
       };
       wk.postMessage({ type: "init", module: p.module, init: p.init });
@@ -178,7 +180,7 @@ onmessage = async (e) => {
       if (s.task || s.dead || !p.queue.length) continue;
       const t = p.queue.shift();
       s.task = t;
-      s.timer = setTimeout(() => fail(p, s, new Error("job timed out")), p.jobMs);
+      s.timer = setTimeout(() => fail(p, s, new Error("job timeout")), p.jobMs);
       s.wk.postMessage({ type: "job", job: t.job });
     }
   }
