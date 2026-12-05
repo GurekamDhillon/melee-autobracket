@@ -17,6 +17,16 @@ pub enum Refusal {
 }
 
 impl Refusal {
+    /// The stable code a page maps to its own label.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Refusal::NotMember => "not_member",
+            Refusal::NoCode => "no_code",
+            Refusal::InSet(_) => "in_set",
+            Refusal::Cooldown { .. } => "cooldown",
+        }
+    }
+
     pub fn message(&self) -> String {
         match self {
             Refusal::NotMember => "the ladder is for members of its Discord server".into(),

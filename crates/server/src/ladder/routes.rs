@@ -7,10 +7,10 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::{current_season, display_name, members, queue, rating};
+use super::{board, current_season, display_name, members, queue, rating};
 use crate::db::{begin_write, now_unix};
 use crate::identity::{AdminUser, WebUser};
 use crate::recap;
@@ -60,78 +60,21 @@ async fn on(State(state): State<AppState>) -> Result<StatusCode, ApiError> {
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[derive(Serialize)]
-struct BoardRow {
-    account_id: i64,
-    name: String,
-    rating: f64,
-    rd: f64,
-    wins: i64,
-    losses: i64,
-    provisional: bool,
-    /// `[wins, losses]` over the player's last ten rated sets this season.
-    last10: [i64; 2],
-    /// The rating before the oldest of those sets, then after each, oldest first.
-    trend: Vec<f64>,
-    /// The rating change from the player's last rated set this season.
-    delta: Option<f64>,
+/// The signed-in account behind a request, if any. Public routes take it to show the viewer
+/// what is theirs (their own recap links, their own leaderboard row).
+fn viewer(user: Result<WebUser, ApiError>) -> Option<i64> {
+    user.ok().map(|u| u.account_id)
 }
 
-/// The season's rated players, established first, each group by conservative rating.
-async fn board(
-    conn: &mut sqlx::SqliteConnection,
-    cfg: &super::LadderConfig,
-    season: i64,
-    now: i64,
-) -> Result<Vec<BoardRow>, sqlx::Error> {
-    let ids: Vec<i64> =
-        sqlx::query_scalar("SELECT account_id FROM ladder_ratings WHERE season_id = ?")
-            .bind(season)
-            .fetch_all(&mut *conn)
-            .await?;
-    let mut rows = Vec::new();
-    for id in ids {
-        let c = rating::current(conn, cfg, id, season, now).await?;
-        // Newest first: (before, after, set winner).
-        let recent: Vec<(f64, f64, Option<i64>)> = sqlx::query_as(
-            "SELECT h.rating_before, h.rating_after, s.winner
-             FROM ladder_rating_history h JOIN ladder_sets s ON s.id = h.set_id
-             WHERE h.account_id = ? AND h.season_id = ? ORDER BY h.id DESC LIMIT 10",
-        )
-        .bind(id)
-        .bind(season)
-        .fetch_all(&mut *conn)
-        .await?;
-        let won = recent.iter().filter(|r| r.2 == Some(id)).count() as i64;
-        let mut trend: Vec<f64> = recent.iter().rev().map(|r| r.1).collect();
-        if let Some(oldest) = recent.last() {
-            trend.insert(0, oldest.0);
-        }
-        rows.push(BoardRow {
-            account_id: id,
-            name: display_name(conn, id).await?,
-            rating: c.rating.rating,
-            rd: c.rating.rd,
-            wins: c.wins,
-            losses: c.losses,
-            provisional: c.provisional(cfg),
-            last10: [won, recent.len() as i64 - won],
-            trend,
-            delta: recent.first().map(|r| r.1 - r.0),
-        });
-    }
-    rows.sort_by(|x, y| {
-        x.provisional.cmp(&y.provisional).then(
-            (y.rating - 2.0 * y.rd).total_cmp(&(x.rating - 2.0 * x.rd)),
-        )
-    });
-    Ok(rows)
-}
-
-/// `GET /ladder/api/leaderboard`: the season's rated players, by conservative rating, with the
-/// season's counts (finished sets, players queued) and its latest finished sets.
-async fn leaderboard(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+/// `GET /ladder/api/leaderboard`: the season's top [`board::PAGE`] players by conservative
+/// rating (plus the signed-in viewer's row when lower), with the season's counts (players,
+/// finished sets, players queued) and its latest finished sets. A fixed number of queries.
+async fn leaderboard(
+    State(state): State<AppState>,
+    user: Result<WebUser, ApiError>,
+) -> Result<Json<Value>, ApiError> {
     let cfg = cfg(&state)?;
+    let me = viewer(user);
     let now = now_unix();
     let mut conn = state.db.acquire().await?;
     let season = current_season(&mut conn, now).await?;
@@ -139,7 +82,7 @@ async fn leaderboard(State(state): State<AppState>) -> Result<Json<Value>, ApiEr
         .bind(season)
         .fetch_one(&mut *conn)
         .await?;
-    let rows = board(&mut conn, cfg, season, now).await?;
+    let page = board::page(&mut conn, cfg, season, now, me).await?;
     let sets: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM ladder_sets WHERE season_id = ? AND state = 'done'")
             .bind(season)
@@ -148,28 +91,32 @@ async fn leaderboard(State(state): State<AppState>) -> Result<Json<Value>, ApiEr
     let queued: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ladder_queue")
         .fetch_one(&mut *conn)
         .await?;
-    let latest: Vec<(i64, i64, i64, i64, i64, Option<i64>)> = sqlx::query_as(
-        "SELECT id, a, b, wins_a, wins_b, winner FROM ladder_sets
-         WHERE season_id = ? AND state = 'done' ORDER BY ended_at DESC, id DESC LIMIT 6",
-    )
+    type Latest = (i64, i64, i64, i64, i64, Option<i64>, Option<String>, Option<String>);
+    let latest: Vec<Latest> = sqlx::query_as(concat!(
+        "SELECT s.id, s.a, s.b, s.wins_a, s.wins_b, s.winner, ",
+        "(SELECT ", name_sql!(), " FROM accounts a WHERE a.id = s.a), ",
+        "(SELECT ", name_sql!(), " FROM accounts a WHERE a.id = s.b) ",
+        "FROM ladder_sets s WHERE s.season_id = ? AND s.state = 'done' ",
+        "ORDER BY s.ended_at DESC, s.id DESC LIMIT 6"
+    ))
     .bind(season)
     .fetch_all(&mut *conn)
     .await?;
-    let mut recent = Vec::with_capacity(latest.len());
-    for (id, a, b, wa, wb, winner) in latest {
-        recent.push(json!({
-            "id": id,
-            "a": {"account_id": a, "name": display_name(&mut conn, a).await?},
-            "b": {"account_id": b, "name": display_name(&mut conn, b).await?},
-            "wins": [wa, wb],
-            "winner": winner,
-        }));
-    }
+    let named = |id: i64, name: Option<String>| {
+        json!({"account_id": id, "name": name.unwrap_or_else(|| format!("player {id}"))})
+    };
+    let recent: Vec<Value> = latest
+        .into_iter()
+        .map(|(id, a, b, wa, wb, winner, na, nb)| {
+            json!({"id": id, "a": named(a, na), "b": named(b, nb), "wins": [wa, wb], "winner": winner})
+        })
+        .collect();
     Ok(Json(json!({
         "season": season_name,
+        "total": page.total,
         "sets": sets,
         "queued": queued,
-        "players": rows,
+        "players": page.rows,
         "recent": recent,
     })))
 }
@@ -231,9 +178,16 @@ async fn set_rating(
 
 /// `GET /ladder/api/players/{id}`: the player's rating and place this season, the season's
 /// rating line (`rating_history`: the rating before the first rated set, then after each, oldest
-/// first), and recent sets, each with the rating change, the player's recap and its win% line.
-async fn player(State(state): State<AppState>, Path(id): Path<i64>) -> Result<Json<Value>, ApiError> {
+/// first), and recent sets, each with the rating change and the player's win% line. Each set's
+/// recap `share_id` is there only when the player themselves asks.
+async fn player(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    user: Result<WebUser, ApiError>,
+) -> Result<Json<Value>, ApiError> {
     let cfg = cfg(&state)?;
+    // Recap links are the player's own: only they see them.
+    let own = viewer(user) == Some(id);
     let now = now_unix();
     let mut conn = state.db.acquire().await?;
     let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM ladder_links WHERE account_id = ?")
@@ -249,11 +203,7 @@ async fn player(State(state): State<AppState>, Path(id): Path<i64>) -> Result<Js
         .fetch_one(&mut *conn)
         .await?;
     let c = rating::current(&mut conn, cfg, id, season, now).await?;
-    let rank = board(&mut conn, cfg, season, now)
-        .await?
-        .iter()
-        .position(|r| r.account_id == id)
-        .map(|i| i + 1);
+    let rank = board::rank(&mut conn, cfg, season, now, id).await?;
     let history: Vec<(i64, f64, f64, f64, f64, i64)> = sqlx::query_as(
         "SELECT set_id, rating_before, rd_before, rating_after, rd_after, at
          FROM ladder_rating_history WHERE account_id = ? AND season_id = ? ORDER BY id DESC LIMIT 50",
@@ -286,6 +236,7 @@ async fn player(State(state): State<AppState>, Path(id): Path<i64>) -> Result<Js
             _ => st.clone(),
         };
         let (share_id, winprob) = set_recap(&mut conn, sid, id).await?;
+        let share_id = share_id.filter(|_| own);
         let delta = set_rating(&mut conn, sid, id).await?.map(|(before, after)| after - before);
         recent.push(json!({
             "id": sid,
@@ -321,10 +272,16 @@ async fn player(State(state): State<AppState>, Path(id): Path<i64>) -> Result<Js
     })))
 }
 
-/// One player of set `set` as the set API shows them.
-async fn set_side(conn: &mut sqlx::SqliteConnection, set: i64, account: i64) -> Result<Value, sqlx::Error> {
+/// One player of set `set` as the set API shows them; their recap's `share_id` only when they
+/// are the one asking (`own`).
+async fn set_side(
+    conn: &mut sqlx::SqliteConnection,
+    set: i64,
+    account: i64,
+    own: bool,
+) -> Result<Value, sqlx::Error> {
     let rated = set_rating(conn, set, account).await?;
-    let (share_id, _) = set_recap(conn, set, account).await?;
+    let share_id = if own { set_recap(conn, set, account).await?.0 } else { None };
     Ok(json!({
         "account_id": account,
         "name": display_name(conn, account).await?,
@@ -335,10 +292,15 @@ async fn set_side(conn: &mut sqlx::SqliteConnection, set: i64, account: i64) -> 
 }
 
 /// `GET /ladder/api/sets/{id}`: the set and every game, with why it counted or not. Each
-/// player carries their rating before and after the set (once rated) and their recap's
-/// `share_id` (once built).
-async fn set(State(state): State<AppState>, Path(id): Path<i64>) -> Result<Json<Value>, ApiError> {
+/// player carries their rating before and after the set (once rated); the signed-in viewer's
+/// own side also carries their recap's `share_id` (once built), never the opponent's.
+async fn set(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    user: Result<WebUser, ApiError>,
+) -> Result<Json<Value>, ApiError> {
     cfg(&state)?;
+    let me = viewer(user);
     let mut conn = state.db.acquire().await?;
     let row: Option<(i64, i64, String, i64, i64, i64, Option<i64>, Option<String>, i64, Option<i64>)> =
         sqlx::query_as(
@@ -360,8 +322,8 @@ async fn set(State(state): State<AppState>, Path(id): Path<i64>) -> Result<Json<
     .bind(id)
     .fetch_all(&mut *conn)
     .await?;
-    let side_a = set_side(&mut conn, id, a).await?;
-    let side_b = set_side(&mut conn, id, b).await?;
+    let side_a = set_side(&mut conn, id, a, me == Some(a)).await?;
+    let side_b = set_side(&mut conn, id, b, me == Some(b)).await?;
     Ok(Json(json!({
         "id": id,
         "a": side_a,
@@ -409,7 +371,8 @@ struct LinkReq {
 }
 
 /// `POST /ladder/api/link {code}`: links (or changes) the account's connect code. A new code is
-/// unproven until a broadcast proves it; a code proven by someone else is refused.
+/// unproven until a broadcast proves it; a code proven by someone else is refused. Refusals
+/// carry a `code`: `bad_code`, `not_member`, `code_in_use`, `in_set` (with `set_id`).
 async fn link(
     State(state): State<AppState>,
     user: WebUser,
@@ -417,12 +380,13 @@ async fn link(
 ) -> Result<StatusCode, ApiError> {
     let cfg = cfg(&state)?;
     let code = replay::normalize_code(&req.code).ok_or_else(|| {
-        ApiError::new(StatusCode::BAD_REQUEST, "a connect code looks like ABCD#123")
+        ApiError::coded(StatusCode::BAD_REQUEST, "bad_code", "a connect code looks like ABCD#123")
     })?;
     let mut tx = begin_write(&state.db).await?;
     if !members::is_member(&mut tx, cfg.members_only, user.account_id).await? {
-        return Err(ApiError::new(
+        return Err(ApiError::coded(
             StatusCode::FORBIDDEN,
+            "not_member",
             "the ladder is for members of its Discord server",
         ));
     }
@@ -432,7 +396,13 @@ async fn link(
         .await?;
     match holder {
         Some(h) if h == user.account_id => return Ok(StatusCode::NO_CONTENT),
-        Some(_) => return Err(ApiError::new(StatusCode::CONFLICT, "that connect code is linked to another account")),
+        Some(_) => {
+            return Err(ApiError::coded(
+                StatusCode::CONFLICT,
+                "code_in_use",
+                "that connect code is linked to another account",
+            ))
+        }
         None => {}
     }
     let in_set: Option<i64> = sqlx::query_scalar(
@@ -442,8 +412,8 @@ async fn link(
     .bind(user.account_id)
     .fetch_optional(&mut *tx)
     .await?;
-    if in_set.is_some() {
-        return Err(ApiError::new(StatusCode::CONFLICT, "finish your set first"));
+    if let Some(set) = in_set {
+        return Err(ApiError::coded(StatusCode::CONFLICT, "in_set", "finish your set first").with("set_id", set));
     }
     sqlx::query(
         "INSERT INTO ladder_links (account_id, code, linked_at) VALUES (?, ?, ?)
@@ -473,7 +443,8 @@ async fn queue_status(State(state): State<AppState>, user: WebUser) -> Result<Js
     Ok(Json(queue::status(&state, user.account_id, now_unix()).await?))
 }
 
-/// `POST /ladder/api/queue`: join.
+/// `POST /ladder/api/queue`: join. Refusals carry a `code`: `not_member`, `no_code`, `in_set` (with
+/// `set_id`) or `cooldown` (with `until`).
 async fn join(State(state): State<AppState>, user: WebUser) -> Result<StatusCode, ApiError> {
     cfg(&state)?;
     match queue::join(&state, user.account_id, now_unix()).await? {
@@ -483,7 +454,12 @@ async fn join(State(state): State<AppState>, user: WebUser) -> Result<StatusCode
                 queue::Refusal::NotMember => StatusCode::FORBIDDEN,
                 _ => StatusCode::CONFLICT,
             };
-            Err(ApiError::new(status, r.message()))
+            let err = ApiError::coded(status, r.code(), r.message());
+            Err(match r {
+                queue::Refusal::InSet(set) => err.with("set_id", set),
+                queue::Refusal::Cooldown { until } => err.with("until", until),
+                _ => err,
+            })
         }
     }
 }

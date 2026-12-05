@@ -33,7 +33,7 @@
     const rating = el("td", "n ld-rating", String(Math.round(p.rating)));
     if (isMe && typeof p.delta === "number") rating.append(delta(p.delta));
     tr.append(rating);
-    tr.append(el("td", "n q wide", "±" + Math.round(2 * p.rd)));
+    tr.append(el("td", "n q wide", String(Math.round(p.rd))));
     tr.append(el("td", "n q wide", p.wins + "–" + p.losses));
     tr.append(el("td", "n q", p.last10[0] + "–" + p.last10[1]));
     const t = el("td");
@@ -52,7 +52,7 @@
       line.append(el("span", "ld-num ld-n52" + (d > 0 ? " ld-acc" : " t-2"), signed(d)));
     }
     b.append(line);
-    b.append(spark(p.trend, { width: 340, height: 56, color: "#8a93a6", stroke: 2, dot: true, label: "Rating, last 10 sets" }));
+    b.append(spark(p.trend, { width: 340, height: 56, color: "#8a93a6", stroke: 2, dot: true, label: "Rating · last 10" }));
     const facts = el("dl", "ld-facts");
     facts.append(stat("Last 10", p.last10[0] + "–" + p.last10[1]), stat("Season", p.wins + "–" + p.losses));
     b.append(facts);
@@ -73,9 +73,9 @@
       const aWon = s.winner === s.a.account_id;
       const [w, l] = aWon ? [s.a, s.b] : [s.b, s.a];
       const tr = el("tr");
-      const who = el("td", "ld-who");
+      const who = el("td", "ld-win");
       who.append(playerLink(w));
-      const vs = el("td", "q");
+      const vs = el("td", "ld-lose");
       vs.append(playerLink(l));
       const score = el("td", "n r");
       const a = el("a", null, Math.max(...s.wins) + "–" + Math.min(...s.wins));
@@ -95,7 +95,7 @@
 
   Promise.all([getJson("/ladder/api/leaderboard"), me()]).then(([data, meId]) => {
     $("ld-where").textContent = "Season · " + data.season;
-    $("ld-stats").append(stat("Players", String(data.players.length)), stat("Sets", String(data.sets)),
+    $("ld-stats").append(stat("Players", String(data.total)), stat("Sets", String(data.sets)),
       stat("In queue", String(data.queued)));
     const rows = $("board-rows");
     if (!data.players.length) {
@@ -104,15 +104,15 @@
       rows.append(tr);
     }
     let mine = null;
-    data.players.forEach((p, i) => {
+    for (const p of data.players) {
       const isMe = p.account_id === meId;
-      if (isMe) mine = [p, i + 1];
-      rows.append(row(p, i + 1, isMe));
-    });
+      if (isMe) mine = [p, p.rank];
+      rows.append(row(p, p.rank, isMe));
+    }
     const side = $("ld-side");
     if (mine) side.append(youBox(mine[0], mine[1]));
     if (data.recent && data.recent.length) side.append(recentBox(data.recent));
     if (!side.firstChild) $("ld-stage").classList.add("ld-full");
     $("main").removeAttribute("aria-busy");
-  }).catch((e) => setNotice("status", "Error " + (e.status || e.message)));
+  }).catch((e) => setNotice("status", "Error " + (e.status || "–")));
 })();

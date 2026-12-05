@@ -12,11 +12,27 @@
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     if (!res.ok) {
-      let msg = res.status + "";
-      try { msg = (await res.json()).error || msg; } catch (_) { /* not JSON */ }
-      throw new Error(msg);
+      const err = new Error(String(res.status));
+      err.status = res.status;
+      try { Object.assign(err, { body: await res.json() }); } catch (_) { /* not JSON */ }
+      throw err;
     }
     return res.status === 204 ? null : res.json();
+  }
+
+  // A refused request as a label (from the server's stable `code`, never its message).
+  function refusal(e) {
+    const b = e.body || {};
+    if (b.code === "bad_code") return "Code invalid";
+    if (b.code === "code_in_use") return "Code in use";
+    if (b.code === "no_code") return "Code not linked";
+    if (b.code === "not_member") return "Members only";
+    if (b.code === "in_set") return "In set #" + b.set_id;
+    if (b.code === "cooldown") {
+      const t = new Date(b.until * 1000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+      return "Queue locked · until " + t;
+    }
+    return "Error " + (e.status || "–");
   }
 
   function stat(label, value, cls) {
@@ -66,16 +82,16 @@
         $("queue-state").textContent = "Signed out";
         $("join").hidden = true;
         $("leave").hidden = true;
-      } else setNotice("status", "Error " + (e.status || e.message));
+      } else setNotice("status", "Error " + (e.status || "–"));
     }
   }
 
   $("save-code").addEventListener("click", () =>
-    send("POST", "/ladder/api/link", { code: $("code").value }).then(refresh).catch((e) => setNotice("status", e.message)));
+    send("POST", "/ladder/api/link", { code: $("code").value }).then(refresh).catch((e) => setNotice("status", refusal(e))));
   $("join").addEventListener("click", () =>
-    send("POST", "/ladder/api/queue").then(refresh).catch((e) => setNotice("status", e.message)));
+    send("POST", "/ladder/api/queue").then(refresh).catch((e) => setNotice("status", refusal(e))));
   $("leave").addEventListener("click", () =>
-    send("DELETE", "/ladder/api/queue").then(refresh).catch((e) => setNotice("status", e.message)));
+    send("DELETE", "/ladder/api/queue").then(refresh).catch((e) => setNotice("status", refusal(e))));
   refresh();
   setInterval(refresh, 3000);
 })();

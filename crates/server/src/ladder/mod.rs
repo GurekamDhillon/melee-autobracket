@@ -10,6 +10,17 @@
 //! Every client goes through the same flow: Slippi's behaviour is the spec, and nothing here
 //! depends on the client that played.
 
+/// The SQL for an account's display name (see [`display_name`]): `a` is its `accounts` row.
+/// NULL when it has neither a player tag nor a Discord name. Defined before the modules that
+/// use it.
+macro_rules! name_sql {
+    () => {
+        "COALESCE((SELECT tag FROM players WHERE account_id = a.id), \r
+         (SELECT COALESCE(global_name, username) FROM discord_profiles WHERE discord_id = a.discord_id))"
+    };
+}
+
+pub mod board;
 pub mod config;
 pub mod ingest;
 pub mod members;
@@ -105,12 +116,8 @@ pub async fn start_season(state: &AppState, name: &str, now: i64) -> Result<i64,
 /// The name a page shows for an account: its player tag, else its Discord name, else
 /// `player <id>`.
 pub async fn display_name(conn: &mut SqliteConnection, account: i64) -> Result<String, sqlx::Error> {
-    let name: Option<String> = sqlx::query_scalar(
-        "SELECT COALESCE(
-            (SELECT tag FROM players WHERE account_id = a.id),
-            (SELECT COALESCE(global_name, username) FROM discord_profiles WHERE discord_id = a.discord_id))
-         FROM accounts a WHERE a.id = ?",
-    )
+    let name: Option<String> =
+        sqlx::query_scalar(concat!("SELECT ", name_sql!(), " FROM accounts a WHERE a.id = ?"))
     .bind(account)
     .fetch_optional(&mut *conn)
     .await?

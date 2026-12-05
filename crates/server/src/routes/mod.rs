@@ -152,6 +152,20 @@ impl ApiError {
         ApiError(status, json!({ "error": msg.into() }))
     }
 
+    /// A `{"error": msg, "code": code}` body: `code` is stable, for a page to show its own
+    /// label instead of the message.
+    pub fn coded(status: StatusCode, code: &str, msg: impl Into<String>) -> Self {
+        ApiError(status, json!({ "error": msg.into(), "code": code }))
+    }
+
+    /// The body with one more field (e.g. the time a refusal lasts until).
+    pub fn with(mut self, key: &str, value: impl Into<Value>) -> Self {
+        if let Some(body) = self.1.as_object_mut() {
+            body.insert(key.to_owned(), value.into());
+        }
+        self
+    }
+
     /// Logs the cause; the client only sees a generic 500.
     pub fn internal(e: impl Display) -> Self {
         tracing::error!(error = %crate::logging::detail(e), "internal error");

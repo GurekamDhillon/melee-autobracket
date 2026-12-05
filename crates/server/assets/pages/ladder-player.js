@@ -39,7 +39,7 @@
     const wp = el("td", "wide");
     if (s.winprob && s.winprob.length) {
       wp.append(spark(s.winprob, { width: 90, height: 18, stroke: 1.2, color: "#e9edf5", min: 0, max: 1,
-        label: "Win% through the set" }));
+        label: "Win% · set" }));
     }
     const ch = el("td", "n");
     if (typeof s.delta === "number") ch.append(deltaSpan(s.delta));
@@ -75,7 +75,7 @@
     if (line.length) {
       $("ld-line-range").textContent = "Low " + Math.round(Math.min(...line)) + " · High " + Math.round(Math.max(...line));
       const s = spark(line, { width: 900, height: 280, stroke: 2.5, color: "#8a93a6", dot: true,
-        label: "Rating through the season" });
+        label: "Rating · season" });
       s.classList.add("ld-chart");
       $("ld-line").append(s);
     } else {
@@ -88,7 +88,7 @@
     const facts = el("dl", "ld-facts");
     facts.append(
       stat("Sets", String(p.sets_played)),
-      stat("±", String(Math.round(2 * p.rd))),
+      stat("RD", String(Math.round(p.rd))),
       stat("Peak", line.length ? String(Math.round(Math.max(...line))) : dash),
       stat("Start", line.length ? String(Math.round(line[0])) : dash));
     season.append(facts);
@@ -106,7 +106,7 @@
       b.append(r, el("div", "t-2", "vs " + last.opponent));
       if (last.winprob && last.winprob.length) {
         b.append(spark(last.winprob, { width: 340, height: 48, stroke: 1.5, color: "#e9edf5", min: 0, max: 1,
-          label: "Win% through the set" }));
+          label: "Win% · set" }));
       }
       if (last.share_id) {
         const go = el("div", "ld-actions");
@@ -126,5 +126,5 @@
       rows.append(tr);
     }
     $("main").removeAttribute("aria-busy");
-  }).catch((e) => setNotice("status", "Error " + (e.status || e.message)));
+  }).catch((e) => setNotice("status", "Error " + (e.status || "–")));
 })();

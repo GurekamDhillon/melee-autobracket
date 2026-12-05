@@ -617,6 +617,32 @@ async fn get_json(app: &TestApp, path: &str) -> Value {
     reqwest::get(format!("{}{path}", app.url)).await.unwrap().json().await.unwrap()
 }
 
+/// `path` as signed-in `sub` sees it.
+async fn get_as(app: &TestApp, sub: &str, path: &str) -> Value {
+    app.web(&TestWeb::player(sub)).get(path).await.json().await.unwrap()
+}
+
+/// Every `share_id` anywhere in `v`, as strings (nulls skipped).
+fn share_ids(v: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    match v {
+        Value::Object(m) => {
+            for (k, x) in m {
+                if k == "share_id" {
+                    if let Some(s) = x.as_str() {
+                        out.push(s.to_owned());
+                    }
+                } else {
+                    out.extend(share_ids(x));
+                }
+            }
+        }
+        Value::Array(xs) => xs.iter().for_each(|x| out.extend(share_ids(x))),
+        _ => {}
+    }
+    out
+}
+
 #[tokio::test]
 async fn player_api_includes_rating_history_and_share_ids() {
     let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(base_ladder())).await;
@@ -642,7 +668,8 @@ async fn player_api_includes_rating_history_and_share_ids() {
         autobracket_server::recap::build_set_recaps(&mut c, set, now_unix()).await.unwrap();
     }
 
-    let pb = get_json(&app, &format!("/ladder/api/players/{b}")).await;
+    // b, signed in, on their own page.
+    let pb = get_as(&app, "sub-2", &format!("/ladder/api/players/{b}")).await;
     let line = pb["rating_history"].as_array().unwrap();
     assert_eq!(line.len(), 2, "{pb}");
     assert_eq!(line[0]["rating"], 1500.0);
@@ -661,7 +688,7 @@ async fn player_api_includes_rating_history_and_share_ids() {
     assert_eq!(wp.len(), 6, "{wp:?}");
     assert!((wp[2] - 0.9).abs() < 1e-3, "{wp:?}");
 
-    let pa = get_json(&app, &format!("/ladder/api/players/{a}")).await;
+    let pa = get_as(&app, "sub-1", &format!("/ladder/api/players/{a}")).await;
     assert_eq!(pa["sets"][0]["result"], "lost");
     assert_eq!(pa["sets"][0]["share_id"], share_of(&app, set, a).await);
     assert!(pa["sets"][0]["delta"].as_f64().unwrap() < 0.0);
@@ -669,11 +696,37 @@ async fn player_api_includes_rating_history_and_share_ids() {
     assert_eq!(pa["rank"], 2);
 }
 
+/// Recap links are the player's own: nobody else sees them, signed in or not.
+#[tokio::test]
+async fn share_ids_go_only_to_their_own_player() {
+    let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(base_ladder())).await;
+    let (set, a, b) = finished_set(&app).await;
+    sign_in(&app, "sub-3", "333").await;
+    let (share_a, share_b) = (share_of(&app, set, a).await, share_of(&app, set, b).await);
+    for path in [format!("/ladder/api/players/{a}"), format!("/ladder/api/players/{b}"), format!("/ladder/api/sets/{set}"),
+        "/ladder/api/leaderboard".to_owned()]
+    {
+        assert_eq!(share_ids(&get_json(&app, &path).await), Vec::<String>::new(), "anonymous {path}");
+        assert_eq!(share_ids(&get_as(&app, "sub-3", &path).await), Vec::<String>::new(), "a bystander {path}");
+    }
+    // Each player sees none on the other's page.
+    assert_eq!(share_ids(&get_as(&app, "sub-1", &format!("/ladder/api/players/{b}")).await), Vec::<String>::new());
+    assert_eq!(share_ids(&get_as(&app, "sub-2", &format!("/ladder/api/players/{a}")).await), Vec::<String>::new());
+    // On the set, each sees their own side's and never the opponent's.
+    let sa = get_as(&app, "sub-1", &format!("/ladder/api/sets/{set}")).await;
+    assert_eq!(share_ids(&sa), vec![share_a.clone()]);
+    assert_eq!(sa["a"]["share_id"], share_a);
+    assert_eq!(sa["b"]["share_id"], Value::Null);
+    let sb = get_as(&app, "sub-2", &format!("/ladder/api/sets/{set}")).await;
+    assert_eq!(share_ids(&sb), vec![share_b]);
+    assert_eq!(sb["a"]["share_id"], Value::Null);
+}
+
 #[tokio::test]
 async fn player_api_rows_without_a_recap_have_no_share_id() {
     let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(base_ladder())).await;
     let (set, a, _b) = paired(&app).await;
-    let pa = get_json(&app, &format!("/ladder/api/players/{a}")).await;
+    let pa = get_as(&app, "sub-1", &format!("/ladder/api/players/{a}")).await;
     assert_eq!(pa["sets"][0]["id"], set);
     assert_eq!(pa["sets"][0]["share_id"], Value::Null);
     assert_eq!(pa["sets"][0]["winprob"], Value::Null);
@@ -687,7 +740,7 @@ async fn set_api_includes_share_id_for_each_player() {
     let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(base_ladder())).await;
     let (set, a, b) = paired(&app).await;
     // Not finished yet: no recap, no rating change.
-    let s = set_json(&app, set).await;
+    let s = get_as(&app, "sub-1", &format!("/ladder/api/sets/{set}")).await;
     assert_eq!(s["a"]["share_id"], Value::Null);
     assert_eq!(s["b"]["rating_after"], Value::Null);
 
@@ -698,12 +751,16 @@ async fn set_api_includes_share_id_for_each_player() {
         ladder::ingest(&app.state, Some(&b1), &g, now).await.unwrap();
         ladder::ingest(&app.state, Some(&b2), &g, now).await.unwrap();
     }
+    // Each player, signed in, gets their own side's link.
+    let sa = get_as(&app, "sub-1", &format!("/ladder/api/sets/{set}")).await;
+    let sb = get_as(&app, "sub-2", &format!("/ladder/api/sets/{set}")).await;
+    assert_eq!(sa["state"], "done");
+    assert_eq!(sa["a"]["account_id"], a);
+    assert_eq!(sa["a"]["share_id"], share_of(&app, set, a).await);
+    assert_eq!(sb["b"]["share_id"], share_of(&app, set, b).await);
+    assert_ne!(sa["a"]["share_id"], sb["b"]["share_id"]);
+    // Ratings are public.
     let s = set_json(&app, set).await;
-    assert_eq!(s["state"], "done");
-    assert_eq!(s["a"]["account_id"], a);
-    assert_eq!(s["a"]["share_id"], share_of(&app, set, a).await);
-    assert_eq!(s["b"]["share_id"], share_of(&app, set, b).await);
-    assert_ne!(s["a"]["share_id"], s["b"]["share_id"]);
     assert_eq!(s["a"]["rating_before"], 1500.0);
     assert!(s["a"]["rating_after"].as_f64().unwrap() < 1500.0);
     assert!(s["b"]["rating_after"].as_f64().unwrap() > 1500.0);
@@ -714,10 +771,12 @@ async fn leaderboard_rows_carry_last_ten_trend_and_delta() {
     let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(base_ladder())).await;
     let (set, a, b) = finished_set(&app).await;
     let board = get_json(&app, "/ladder/api/leaderboard").await;
+    assert_eq!(board["total"], 2);
     assert_eq!(board["sets"], 1);
     assert_eq!(board["queued"], 0);
     let top = &board["players"][0];
     assert_eq!(top["account_id"], b);
+    assert_eq!(top["rank"], 1);
     assert_eq!(top["last10"], json!([1, 0]));
     let trend = top["trend"].as_array().unwrap();
     assert_eq!(trend.len(), 2);
@@ -725,32 +784,172 @@ async fn leaderboard_rows_carry_last_ten_trend_and_delta() {
     assert!(top["delta"].as_f64().unwrap() > 0.0);
     let low = &board["players"][1];
     assert_eq!(low["account_id"], a);
+    assert_eq!(low["rank"], 2);
     assert_eq!(low["last10"], json!([0, 1]));
     assert!(low["delta"].as_f64().unwrap() < 0.0);
     assert_eq!(board["recent"][0]["id"], set);
     assert_eq!(board["recent"][0]["wins"], json!([0, 2]));
     assert_eq!(board["recent"][0]["b"]["account_id"], b);
+    assert_eq!(board["recent"][0]["b"]["name"], board_name(&board, b));
 }
 
-/// The ladder pages carry labels and numbers only: none of the old sentences.
+/// The name the board gives account `id`.
+fn board_name(board: &Value, id: i64) -> Value {
+    board["players"].as_array().unwrap().iter().find(|p| p["account_id"] == id).unwrap()["name"].clone()
+}
+
+/// Queue and link refusals carry a stable `code` for the page's label.
+#[tokio::test]
+async fn refusals_carry_a_code() {
+    let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(base_ladder())).await;
+    sign_in(&app, "sub-1", "111").await;
+    let no_code: Value = join(&app, "sub-1").await.json().await.unwrap();
+    assert_eq!(no_code["code"], "no_code");
+    let res = app.web(&TestWeb::player("sub-1")).post_json("/ladder/api/link", &json!({"code": "nope"})).await;
+    assert_eq!(res.json::<Value>().await.unwrap()["code"], "bad_code");
+    assert_eq!(link(&app, "sub-1", "TEST#001").await, 204);
+    sign_in(&app, "sub-2", "222").await;
+    let res = app.web(&TestWeb::player("sub-2")).post_json("/ladder/api/link", &json!({"code": "TEST#001"})).await;
+    assert_eq!(res.status(), 409);
+    assert_eq!(res.json::<Value>().await.unwrap()["code"], "code_in_use");
+}
+
+// ---- the copy rule: the ladder pages carry labels and numbers, no sentences ---------------
+
+/// The words of `s` that hold a letter (separators such as `·`, `–`, `→`, `▸` and bare numbers
+/// are not words).
+fn words(s: &str) -> Vec<&str> {
+    s.split_whitespace().filter(|w| w.chars().any(char::is_alphabetic)).collect()
+}
+
+/// Whether `s` reads as a sentence rather than a label: it ends like one (`.`, `!`, `?`, not
+/// an ellipsis) with two or more words, or it runs to four or more words of which at least two
+/// are lowercase (`vs`, `of` and the like make a label a phrase, not a sentence, below that).
+fn sentence_like(s: &str) -> bool {
+    const APPROVED: &[&str] = &[
+        "Moonwalk",
+        "Data from Lunar Melee (lunarmelee.com)",
+        "Character renders and stock icons: Melee CSProject",
+    ];
+    let s = s.trim();
+    if APPROVED.contains(&s) {
+        return false;
+    }
+    let w = words(s);
+    let ends = (s.ends_with('.') && !s.ends_with("..")) || s.ends_with('!') || s.ends_with('?');
+    let lower = w.iter().filter(|x| x.chars().next().is_some_and(char::is_lowercase) && x.len() > 1).count();
+    (ends && w.len() >= 2) || (w.len() >= 4 && lower >= 2)
+}
+
+/// The text a page shows from its HTML: text between tags, and the `aria-label`,
+/// `placeholder` and `title` attributes. Scripts and styles are skipped.
+fn html_text(html: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = html;
+    for skip in ["<script", "<style"] {
+        while let Some(i) = rest.find(skip) {
+            let end = rest[i..].find(&format!("</{}>", &skip[1..])).map_or(rest.len(), |j| i + j);
+            out.extend(html_text(&rest[..i]));
+            rest = &rest[end..];
+        }
+    }
+    let mut text = String::new();
+    let mut in_tag = false;
+    let mut tag = String::new();
+    for c in rest.chars() {
+        match c {
+            '<' => {
+                in_tag = true;
+                if !text.trim().is_empty() {
+                    out.push(text.trim().to_owned());
+                }
+                text.clear();
+                tag.clear();
+            }
+            '>' if in_tag => {
+                in_tag = false;
+                for attr in ["aria-label=\"", "placeholder=\"", "title=\""] {
+                    if let Some(i) = tag.find(attr) {
+                        let v = &tag[i + attr.len()..];
+                        out.push(v[..v.find('"').unwrap_or(v.len())].to_owned());
+                    }
+                }
+            }
+            _ if in_tag => tag.push(c),
+            _ => text.push(c),
+        }
+    }
+    out
+}
+
+/// The string literals of a script, comments skipped.
+fn js_strings(js: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let cs: Vec<char> = js.chars().collect();
+    let mut i = 0;
+    while i < cs.len() {
+        let c = cs[i];
+        if c == '/' && cs.get(i + 1) == Some(&'/') {
+            while i < cs.len() && cs[i] != '\n' {
+                i += 1;
+            }
+        } else if c == '/' && cs.get(i + 1) == Some(&'*') {
+            i += 2;
+            while i + 1 < cs.len() && !(cs[i] == '*' && cs[i + 1] == '/') {
+                i += 1;
+            }
+            i += 2;
+        } else if c == '"' || c == '\'' || c == '`' {
+            let mut lit = String::new();
+            i += 1;
+            while i < cs.len() && cs[i] != c {
+                if cs[i] == '\\' {
+                    i += 1;
+                }
+                if i < cs.len() {
+                    lit.push(cs[i]);
+                }
+                i += 1;
+            }
+            out.push(lit);
+            i += 1;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// The sentence-like strings of a served page: its HTML text and its own script's literals
+/// (the shared site.js before it is another page family's).
+fn prose_in(page: &str) -> Vec<String> {
+    let script = page.split("<script>").nth(1).and_then(|s| s.split("</script>").next()).unwrap_or("");
+    let own = script.rsplit("AB.showQueue();").next().unwrap_or(script);
+    let mut texts = html_text(page);
+    texts.extend(js_strings(own));
+    texts.into_iter().filter(|t| sentence_like(t)).collect()
+}
+
+#[test]
+fn the_prose_check_catches_a_sentence() {
+    // An empty-state sentence, as a page script would add it: caught.
+    let page = "<body><p>Ladder</p><script>AB.showQueue();\nrows.append(el(\"li\", null, \"No rated sets yet.\"));\n</script></body>";
+    assert_eq!(prose_in(page), vec!["No rated sets yet.".to_owned()]);
+    let page = "<body><p>Sign in with Discord to play</p><script>AB.showQueue();</script></body>";
+    assert_eq!(prose_in(page).len(), 1);
+    // Labels pass.
+    for label in ["Queue locked · until ", "vs Player Five", "Recap ▸", "Members only", "Rating · last 10",
+        "Data from Lunar Melee (lunarmelee.com)", "Best of 3 · played", "Error 500"] {
+        assert!(!sentence_like(label), "{label}");
+    }
+}
+
 #[tokio::test]
 async fn ladder_pages_carry_no_prose() {
     let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(base_ladder())).await;
     for path in ["/ladder", "/ladder/queue", "/ladder/players/1", "/ladder/sets/1"] {
         let html = reqwest::get(format!("{}{path}", app.url)).await.unwrap().text().await.unwrap();
-        for prose in [
-            "How a set works",
-            "Play: join the queue",
-            "No rated sets yet",
-            "Open Slippi Dolphin first",
-            "nothing else to install",
-            "No code linked",
-            "Could not load",
-            "Sign in with Discord to play",
-            "you can queue again later",
-            "unknown stream",
-        ] {
-            assert!(!html.contains(prose), "{path} still says {prose:?}");
-        }
+        assert!(html.contains("AB.showQueue();"), "{path}: the page script follows site.js");
+        assert_eq!(prose_in(&html), Vec::<String>::new(), "{path}");
     }
 }

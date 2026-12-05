@@ -81,6 +81,9 @@
 .ld-table tr.me td { background: var(--c-rule); }
 .ld-table tr.me .ld-rank { color: var(--c-accent); }
 .ld-table .ld-who { font-weight: 600; }
+/* Latest sets: the winner in full text, the loser quiet. */
+.ld-table .ld-win { font-weight: 600; color: var(--c-text); }
+.ld-table .ld-lose { color: var(--c-text-2); }
 .ld-table .ld-go { font: 600 12px var(--f-sans); color: var(--c-text-2); white-space: nowrap; }
 .ld-table .ld-go:hover { color: var(--c-text); }
 .ld-table .spark { display: block; }

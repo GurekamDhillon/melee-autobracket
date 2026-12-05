@@ -35,24 +35,28 @@ pub async fn current(
     .bind(season)
     .fetch_optional(&mut *conn)
     .await?;
-    let params = cfg.glicko();
     Ok(match row {
         None => Current {
-            rating: params.initial(),
+            rating: cfg.glicko().initial(),
             sets: 0,
             wins: 0,
             losses: 0,
         },
-        Some((rating, rd, vol, sets, wins, losses, rated_at)) => {
-            let periods = (now - rated_at).max(0) as f64 / (cfg.period_days * 86_400.0);
-            Current {
-                rating: glicko::idle(Rating { rating, rd, vol }, periods, &params),
-                sets,
-                wins,
-                losses,
-            }
-        }
+        Some(row) => from_row(cfg, row, now),
     })
+}
+
+/// A `ladder_ratings` row `(rating, rd, vol, sets, wins, losses, rated_at)` as of `now`, its
+/// idle periods applied.
+pub fn from_row(cfg: &LadderConfig, row: (f64, f64, f64, i64, i64, i64, i64), now: i64) -> Current {
+    let (rating, rd, vol, sets, wins, losses, rated_at) = row;
+    let periods = (now - rated_at).max(0) as f64 / (cfg.period_days * 86_400.0);
+    Current {
+        rating: glicko::idle(Rating { rating, rd, vol }, periods, &cfg.glicko()),
+        sets,
+        wins,
+        losses,
+    }
 }
 
 /// Ends set `set_id` with side a (`a_won`) or b as the winner, rates both players and queues

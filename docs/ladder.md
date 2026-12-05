@@ -142,12 +142,12 @@ account's Spectator ID. Its **Spectate Remote Control** feature (Launcher settin
 |---|---|---|---|
 | GET | `/ladder`, `/ladder/queue`, `/ladder/players/{id}`, `/ladder/sets/{id}` | public | pages |
 | GET | `/ladder/api/on` | public | 204 while the ladder is on (the top bar's QUEUE button) |
-| GET | `/ladder/api/leaderboard` | public | season, finished sets, players queued, rated players (each with last 10, rating trend, last change), latest sets |
-| GET | `/ladder/api/players/{account}` | public | rating, rank, last change, the season's rating line, history, recent sets (each with change, recap `share_id`, win% line) |
-| GET | `/ladder/api/sets/{id}` | public | set (each player's rating before/after and recap `share_id`) and every game with state, reason, client, replay hash |
+| GET | `/ladder/api/leaderboard` | public | season, players, finished sets, players queued, the top 200 rated players plus the signed-in viewer's row (each with rank, last 10, rating trend, last change), latest sets |
+| GET | `/ladder/api/players/{account}` | public | rating, rank, last change, the season's rating line, history, recent sets (each with change and win% line; the recap `share_id` only for the player themselves, signed in) |
+| GET | `/ladder/api/sets/{id}` | public | set (each player's rating before/after; the signed-in viewer's own recap `share_id`, never the opponent's) and every game with state, reason, client, replay hash |
 | GET | `/ladder/api/me` | signed in | membership, code, proven, Spectator ID, queue status |
-| POST | `/ladder/api/link` `{"code"}` | signed-in member | 204; 400 bad code; 403 not a member; 409 code taken or in a set |
-| GET/POST/DELETE | `/ladder/api/queue` | signed in | status / join (204, 403, 409) / leave |
+| POST | `/ladder/api/link` `{"code"}` | signed-in member | 204; refusals carry `code`: 400 `bad_code`; 403 `not_member`; 409 `code_in_use` or `in_set` (+`set_id`) |
+| GET/POST/DELETE | `/ladder/api/queue` | signed in | status / join (204; refusals carry `code`: 403 `not_member`, 409 `no_code`, `in_set` (+`set_id`), `cooldown` (+`until`)) / leave |
 | POST | `/ladder/api/admin/sets/{id}/resolve` `{"outcome": "a"\|"b"\|"void"}` | organiser | 204 |
 | POST | `/ladder/api/admin/seasons` `{"name"}` | organiser | `{"id"}` |
 | POST | `/hooks/zitadel/idp-intent`, `/hooks/zitadel/token` | Zitadel (signed) | spec section 4 |

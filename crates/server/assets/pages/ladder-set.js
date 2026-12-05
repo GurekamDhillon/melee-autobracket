@@ -105,5 +105,5 @@
     }
     $("ld-side").append(playerBox(you, s.winner === you.account_id), playerBox(them, s.winner === them.account_id));
     $("main").removeAttribute("aria-busy");
-  }).catch((e) => setNotice("status", "Error " + (e.status || e.message)));
+  }).catch((e) => setNotice("status", "Error " + (e.status || "–")));
 })();
