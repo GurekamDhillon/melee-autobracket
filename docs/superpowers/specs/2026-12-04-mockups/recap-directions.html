@@ -1,0 +1,74 @@
+<h2>Set recap: three directions for the look</h2>
+<p class="subtitle">The same moment (you just won a set 2–1), shown as the first card of a recap. Every recap has a <b>Story / Table</b> switch at the top. Click the one that feels closest; it doesn't have to be perfect.</p>
+
+<div class="cards">
+
+  <!-- A: Broadcast -->
+  <div class="card" data-choice="broadcast" onclick="toggleSelect(this)">
+    <div class="card-image" style="background:#0b0d12;padding:18px;display:flex;justify-content:center">
+      <div style="width:240px;height:420px;background:linear-gradient(160deg,#11151f 0%,#0b0d12 70%);border:1px solid #1e2533;border-radius:14px;position:relative;overflow:hidden;font-family:'Barlow Condensed','Arial Narrow',sans-serif;color:#e9edf5">
+        <div style="display:flex;gap:6px;padding:10px 12px">
+          <span style="flex:1;height:3px;background:#e9edf5;border-radius:2px"></span><span style="flex:1;height:3px;background:#2a3142;border-radius:2px"></span><span style="flex:1;height:3px;background:#2a3142;border-radius:2px"></span><span style="flex:1;height:3px;background:#2a3142;border-radius:2px"></span>
+        </div>
+        <div style="display:flex;justify-content:center;margin:2px 0 0"><span style="font:600 10px system-ui;letter-spacing:.08em;background:#1a2030;border-radius:20px;padding:3px 3px"><span style="background:#e9edf5;color:#0b0d12;border-radius:20px;padding:2px 9px">STORY</span><span style="padding:2px 9px;color:#8a93a6">TABLE</span></span></div>
+        <div style="padding:26px 18px 0">
+          <div style="font:600 11px system-ui;letter-spacing:.18em;color:#ff5a36">SET COMPLETE</div>
+          <div style="font-size:64px;font-weight:700;line-height:.9;margin-top:8px">WON<br>2–1</div>
+          <div style="font:400 13px system-ui;color:#8a93a6;margin-top:10px">Ladder · Season 1 · Battlefield, PS, YS</div>
+        </div>
+        <div style="position:absolute;left:0;right:0;bottom:0;padding:14px 18px;background:#ff5a36;color:#0b0d12">
+          <div style="font:600 10px system-ui;letter-spacing:.14em">RATING</div>
+          <div style="font-size:34px;font-weight:700;line-height:1">1642 <span style="font-size:22px">+18</span></div>
+        </div>
+      </div>
+    </div>
+    <div class="card-body"><h3>A · Broadcast</h3><p>Esports TV feel: condensed type, one hot accent, big blunt numbers. Loud but disciplined.</p></div>
+  </div>
+
+  <!-- B: Editorial -->
+  <div class="card" data-choice="editorial" onclick="toggleSelect(this)">
+    <div class="card-image" style="background:#ece7dc;padding:18px;display:flex;justify-content:center">
+      <div style="width:240px;height:420px;background:#f6f2ea;border:1px solid #d8d0c0;border-radius:14px;position:relative;overflow:hidden;color:#16140f">
+        <div style="display:flex;gap:6px;padding:10px 12px">
+          <span style="flex:1;height:2px;background:#16140f"></span><span style="flex:1;height:2px;background:#cfc6b4"></span><span style="flex:1;height:2px;background:#cfc6b4"></span><span style="flex:1;height:2px;background:#cfc6b4"></span>
+        </div>
+        <div style="display:flex;justify-content:center"><span style="font:500 10px system-ui;letter-spacing:.06em;border:1px solid #16140f;border-radius:20px;overflow:hidden"><span style="background:#16140f;color:#f6f2ea;padding:2px 9px;display:inline-block">Story</span><span style="padding:2px 9px;display:inline-block">Table</span></span></div>
+        <div style="padding:30px 20px 0">
+          <div style="font:italic 400 14px Georgia,serif;color:#6b6457">Tuesday night, Season 1</div>
+          <div style="font:400 76px/0.9 Georgia,serif;margin-top:10px">2–1</div>
+          <div style="font:400 19px/1.25 Georgia,serif;margin-top:14px">You dropped game one, then took the set at <i>4% to win</i>.</div>
+        </div>
+        <div style="position:absolute;left:20px;right:20px;bottom:18px;border-top:1px solid #16140f;padding-top:8px;display:flex;justify-content:space-between;font:500 12px system-ui">
+          <span>Rating 1642</span><span>+18</span>
+        </div>
+      </div>
+    </div>
+    <div class="card-body"><h3>B · Editorial</h3><p>Magazine feel: serif headlines, paper tones, one sentence of story per card. Calm and grown-up.</p></div>
+  </div>
+
+  <!-- C: Signal -->
+  <div class="card" data-choice="signal" onclick="toggleSelect(this)">
+    <div class="card-image" style="background:#050607;padding:18px;display:flex;justify-content:center">
+      <div style="width:240px;height:420px;background:#0a0c0e;border:1px solid #1b1f24;border-radius:14px;position:relative;overflow:hidden;color:#d9dee5;font-family:ui-monospace,Consolas,monospace">
+        <div style="display:flex;gap:6px;padding:10px 12px">
+          <span style="flex:1;height:2px;background:#7cf0c4"></span><span style="flex:1;height:2px;background:#22272e"></span><span style="flex:1;height:2px;background:#22272e"></span><span style="flex:1;height:2px;background:#22272e"></span>
+        </div>
+        <div style="display:flex;justify-content:center"><span style="font-size:10px;border:1px solid #2a3038;border-radius:6px;overflow:hidden"><span style="background:#7cf0c4;color:#0a0c0e;padding:2px 8px;display:inline-block">story</span><span style="padding:2px 8px;display:inline-block;color:#6b7480">table</span></span></div>
+        <div style="padding:22px 16px 0">
+          <div style="font-size:10px;color:#6b7480;letter-spacing:.1em">WIN PROBABILITY · GAME 3</div>
+          <svg viewBox="0 0 208 120" style="width:208px;height:120px;margin-top:8px">
+            <line x1="0" y1="60" x2="208" y2="60" stroke="#22272e" stroke-dasharray="3 3"/>
+            <polyline fill="none" stroke="#7cf0c4" stroke-width="2" points="0,60 20,55 38,70 55,82 72,95 88,108 100,114 112,100 126,78 140,64 158,48 176,30 192,18 208,6"/>
+            <circle cx="100" cy="114" r="4" fill="#ff5a6e"/>
+          </svg>
+          <div style="font-size:11px;color:#ff5a6e;margin-top:2px">▲ 4% · down 2 stocks</div>
+          <div style="font:600 30px/1.05 system-ui;margin-top:16px;color:#fff">The comeback.</div>
+          <div style="font-size:11px;color:#6b7480;margin-top:6px">tap to watch the clip ▸</div>
+        </div>
+        <div style="position:absolute;left:16px;right:16px;bottom:14px;display:flex;justify-content:space-between;font-size:12px"><span style="color:#6b7480">rating</span><span>1642 <span style="color:#7cf0c4">+18</span></span></div>
+      </div>
+    </div>
+    <div class="card-body"><h3>C · Signal</h3><p>Data-native: dark, monospace details, the win% line as the hero. Shows off what only our engine can measure.</p></div>
+  </div>
+
+</div>

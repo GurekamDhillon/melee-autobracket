@@ -1,0 +1,78 @@
+<h2>Signal's data, Broadcast's punch: two blends</h2>
+<p class="subtitle">Each blend shows two cards from the same set recap: the opening card, then "the comeback". Click the blend that feels more right.</p>
+
+<div class="cards">
+
+  <!-- H1: Signal-led -->
+  <div class="card" data-choice="signal-led" onclick="toggleSelect(this)">
+    <div class="card-image" style="background:#050607;padding:16px;display:flex;gap:12px;justify-content:center">
+
+      <div style="width:200px;height:360px;background:#0a0c0e;border:1px solid #1b1f24;border-radius:12px;position:relative;overflow:hidden;color:#e9edf5">
+        <div style="display:flex;gap:5px;padding:9px 10px"><span style="flex:1;height:2px;background:#ff5a36"></span><span style="flex:1;height:2px;background:#22272e"></span><span style="flex:1;height:2px;background:#22272e"></span><span style="flex:1;height:2px;background:#22272e"></span></div>
+        <div style="padding:16px 14px 0">
+          <div style="font:600 9px ui-monospace,Consolas,monospace;letter-spacing:.14em;color:#6b7480">SET · LADDER S1</div>
+          <div style="font:700 58px/.9 'Barlow Condensed','Arial Narrow',sans-serif;margin-top:8px">WON<br>2–1</div>
+          <svg viewBox="0 0 172 54" style="width:172px;height:54px;margin-top:12px">
+            <polyline fill="none" stroke="#3a4250" stroke-width="1.5" points="0,27 20,35 40,44 57,50 58,27 80,20 100,30 115,14 116,27 135,40 150,49 160,30 172,4"/>
+            <circle cx="150" cy="49" r="3" fill="#ff5a36"/>
+          </svg>
+          <div style="font:400 9px ui-monospace,Consolas,monospace;color:#6b7480">win% across all 3 games</div>
+        </div>
+        <div style="position:absolute;left:0;right:0;bottom:0;padding:10px 14px;background:#ff5a36;color:#0a0c0e;display:flex;justify-content:space-between;align-items:baseline">
+          <span style="font:700 26px/1 'Barlow Condensed','Arial Narrow',sans-serif">1642</span><span style="font:700 18px 'Barlow Condensed','Arial Narrow',sans-serif">+18</span>
+        </div>
+      </div>
+
+      <div style="width:200px;height:360px;background:#0a0c0e;border:1px solid #1b1f24;border-radius:12px;position:relative;overflow:hidden;color:#e9edf5">
+        <div style="display:flex;gap:5px;padding:9px 10px"><span style="flex:1;height:2px;background:#ff5a36"></span><span style="flex:1;height:2px;background:#ff5a36"></span><span style="flex:1;height:2px;background:#22272e"></span><span style="flex:1;height:2px;background:#22272e"></span></div>
+        <div style="padding:16px 14px 0">
+          <div style="font:600 9px ui-monospace,Consolas,monospace;letter-spacing:.14em;color:#6b7480">GAME 3 · WIN PROBABILITY</div>
+          <svg viewBox="0 0 172 110" style="width:172px;height:110px;margin-top:8px">
+            <line x1="0" y1="55" x2="172" y2="55" stroke="#22272e" stroke-dasharray="3 3"/>
+            <polyline fill="none" stroke="#e9edf5" stroke-width="2" points="0,55 18,60 34,72 50,86 66,98 82,104 96,92 110,72 124,58 140,42 156,24 172,8"/>
+            <circle cx="82" cy="104" r="4" fill="#ff5a36"/>
+          </svg>
+          <div style="font:400 10px ui-monospace,Consolas,monospace;color:#ff5a36">4% · down 2 stocks</div>
+          <div style="font:700 36px/.95 'Barlow Condensed','Arial Narrow',sans-serif;margin-top:12px">THE<br>COMEBACK</div>
+        </div>
+        <div style="position:absolute;left:14px;right:14px;bottom:12px;height:56px;border-radius:8px;background:repeating-linear-gradient(135deg,#151a21 0 8px,#11151b 8px 16px);display:flex;align-items:center;justify-content:center;font:600 10px system-ui;letter-spacing:.1em;color:#8a93a6">▶ CLIP · 0:09</div>
+      </div>
+
+    </div>
+    <div class="card-body"><h3>1 · Signal-led</h3><p>Dark and data-first, with the win% line on every card. Broadcast's narrow bold type and one orange accent bring the punch.</p></div>
+  </div>
+
+  <!-- H2: Broadcast-led -->
+  <div class="card" data-choice="broadcast-led" onclick="toggleSelect(this)">
+    <div class="card-image" style="background:#0b0d12;padding:16px;display:flex;gap:12px;justify-content:center">
+
+      <div style="width:200px;height:360px;background:#ff5a36;border-radius:12px;position:relative;overflow:hidden;color:#0b0d12">
+        <div style="display:flex;gap:5px;padding:9px 10px"><span style="flex:1;height:3px;background:#0b0d12"></span><span style="flex:1;height:3px;background:#ff8f75"></span><span style="flex:1;height:3px;background:#ff8f75"></span><span style="flex:1;height:3px;background:#ff8f75"></span></div>
+        <div style="padding:18px 14px 0">
+          <div style="font:700 10px system-ui;letter-spacing:.18em">SET COMPLETE</div>
+          <div style="font:700 74px/.85 'Barlow Condensed','Arial Narrow',sans-serif;margin-top:8px">WON<br>2–1</div>
+        </div>
+        <div style="position:absolute;left:0;right:0;bottom:0;padding:12px 14px;background:#0b0d12;color:#e9edf5">
+          <div style="font:600 9px system-ui;letter-spacing:.14em;color:#8a93a6">RATING</div>
+          <div style="font:700 30px/1 'Barlow Condensed','Arial Narrow',sans-serif">1642 <span style="color:#ff5a36">+18</span></div>
+        </div>
+      </div>
+
+      <div style="width:200px;height:360px;background:#0b0d12;border:1px solid #1e2533;border-radius:12px;position:relative;overflow:hidden;color:#e9edf5">
+        <div style="display:flex;gap:5px;padding:9px 10px"><span style="flex:1;height:3px;background:#e9edf5"></span><span style="flex:1;height:3px;background:#e9edf5"></span><span style="flex:1;height:3px;background:#2a3142"></span><span style="flex:1;height:3px;background:#2a3142"></span></div>
+        <div style="padding:18px 14px 0">
+          <div style="font:700 10px system-ui;letter-spacing:.18em;color:#ff5a36">THE COMEBACK</div>
+          <div style="font:700 64px/.85 'Barlow Condensed','Arial Narrow',sans-serif;margin-top:8px">4%</div>
+          <div style="font:400 12px system-ui;color:#8a93a6;margin-top:6px">chance to win, down 2 stocks in game 3</div>
+          <svg viewBox="0 0 172 60" style="width:172px;height:60px;margin-top:12px">
+            <polyline fill="none" stroke="#ff5a36" stroke-width="3" points="0,20 22,28 44,40 66,54 80,57 96,46 114,32 134,20 154,10 172,3"/>
+          </svg>
+        </div>
+        <div style="position:absolute;left:14px;right:14px;bottom:12px;height:56px;border-radius:8px;background:repeating-linear-gradient(135deg,#161b26 0 8px,#11151f 8px 16px);display:flex;align-items:center;justify-content:center;font:700 11px system-ui;letter-spacing:.12em">▶ WATCH IT</div>
+      </div>
+
+    </div>
+    <div class="card-body"><h3>2 · Broadcast-led</h3><p>Loud covers in full orange, giant numbers, and the data as supporting cast: the chart backs up the headline instead of leading.</p></div>
+  </div>
+
+</div>
