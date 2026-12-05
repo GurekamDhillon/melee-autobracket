@@ -527,9 +527,10 @@ pub(crate) fn escape_attr(s: &str) -> String {
     out
 }
 
-/// `GET /`: the landing page.
-pub async fn home() -> Response {
-    page("home")
+/// `GET /`: the landing page, with the art pack's manifest when one is configured (the latest
+/// set's portraits and stock icons).
+pub async fn home(State(state): State<AppState>) -> Response {
+    crate::art::with_art(&state, page("home")).await
 }
 
 /// `GET /events/{id}`: the bracket page; 404 unless the event exists. The id must be written

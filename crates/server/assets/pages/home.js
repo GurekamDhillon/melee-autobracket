@@ -9,8 +9,8 @@
     return;
   }
   const POLL_MS = 10000;
-  const { el, getJson, setNotice, liveSetLines, nextUp, knownTime, eventHref, spark, stat, signed, errorLabel,
-    shortWhen, statusTag } = AB;
+  const { el, getJson, setNotice, liveSetLines, nextUp, knownTime, eventHref, stat, signed, errorLabel,
+    shortWhen, statusTag, charName, stageName, art, creditIfArt } = AB;
   const $ = (id) => document.getElementById(id);
   const dash = "–";
   let drawnKey = "";
@@ -46,7 +46,8 @@
     const meId = me && typeof me.account_id === "number" ? me.account_id : null;
     const mine = meId !== null && board ? await maybe("/ladder/api/players/" + meId) : null;
     const streamed = new Set((Array.isArray(live) ? live : []).filter((g) => !g.ended).map((g) => g.event_id + "/" + g.set_id));
-    return { events, running, board, meId, mine, streamed };
+    const latest = meId === null ? await latestDetail(board) : null;
+    return { events, running, board, meId, mine, streamed, latest };
   }
 
   // ---- shared pieces --------------------------------------------------------------------------
@@ -82,37 +83,156 @@
 
   // ---- signed out: the pitch ------------------------------------------------------------------
 
-  function heroCard(board) {
+  // The latest set as a broadcast card: the winner's portrait bleeding off the left, the loser
+  // greyed on the right past a glowing cut, the score between them, slanted name plates and the
+  // games. Portraits and stock icons come from the art pack; without one (or for a picture that
+  // fails), the characters' names stand in as type. Drawn again only when the set changes, so the
+  // entrance plays once.
+  let heroKey = "";
+  let setCache = null;
+
+  // The set's detail (games, ratings), fetched once per set: a finished set does not change.
+  async function latestDetail(board) {
+    const recent = board && Array.isArray(board.recent) ? board.recent[0] : null;
+    if (!recent) return null;
+    if (!setCache || setCache.id !== recent.id) {
+      const detail = await maybe("/ladder/api/sets/" + encodeURIComponent(recent.id));
+      setCache = { id: recent.id, detail };
+    }
+    return setCache.detail;
+  }
+
+  function charOf(main) {
+    return Array.isArray(main) ? charName(main[0]) : null;
+  }
+
+  // A side's backdrop: the portrait when the pack has it, else the character's name as type.
+  function bcSide(p, cls) {
+    const side = el("div", "bc-side " + cls);
+    const name = charOf(p.main);
+    side.append(el("span", "bc-type", name || p.name));
+    const pic = art(p.main, "css", "bc-pic");
+    if (pic) {
+      pic.alt = name ? p.name + " · " + name : p.name;
+      pic.addEventListener("error", () => {
+        pic.remove();
+        side.classList.remove("bc-art");
+      });
+      side.classList.add("bc-art");
+      side.prepend(pic);
+    }
+    return side;
+  }
+
+  function bcPlate(p, cls, won) {
+    const plate = el("div", "bc-plate " + cls);
+    const tag = playerLink(p, "");
+    tag.className = "tag";
+    tag.append(el("i", null, p.name));
+    const sub = el("div", "sub");
+    const bits = [];
+    const name = charOf(p.main);
+    if (name) bits.push(el("span", null, name));
+    if (typeof p.rating_after === "number") {
+      bits.push(el("span", "num", String(Math.round(p.rating_after))));
+      if (typeof p.rating_before === "number") {
+        const d = Math.round(p.rating_after) - Math.round(p.rating_before);
+        bits.push(el("span", "num" + (won && d > 0 ? " bc-up" : ""), signed(d)));
+      }
+    }
+    // The loser's plate reads from the right edge in.
+    sub.append(...(won ? bits : bits.reverse()).map((b) => {
+      const w = el("span", "bc-un");
+      w.append(b);
+      return w;
+    }));
+    plate.append(tag);
+    if (bits.length) plate.append(sub);
+    return plate;
+  }
+
+  // One game in the strip: its number, W or L for the set's winner, the stage, and the game
+  // winner's stocks left (icons from the pack, else slanted pips).
+  function bcGame(g, wIdx) {
+    const won = g.winner === wIdx;
+    const li = el("li", won ? null : "lost");
+    const left = g.winner === 0 ? g.stocks_a : g.stocks_b;
+    const main = g.winner === 0 ? [g.char_a, g.costume_a] : [g.char_b, g.costume_b];
+    li.append(el("span", "g num", "G" + (g.game_no || "")), el("span", "wl", won ? "W" : "L"),
+      el("span", "stage", stageName(g.stage)));
+    const st = el("span", "st");
+    const n = typeof left === "number" ? Math.max(0, Math.min(left, 4)) : 0;
+    if (n) {
+      st.setAttribute("role", "img");
+      st.setAttribute("aria-label", charName(main[0]) + " · " + n);
+    }
+    for (let i = 0; i < n; i++) {
+      const icon = art(main, "stock", "bc-stock");
+      if (icon) {
+        icon.addEventListener("error", () => icon.replaceWith(el("i", "bc-pip")));
+        st.append(icon);
+      } else {
+        st.append(el("i", "bc-pip"));
+      }
+    }
+    li.append(st);
+    return li;
+  }
+
+  function heroCard(board, detail) {
     const card = $("hero-card");
     const recent = board && Array.isArray(board.recent) ? board.recent[0] : null;
+    const key = JSON.stringify([recent, detail, !!AB.ART]);
+    if (key === heroKey) return;
+    heroKey = key;
     if (!recent) {
       card.replaceChildren(el("div", "t-label", "Latest set"), el("div", "ld-num ld-n52", dash));
+      card.className = "ld-box ld-hero-card";
       return;
     }
+    card.className = "ld-hero-card bc-host";
+    // The detail's sides carry ratings and mains; the board's carry the (possibly anonymised) names.
+    const sideA = Object.assign({}, detail && detail.a, recent.a);
+    const sideB = Object.assign({}, detail && detail.b, recent.b);
+    if (!sideA.main && detail && detail.a) sideA.main = detail.a.main;
+    if (!sideB.main && detail && detail.b) sideB.main = detail.b.main;
     const aWon = recent.winner === recent.a.account_id;
-    const [w, l] = aWon ? [recent.a, recent.b] : [recent.b, recent.a];
-    const head = el("div", "ld-row");
-    head.append(el("span", "t-label", "Latest set · #" + recent.id), el("span", "t-label", "Season · " + board.season));
-    const score = el("div", "ld-row");
-    score.append(el("span", "ld-num ld-hero-score", Math.max(...recent.wins) + "–" + Math.min(...recent.wins)));
-    const names = el("div", "ld-hero-names");
-    const win = el("span", "ld-win");
-    win.append(playerLink(w));
-    const lose = el("span", "ld-lose");
-    lose.append(playerLink(l));
-    names.append(win, el("span", "t-2 ld-vs-word", "vs"), lose);
-    card.replaceChildren(head, score, names);
-    const row = (board.players || []).find((p) => p.account_id === w.account_id);
-    if (row && row.trend && row.trend.length > 1) {
-      card.append(spark(row.trend, { width: 480, height: 110, color: "#e9edf5", stroke: 2.5, dot: true, label: "Rating · last 10" }));
-      const facts = el("dl", "ld-facts");
-      facts.append(stat("Rating", String(Math.round(row.rating))), stat("Last 10", row.last10[0] + "–" + row.last10[1]));
-      card.append(facts);
+    const [w, l] = aWon ? [sideA, sideB] : [sideB, sideA];
+    const wIdx = aWon ? 0 : 1;
+
+    const bc = el("article", "bc");
+    bc.append(bcSide(w, "bc-w"), bcSide(l, "bc-l"), el("div", "bc-cut"));
+    const stage = el("div", "bc-stage");
+    const top = el("div", "bc-top");
+    const topTag = el("span");
+    const topIn = el("i", null, "Latest set ");
+    topIn.append(el("em", "num", "#" + recent.id));
+    topTag.append(topIn);
+    top.append(topTag);
+    const hi = Math.max(...recent.wins), lo = Math.min(...recent.wins);
+    const score = el("div", "bc-score");
+    score.setAttribute("role", "img");
+    score.setAttribute("aria-label", hi + "–" + lo);
+    score.append(el("b", "w", String(hi)), el("b", "l", String(lo)));
+    stage.append(top, score, bcPlate(w, "bc-pw", true), bcPlate(l, "bc-pl", false));
+    bc.append(stage);
+
+    const strip = el("div", "bc-games");
+    const games = detail && Array.isArray(detail.games)
+      ? detail.games.filter((g) => g.state === "counted" && (g.winner === 0 || g.winner === 1))
+      : [];
+    if (games.length) {
+      const ol = el("ol");
+      ol.append(...games.map((g) => bcGame(g, wIdx)));
+      strip.append(ol);
     }
-    const go = el("div", "ld-actions");
-    go.append(link("Set ▸", "/ladder/sets/" + encodeURIComponent(recent.id), "btn"));
+    const go = el("div", "bc-go");
+    go.append(link("Set ▸", "/ladder/sets/" + encodeURIComponent(recent.id), "btn btn-accent"));
     if (recent.recap) go.append(link("Recap ▸", recent.recap, "btn"));
-    card.append(go);
+    strip.append(go);
+    bc.append(strip);
+    card.replaceChildren(bc);
+    creditIfArt(card);
   }
 
   function tile(label, value, go, href) {
@@ -133,7 +253,7 @@
     } else {
       actions.append(link("Brackets ▸", "/schedule", "btn btn-accent"));
     }
-    heroCard(board);
+    heroCard(board, d.latest);
     const next = nextUp(events);
     const tiles = [tile("Live now", liveCount(running) + (liveCount(running) === 1 ? " set" : " sets"), "Watch ▸", "/stream")];
     if (board) tiles.push(tile("Ladder · " + board.season, board.total + " players", "Rankings ▸", "/ladder"));
@@ -259,7 +379,7 @@
     try {
       const d = await load();
       // Nothing new since the last drawing (within the minute, so relative times keep up).
-      const key = JSON.stringify([d.events, d.running, d.board, d.meId, d.mine, [...d.streamed], Math.floor(Date.now() / 60000)]);
+      const key = JSON.stringify([d.events, d.running, d.board, d.meId, d.mine, d.latest, [...d.streamed], Math.floor(Date.now() / 60000)]);
       if (key === drawnKey) return;
       drawnKey = key;
       setNotice("status", "");

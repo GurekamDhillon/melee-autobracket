@@ -1257,7 +1257,7 @@ a.tag:hover, a.tag:focus-visible, a.champ-tag:hover, a.champ-tag:focus-visible {
 .ld-table .status.running::before { background: var(--c-accent); }
 
 /* ---- home, signed out: the pitch (the three things the site does, the latest set, the queue) ---- */
-.ld-hero { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 64px; align-items: center; padding: 48px 0 40px; }
+.ld-hero { display: grid; grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr); gap: 56px; align-items: center; padding: 48px 0 40px; }
 .ld-hero-big { display: flex; flex-direction: column; margin: 12px 0 0; font-size: 92px; line-height: 0.9; }
 .ld-hero-big span:last-child { color: var(--c-accent); }
 .ld-hero .ld-actions { margin-top: 28px; }
@@ -1384,4 +1384,146 @@ img.ab-css { display: block; width: 100%; max-width: 200px; height: auto; aspect
 @media (max-width: 640px) {
   .ab-hero-side { flex-basis: 140px; }
   img.ab-css { max-width: 140px; }
+}
+
+/* ---- home: the latest set as a broadcast card (direction A). The winner's portrait bleeds off
+   the left in the accent's glow, the loser greys out past a glowing cut, the score sits slanted
+   between them. Sized to its column (container units), so the hero's two columns and a phone
+   both get the full composition. Without art the characters' names stand in as type. ---- */
+.bc-host { container-type: inline-size; min-width: 0; }
+.ld-hero-card.bc-host { padding: 0; border-radius: 0; background: none; border: 0; }
+.bc {
+  --bc-deep: var(--p1-face);
+  --bc-glow: rgba(255, 90, 54, 0.55);
+  --bc-shade: rgba(6, 8, 10, 0.82);
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  display: grid;
+  grid-template-rows: 304px auto;
+  border-radius: 6px;
+  background:
+    linear-gradient(100deg, rgba(255, 90, 54, 0.22) 0%, rgba(255, 90, 54, 0) 38%),
+    repeating-linear-gradient(115deg, rgba(255, 255, 255, 0.025) 0 2px, transparent 2px 14px),
+    linear-gradient(180deg, #14181e, var(--c-bg));
+  box-shadow: inset 0 0 0 1px var(--c-rule);
+}
+.bc-side { position: absolute; top: 0; bottom: 0; width: 44%; z-index: 0; overflow: hidden; }
+.bc-w { left: 0; clip-path: polygon(0 0, 100% 0, 78% 100%, 0 100%); }
+.bc-l { right: 0; clip-path: polygon(22% 0, 100% 0, 100% 100%, 0 100%); }
+.bc-side::after { content: ""; position: absolute; inset: 0; }
+.bc-w::after { background: linear-gradient(90deg, transparent 55%, rgba(10, 12, 14, 0.9)), linear-gradient(0deg, rgba(10, 12, 14, 0.85), transparent 45%); }
+.bc-l::after { background: linear-gradient(270deg, transparent 55%, rgba(10, 12, 14, 0.92)), linear-gradient(0deg, rgba(10, 12, 14, 0.9), transparent 45%); }
+img.bc-pic { position: absolute; top: -8%; height: 150%; width: auto; max-width: none; }
+.bc-w img.bc-pic { left: -6%; filter: drop-shadow(0 0 40px var(--bc-glow)); }
+.bc-l img.bc-pic { right: -10%; transform: scaleX(-1); filter: grayscale(0.85) brightness(0.5) contrast(1.1); }
+/* No art: the character's name, huge, in the picture's place. */
+.bc-type {
+  position: absolute;
+  top: 6%;
+  width: min-content;
+  font: 700 clamp(84px, 17cqi, 176px)/0.8 var(--f-display);
+  text-transform: uppercase;
+  letter-spacing: -0.01em;
+  white-space: normal;
+  overflow-wrap: normal;
+  color: transparent;
+  pointer-events: none;
+}
+.bc-w .bc-type {
+  left: -3%;
+  background: linear-gradient(180deg, rgba(255, 90, 54, 0.7), rgba(255, 90, 54, 0.12) 85%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  filter: drop-shadow(0 0 28px rgba(255, 90, 54, 0.35));
+}
+.bc-l .bc-type { right: -3%; text-align: right; -webkit-text-stroke: 1.5px rgba(138, 147, 166, 0.3); }
+.bc-art .bc-type { display: none; }
+.bc-cut {
+  position: absolute;
+  z-index: 1;
+  top: -10%;
+  bottom: -10%;
+  left: 50%;
+  width: 6px;
+  background: var(--c-accent);
+  transform: translateX(-50%) skewX(-14deg);
+  box-shadow: 0 0 24px 2px rgba(255, 90, 54, 0.7);
+}
+.bc-stage { position: relative; z-index: 3; grid-row: 1; min-width: 0; }
+.bc-top { position: absolute; top: 18px; left: 0; right: 0; display: flex; justify-content: center; }
+.bc-top span { font: 700 18px/1 var(--f-display); letter-spacing: 0.06em; background: var(--c-text); color: var(--c-bg); padding: 6px 16px 5px; transform: skewX(-14deg); }
+.bc-top i { display: inline-block; font-style: normal; transform: skewX(14deg); }
+.bc-top em { font-style: normal; color: var(--bc-deep); margin-left: 4px; }
+.bc .num { font-family: var(--f-mono); font-variant-ligatures: none; font-variant-numeric: tabular-nums; }
+.bc-top em.num { font: inherit; }
+.bc-score { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: clamp(22px, 4cqi, 46px); pointer-events: none; }
+.bc-score b { font: italic 700 clamp(120px, 24cqi, 220px)/0.8 var(--f-display); transform: skewX(-8deg); letter-spacing: -0.02em; }
+.bc-score .w { color: var(--c-text); text-shadow: 0 0 40px rgba(255, 90, 54, 0.8), 0 6px 0 var(--bc-deep); }
+.bc-score .l { color: transparent; -webkit-text-stroke: 2px rgba(233, 237, 245, 0.45); }
+.bc-plate { position: absolute; bottom: 18px; display: flex; flex-direction: column; gap: 4px; max-width: 46%; }
+.bc-pw { left: 28px; align-items: flex-start; }
+.bc-pl { right: 28px; align-items: flex-end; }
+.bc-plate .tag { display: block; max-width: 100%; font: 700 clamp(24px, 4.2cqi, 40px)/1 var(--f-display); text-transform: uppercase; padding: 6px 22px 4px; transform: skewX(-14deg); text-decoration: none; transition: filter var(--m-hover); }
+.bc-plate .tag > i { display: block; font-style: normal; transform: skewX(14deg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bc-plate .tag:hover { filter: brightness(1.12); }
+.bc-plate .tag:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+.bc-pw .tag { background: var(--c-accent); color: #fff; box-shadow: 0 8px 30px rgba(255, 90, 54, 0.35); }
+.bc-pl .tag { background: rgba(233, 237, 245, 0.08); color: var(--c-text-2); box-shadow: inset 0 0 0 1px var(--c-line); }
+.bc-plate .sub { display: flex; gap: 12px; align-items: center; font-size: 14px; color: var(--c-text); padding: 5px 22px; background: var(--bc-shade); transform: skewX(-14deg); }
+.bc-un { display: inline-block; transform: skewX(14deg); }
+.bc-up { color: var(--c-accent); font-weight: 500; }
+.bc-games { position: relative; z-index: 3; grid-row: 2; display: flex; align-items: center; justify-content: space-between; gap: 12px 20px; min-height: 56px; padding: 10px 28px; background: var(--bc-shade); border-top: 1px solid var(--c-rule); backdrop-filter: blur(6px); }
+.bc-games ol { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px 26px; min-width: 0; }
+.bc-games li { display: flex; align-items: center; gap: 8px; color: var(--c-text-2); font-size: 13px; }
+.bc-games .g { font: 500 13px var(--f-mono); color: var(--c-muted); }
+.bc-games .wl { font: 700 15px var(--f-display); width: 14px; color: var(--c-accent); }
+.bc-games li.lost .wl { color: var(--c-muted); }
+.bc-games .st { display: flex; align-items: center; gap: 2px; }
+img.bc-stock { width: 18px; height: 18px; object-fit: contain; }
+.bc-games li.lost img.bc-stock { filter: grayscale(1) brightness(0.6); }
+.bc-pip { display: block; width: 7px; height: 14px; margin-right: 2px; background: var(--c-accent); transform: skewX(-14deg); }
+.bc-games li.lost .bc-pip { background: var(--c-chart); }
+.bc-go { display: flex; gap: 8px; margin-left: auto; }
+.bc-go .btn { background-color: rgba(10, 12, 14, 0.6); }
+.bc-go .btn-accent { background-color: var(--c-accent); }
+.bc-host > .ab-credit { margin-top: 10px; }
+/* The sheen: one pass across on hover or keyboard focus. */
+.bc::after { content: ""; position: absolute; z-index: 4; inset: -20% -60%; pointer-events: none; background: linear-gradient(105deg, transparent 42%, rgba(255, 255, 255, 0.13) 49%, rgba(255, 255, 255, 0.03) 53%, transparent 58%); transform: translateX(-70%); }
+@media (prefers-reduced-motion: no-preference) {
+  .bc:hover::after, .bc:focus-within::after { transform: translateX(70%); transition: transform 1.6s var(--ease); }
+  /* The entrance, once per set: the cut draws, the plates slam in, the score lands. */
+  .bc .bc-cut { animation: bc-cut 0.4s var(--ease) both; }
+  .bc .bc-pw { animation: bc-in-l 0.5s var(--ease) 0.15s both; }
+  .bc .bc-pl { animation: bc-in-r 0.5s var(--ease) 0.25s both; }
+  .bc .bc-score .w { animation: bc-land 0.45s cubic-bezier(0.2, 1.6, 0.4, 1) 0.45s both; }
+}
+@keyframes bc-in-l { from { transform: translateX(-60px); opacity: 0; } }
+@keyframes bc-in-r { from { transform: translateX(60px); opacity: 0; } }
+@keyframes bc-land { from { transform: skewX(-8deg) scale(1.6); opacity: 0; } }
+@keyframes bc-cut { from { transform: translateX(-50%) skewX(-14deg) scaleY(0); } }
+
+/* A narrow column (a phone): taller stage, the score up top, the plates stepped, the strip stacked. */
+@container (max-width: 560px) {
+  .bc { grid-template-rows: 380px auto; }
+  .bc-side { width: 60%; }
+  img.bc-pic { height: 118%; top: -2%; }
+  .bc-w img.bc-pic { left: -24%; }
+  .bc-l img.bc-pic { right: -30%; }
+  /* No art: the names run up the outer edges, clear of the score. */
+  .bc-type { top: 58px; width: auto; white-space: nowrap; writing-mode: vertical-rl; font-size: clamp(64px, 21cqi, 96px); }
+  .bc-w .bc-type { left: -6px; }
+  .bc-l .bc-type { right: -6px; }
+  .bc-score { align-items: flex-start; padding-top: 70px; gap: 22px; }
+  .bc-score b { font-size: clamp(110px, 36cqi, 150px); }
+  .bc-plate { max-width: calc(100% - 28px); }
+  .bc-pw { left: 14px; bottom: 86px; }
+  .bc-pl { right: 14px; bottom: 14px; }
+  .bc-plate .tag { font-size: 26px; padding: 5px 14px 3px; }
+  .bc-plate .sub { padding: 4px 14px; font-size: 13px; gap: 10px; }
+  .bc-games { flex-direction: column; align-items: stretch; padding: 14px; }
+  .bc-games ol { justify-content: space-between; gap: 8px 14px; }
+  .bc-games .stage { display: none; }
+  .bc-go { margin-left: 0; }
+  .bc-go .btn { flex: 1; justify-content: center; }
 }
