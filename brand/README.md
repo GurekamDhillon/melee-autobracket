@@ -23,7 +23,8 @@ The script deletes and rebuilds `brand/dist/`, and rewrites `src/wordmark.svg` a
 | `wordmark.svg` | MELEE.RS outlined, generated |
 | `lockup.svg` | mark + wordmark as in the site header, generated |
 
-Lockup geometry: mark in a 30 px box, 10 px gap, wordmark 24 px, letter-spacing 0.02em,
+Lockup geometry: mark in a 30 px box, wordmark 24 px, letter-spacing 0.02em, gap = `GAP_CAPS`
+(in `render.py`) x cap height from the dot's right edge to the M's left edge,
 cap height centred on the mark's centre line.
 
 ## Rendered files (`brand/dist/`)
@@ -32,8 +33,8 @@ cap height centred on the mark's centre line.
 |---|---|
 | `COLORS.txt` | palette (name, hex, rgb) and fonts |
 | `contact-sheet.png` | 2400 wide, every file below |
-| `logo/lockup-bg-512.png`, `-1024`, `-2048` | 512x198, 1024x396, 2048x791 |
-| `logo/lockup-transparent-512.png`, `-1024`, `-2048` | 512x109, 1024x218, 2048x435 |
+| `logo/lockup-bg-512.png`, `-1024`, `-2048` | 512x203, 1024x407, 2048x813 |
+| `logo/lockup-transparent-512.png`, `-1024`, `-2048` | 512x113, 1024x225, 2048x451 |
 | `logo/monogram-transparent-1024.png` | 1024x1024 |
 | `avatar/avatar-400.png`, `-800`, `-1024` | 400x400, 800x800, 1024x1024 (mark on `#12161b`) |
 | `avatar/monogram-avatar-1024.png` | 1024x1024 (mark on `#0a0c0e`) |

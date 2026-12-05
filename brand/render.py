@@ -49,13 +49,16 @@ FONT_LINES = [
 ]
 
 # ---------------------------------------------------------------- geometry
-# Lockup units are the site header's CSS pixels: the mark in a 30 px box, a 10 px gap,
-# the wordmark at 24 px with letter-spacing 0.02em. The wordmark's cap height is centred
-# on the mark's centre line (y = 15).
+# Lockup units are the site header's CSS pixels: the mark in a 30 px box, the wordmark
+# at 24 px with letter-spacing 0.02em. The wordmark's cap height is centred on the mark's
+# centre line (y = 15).
+# GAP_CAPS is the one place the lockup gap is set: the ink gap from the winner dot's right
+# edge to the M's left edge, as a fraction of the wordmark's cap height. (The site header's
+# 10 px CSS gap gives 0.799; the owner asked for a third tighter on Dec 4.)
+GAP_CAPS = 0.53
 MARK_BOX = 30.0
 MARK_K = MARK_BOX / 32.0
 WM_SIZE = 24.0
-WM_X = MARK_BOX + 10.0
 MARK_INK = (3.2, 6.2, 29.4, 25.8)  # the mark's ink in its own 32-unit box (square caps, dot)
 
 
@@ -85,13 +88,15 @@ def build_wordmark():
     cmap = font.getBestCmap()
     s = WM_SIZE / upm
     baseline = MARK_BOX / 2 + cap * s / 2
+    first = cmap[ord("M")]
+    wm_x = MARK_INK[2] * MARK_K + GAP_CAPS * cap * s - font["hmtx"][first][1] * s
     spacing = 0.02 * upm
     letters, dot = SVGPathPen(gs, ntos=num), SVGPathPen(gs, ntos=num)
     bounds = BoundsPen(gs)
     x = 0.0
     for ch in "MELEE.RS":
         name = cmap[ord(ch)]
-        t = (s, 0, 0, -s, WM_X + x * s, baseline)
+        t = (s, 0, 0, -s, wm_x + x * s, baseline)
         gs[name].draw(TransformPen(dot if ch == "." else letters, t))
         gs[name].draw(TransformPen(bounds, t))
         x += font["hmtx"][name][0] + spacing
