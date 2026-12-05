@@ -141,6 +141,10 @@ pub(crate) async fn finish_set(
     let wname = super::display_name(conn, winner).await?;
     let lname = super::display_name(conn, loser).await?;
     let (ws, ls) = if a_won { (wa, wb) } else { (wb, wa) };
+    // Copy-rule exception, allow-listed on purpose: this Discord result post is a sentence and
+    // awaits the owner's approval (open question in the site-copy ledger). It is outside the
+    // page copy guard (tests/common/copy_rule.rs scans served pages only); change it only with
+    // the owner's OK.
     let body = format!(
         "{wname} beat {lname} {ws}-{ls} ({:+.0} / {:+.0}). {}/ladder/sets/{set_id}",
         nw.rating - cw.rating.rating,

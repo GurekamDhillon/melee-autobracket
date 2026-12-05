@@ -319,7 +319,8 @@
           state = "next";
           nextTaken = true;
         }
-        const hop = el("button", "hop " + (r.star ? "star " : "disc ") + state);
+        const hop = el("button", "hop " + state);
+        hop.classList.add(r.star ? "star" : "disc");
         hop.type = "button";
         hop.dataset.round = cls + "-" + n;
         hop.setAttribute("aria-label", r.name + " · " + STATE_HOP[state]);

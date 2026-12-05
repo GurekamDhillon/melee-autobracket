@@ -852,6 +852,14 @@ fn the_prose_check_catches_a_sentence() {
     assert_eq!(js_built(js), vec!["\" beat \" : \" lost to \"".to_owned()]);
     let page = format!("<body><script>{js}</script></body>");
     assert_eq!(prose_in(&page), vec!["\" beat \" : \" lost to \"".to_owned()]);
+    // However the branches and the ternary are spaced.
+    for js in [
+        "t.textContent = a + \" \" + (won ? \"beat\" : \"lost to\") + \" \" + b;",
+        "t.textContent = a + \" \"+(won?\"beat\":\"lost to\")+\" \" + b;",
+    ] {
+        let page = format!("<body><script>{js}</script></body>");
+        assert_eq!(prose_in(&page), vec!["\"beat\" : \"lost to\"".to_owned()], "{js}");
+    }
     // Labels pass, and so do computed joins, label pieces, label ternaries and the page's own
     // class lists.
     for label in ["Locked · until ", "Recap ▸", "Members only", "Rating · last 10", "vs Five",

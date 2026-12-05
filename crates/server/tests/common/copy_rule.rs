@@ -175,13 +175,35 @@ fn connective(s: &str) -> bool {
     s.len() > 2 && s.starts_with(' ') && s.ends_with(' ') && !words(s).is_empty()
 }
 
+/// Whether the ternary whose `?` is at byte `q` and whose last branch ends at byte `end` is put
+/// between two values: it sits in brackets with a `+` before them and a `+` after
+/// (`a + " " + (won ? "beat" : "lost to") + " " + b`), however the ternary itself is spaced.
+fn between_values(js: &str, q: usize, end: usize) -> bool {
+    let after = js[end..].trim_start_matches(|c: char| c.is_whitespace() || c == ')');
+    if !after.starts_with('+') {
+        return false;
+    }
+    let mut depth = 0usize;
+    for (i, c) in js[..q].char_indices().rev() {
+        match c {
+            ')' => depth += 1,
+            '(' if depth == 0 => return js[..i].trim_end().ends_with('+'),
+            '(' => depth -= 1,
+            ';' | '{' | '}' | ',' if depth == 0 => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
 /// Text a script builds out of pieces:
 /// - each run of literals joined by `+` (`"Game " + n + " is over"` reads "Game  is over";
 ///   the values between add no words);
 /// - every `.join` whose separator holds a letter (`.join(" and ")`) or that joins an array
 ///   literal with a space (`[…].join(" ")`); a join of computed values with a space (SVG
 ///   points) is not text;
-/// - every ternary choosing between connectives (`won ? " beat " : " lost to "`), shown as
+/// - every ternary choosing between connectives (`won ? " beat " : " lost to "`), or between
+///   words put between two values (`a + " " + (won?"beat":"lost to") + " " + b`), shown as
 ///   `" beat " : " lost to "`.
 pub fn js_built(js: &str) -> Vec<String> {
     let lits = js_literals(js);
@@ -209,8 +231,11 @@ pub fn js_built(js: &str) -> Vec<String> {
     }
     for w in lits.windows(2) {
         let (a, b) = (&w[0], &w[1]);
-        let ternary = js[a.1..b.0].trim() == ":" && js[..a.0].trim_end().ends_with('?');
-        if ternary && (connective(&a.2) || connective(&b.2)) {
+        let cond = js[..a.0].trim_end();
+        let ternary = js[a.1..b.0].trim() == ":" && cond.ends_with('?');
+        let worded = !words(&a.2).is_empty() || !words(&b.2).is_empty();
+        let middle = ternary && worded && between_values(js, cond.len() - 1, b.1);
+        if ternary && (connective(&a.2) || connective(&b.2) || middle) {
             out.push(format!("{:?} : {:?}", a.2, b.2));
         }
     }
