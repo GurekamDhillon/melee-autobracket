@@ -34,6 +34,7 @@ pub fn router() -> Router<AppState> {
         .route("/ladder/api/admin/seasons", post(new_season))
         .route("/ladder/api/admin/reports", get(open_reports))
         .route("/r/{share_id}", get(recap_page))
+        .route("/r/{share_id}/{file}", get(recap_png))
         .route("/ladder/api/recaps/{share_id}", get(recap_json))
         .route("/ladder/api/recap/{share_id}/report", post(report_game))
 }
@@ -425,7 +426,8 @@ async fn load_recap(
 }
 
 /// `GET /r/{share_id}`: the recap viewer, with link-unfurl tags: the title ("A beat B 2–1"),
-/// the first panel's image (versioned, so a rebuilt recap unfurls afresh) and a large card.
+/// the first panel's 1200×630 image (versioned, so a rebuilt recap unfurls afresh) and a
+/// large card.
 async fn recap_page(
     State(state): State<AppState>,
     Path(share_id): Path<String>,
@@ -436,7 +438,7 @@ async fn recap_page(
     let site = cfg.site.trim_end_matches('/');
     let host = site.split_once("://").map_or(site, |(_, h)| h);
     let url = format!("{site}/r/{share_id}");
-    let image = format!("{url}/0.png?v={}", r.version);
+    let image = format!("{url}/0.png?size=unfurl&v={}", r.version);
     let title = recap::share_title(&r, &names).unwrap_or_else(|| "Recap".to_owned());
     let head = meta_tags(&[
         ("property", "og:type", "website"),
@@ -475,6 +477,98 @@ async fn recap_json(
         "panels": recap::panels(&r.cards),
         "cards": r.cards,
     })))
+}
+
+#[derive(Deserialize)]
+struct PngQuery {
+    size: Option<String>,
+}
+
+/// `GET /r/{share_id}/{idx}.png[?size=unfurl]`: panel `idx` (of `recap::panels`) as a PNG,
+/// 1080×1350 or, with `size=unfurl`, 1200×630. Rendered once per recap version and cached on
+/// disk as `{share_id}-{version}-{idx}-{size}.png`; writing a new version's file deletes the
+/// share's older versions. `v` in the query only busts caches. 404 for an unknown recap or a
+/// bad index, 400 for an unknown size.
+async fn recap_png(
+    State(state): State<AppState>,
+    Path((share_id, file)): Path<(String, String)>,
+    query: Result<axum::extract::Query<PngQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<Response, ApiError> {
+    use axum::response::IntoResponse;
+    use recap::image::{ImageCtx, ImageSize};
+    cfg(&state)?;
+    let idx: usize = file
+        .strip_suffix(".png")
+        .filter(|n| !n.is_empty() && n.len() <= 3 && n.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|n| n.parse().ok())
+        .ok_or_else(no_recap)?;
+    let size = match query.map(|q| q.0.size) {
+        Ok(None) => ImageSize::Story,
+        Ok(Some(s)) if s == "story" => ImageSize::Story,
+        Ok(Some(s)) if s == "unfurl" => ImageSize::Unfurl,
+        _ => return Err(ApiError::new(StatusCode::BAD_REQUEST, "size is story or unfurl")),
+    };
+    let mut conn = state.db.acquire().await?;
+    let (r, names) = load_recap(&mut conn, &share_id).await?;
+    let panels = recap::panels(&r.cards);
+    let panel = panels.get(idx).cloned().ok_or_else(no_recap)?;
+    let season = recap::set_info(&mut conn, &share_id).await?.and_then(|i| i.season);
+    drop(conn);
+
+    let dir = state.cfg.recap_image_dir();
+    let path = dir.join(format!("{share_id}-{}-{idx}-{}.png", r.version, size.as_str()));
+    let png = match tokio::fs::read(&path).await {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            let version = r.version;
+            tokio::task::spawn_blocking(move || -> Result<Vec<u8>, ApiError> {
+                let ctx = ImageCtx { cards: &r.cards, viewer: r.viewer, names: &names, season: season.as_deref() };
+                let svg = recap::image::panel_svg(&ctx, &panel, size);
+                let png = recap::image::render_png(&svg).map_err(ApiError::internal)?;
+                if let Err(e) = write_cached(&dir, &path, &share_id, version, &png) {
+                    tracing::warn!(error = %e, "recap image cache write failed");
+                }
+                Ok(png)
+            })
+            .await
+            .map_err(ApiError::internal)??
+        }
+    };
+    Ok((
+        [
+            (axum::http::header::CONTENT_TYPE, "image/png"),
+            (axum::http::header::CACHE_CONTROL, "public, max-age=300"),
+        ],
+        png,
+    )
+        .into_response())
+}
+
+/// Writes `png` to `path` (via a temporary file, so a reader never sees half a file) and
+/// deletes the files of `share_id`'s other versions.
+fn write_cached(
+    dir: &std::path::Path,
+    path: &std::path::Path,
+    share_id: &str,
+    version: i64,
+    png: &[u8],
+) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let mut nonce = [0u8; 8];
+    rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut nonce);
+    let tmp = dir.join(format!(".{}.tmp", hex::encode(nonce)));
+    std::fs::write(&tmp, png)?;
+    std::fs::rename(&tmp, path)?;
+    let keep = format!("{share_id}-{version}-");
+    let prefix = format!("{share_id}-");
+    for entry in std::fs::read_dir(dir)? {
+        let name = entry?.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with(&prefix) && !name.starts_with(&keep) {
+            let _ = std::fs::remove_file(dir.join(&*name));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]

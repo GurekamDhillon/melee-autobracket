@@ -50,6 +50,9 @@ tracing-subscriber.workspace = true
 hmac.workspace = true
 jsonwebtoken.workspace = true
 ed25519-dalek.workspace = true
+resvg.workspace = true
+usvg.workspace = true
+tiny-skia.workspace = true
 ladder_viewer = { path = "../ladder_viewer" }
 
 [dev-dependencies]

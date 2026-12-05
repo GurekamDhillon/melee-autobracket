@@ -207,7 +207,14 @@ Win% on recaps is computed from a weights file, which is not in the repository:
 [recaps]
 model_path = "/etc/autobracket/evalbar-noskill.bin"   # absent: recaps are built without win%
 every_frames = 10                                      # frames between win% samples
+image_cache_dir = "/var/lib/autobracket/recap-img"     # absent: recap-img beside the database
 ```
+
+A recap's share images (`/r/{share_id}/{panel}.png`, 1080×1350; `?size=unfurl` gives the
+1200×630 link preview) are rendered on first request and cached in `image_cache_dir` as
+`{share_id}-{version}-{panel}-{size}.png`. A rebuilt recap has a new version, so it gets new
+files, and the old version's files are deleted when the first new one is written. The cache
+can be emptied at any time.
 
 ## Operating the Launcher
 

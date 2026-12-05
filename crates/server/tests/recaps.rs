@@ -751,7 +751,7 @@ async fn recap_page_has_og_tags() {
     let head = page.split("</head>").next().unwrap();
     for needle in [
         format!(r#"<meta property="og:title" content="player {a} beat player {b} 2–1">"#),
-        format!(r#"<meta property="og:image" content="https://melee.rs/r/{share}/0.png?v=1">"#),
+        format!(r#"<meta property="og:image" content="https://melee.rs/r/{share}/0.png?size=unfurl&amp;v=1">"#),
         r#"<meta name="twitter:card" content="summary_large_image">"#.to_owned(),
         format!(r#"<meta property="og:url" content="https://melee.rs/r/{share}">"#),
     ] {
@@ -818,7 +818,6 @@ async fn unknown_share_and_bad_index_404() {
         let res = get(&app, &path).await;
         assert_eq!(res.status(), StatusCode::NOT_FOUND, "{path}");
     }
-    // The PNG route's bad-index case belongs to Task 7 (the route arrives there).
     // A ladder-off server has no recap routes at all.
     let off = TestApp::spawn(|_| {}).await;
     for path in [format!("/r/{share}"), format!("/ladder/api/recaps/{share}")] {
@@ -989,4 +988,239 @@ async fn open_reports_listed_for_admins() {
     assert_eq!(rows[0]["set_id"], set);
     assert_eq!(rows[0]["game_no"], 1);
     assert_eq!(rows[0]["name"], format!("player {a}"));
+}
+
+// ---- Task 7: share images ----
+
+use autobracket_server::recap::image::{self, ImageCtx, ImageSize};
+use std::collections::HashMap;
+
+/// A synthetic win% line: `n` points a second apart, wobbling around `base`.
+fn wave(n: i32, base: f32, amp: f32, phase: f32) -> Vec<(i32, f32)> {
+    (0..n)
+        .map(|i| {
+            let t = i as f32 / n as f32;
+            let p = base + amp * (t * 9.0 + phase).sin() * (1.0 - t * 0.5) + (t - 0.5) * 0.2;
+            (i * 60, p.clamp(0.02, 0.98))
+        })
+        .collect()
+}
+
+fn game_card(no: i64, winner_side: i64, series: Option<Vec<(i32, f32)>>) -> Card {
+    Card::Game {
+        game_no: no,
+        state: "counted".into(),
+        stage: [31, 32, 3][(no as usize - 1) % 3],
+        chars: [20, 2],
+        stocks: if winner_side == 0 { [Some(2), Some(0)] } else { [Some(0), Some(1)] },
+        damage: [Some(84.0), Some(121.0)],
+        winner_side: Some(winner_side),
+        series,
+    }
+}
+
+/// A synthetic set recap from the viewer's side (account 1 vs 2): won 2–1 with win% on every
+/// game, or lost 1–2 with win% on two of three.
+fn image_fixture(won: bool) -> (Vec<Card>, HashMap<i64, String>) {
+    let names = HashMap::from([(1, "Player One".to_owned()), (2, "Player Five".to_owned())]);
+    let (score, before, after) = if won { ([2, 1], 1624.0, 1642.0) } else { ([1, 2], 1624.0, 1609.0) };
+    let g1 = wave(150, 0.45, 0.25, 0.0);
+    let g2 = wave(180, 0.55, 0.3, 1.5);
+    let g3 = wave(140, 0.4, 0.35, 3.0);
+    let (w1, w2, w3) = if won { (1, 0, 0) } else { (0, 1, 1) };
+    // The turning point and the viewer's swing start at game 3's low.
+    let (low_f, low_p) = g3.iter().copied().fold((0, 1.0f32), |a, b| if b.1 < a.1 { b } else { a });
+    let mut cards = vec![
+        Card::Result {
+            won,
+            score,
+            opponent: 2,
+            rating_before: before,
+            rating_after: after,
+            set_series: Some(vec![0.31, 0.42, 0.12]),
+        },
+        Card::Turning { game_no: 3, frame: low_f, p_winner: low_p, stocks_behind: 1, viewer_won_game: won },
+        Card::Swing { game_no: 3, from_frame: low_f, to_frame: low_f + 1200, by_viewer: true, kind: winprob::SwingKind::Stock, delta: 0.31 },
+        Card::Swing { game_no: 1, from_frame: 1200, to_frame: 1800, by_viewer: false, kind: winprob::SwingKind::Hit, delta: 0.22 },
+        game_card(1, w1, Some(g1)),
+        game_card(2, w2, Some(g2)),
+        game_card(3, w3, if won { Some(g3) } else { None }),
+        Card::Summary { won, score, rating_after: after, delta: after - before },
+        Card::Fact { label: "Longest game".into(), value: "3:02".into() },
+        Card::Fact { label: "Most damage taken in a win".into(), value: "121%".into() },
+    ];
+    if !won {
+        cards.retain(|c| !matches!(c, Card::Turning { .. }));
+    }
+    (cards, names)
+}
+
+fn ctx<'a>(cards: &'a [Card], names: &'a HashMap<i64, String>) -> ImageCtx<'a> {
+    ImageCtx { cards, viewer: 1, names, season: Some("S1") }
+}
+
+/// Width and height from a PNG's IHDR chunk.
+fn png_dims(png: &[u8]) -> (u32, u32) {
+    assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n", "a PNG");
+    assert_eq!(&png[12..16], b"IHDR");
+    let be = |b: &[u8]| u32::from_be_bytes(b.try_into().unwrap());
+    (be(&png[16..20]), be(&png[20..24]))
+}
+
+#[test]
+fn story_png_is_1080x1350() {
+    let (cards, names) = image_fixture(true);
+    for p in recap::panels(&cards) {
+        let png = image::render_png(&image::panel_svg(&ctx(&cards, &names), &p, ImageSize::Story)).unwrap();
+        assert_eq!(png_dims(&png), (1080, 1350), "{:?}", p.kind);
+    }
+}
+
+#[test]
+fn unfurl_png_is_1200x630() {
+    let (cards, names) = image_fixture(false);
+    for p in recap::panels(&cards) {
+        let png = image::render_png(&image::panel_svg(&ctx(&cards, &names), &p, ImageSize::Unfurl)).unwrap();
+        assert_eq!(png_dims(&png), (1200, 630), "{:?}", p.kind);
+    }
+}
+
+#[test]
+fn svg_contains_score_and_delta() {
+    let (cards, names) = image_fixture(true);
+    let result = &recap::panels(&cards)[0];
+    assert_eq!(result.kind, PanelKind::Result);
+    for size in [ImageSize::Story, ImageSize::Unfurl] {
+        let svg = image::panel_svg(&ctx(&cards, &names), result, size);
+        assert!(svg.contains("2–1"), "score in {svg}");
+        assert!(svg.contains("+18"), "delta in {svg}");
+        assert!(svg.contains("<polyline"), "the win% line is a polyline");
+        assert!(svg.contains("lunarmelee.com"), "win% carries the credit");
+    }
+    // A loss shows a minus sign; a recap without win% carries no credit.
+    let (cards, names) = image_fixture(false);
+    let svg = image::panel_svg(&ctx(&cards, &names), &recap::panels(&cards)[0], ImageSize::Story);
+    assert!(svg.contains("1–2") && svg.contains("−15"), "{svg}");
+    let plain = vec![
+        Card::Result { won: true, score: [2, 0], opponent: 2, rating_before: 1500.0, rating_after: 1520.0, set_series: None },
+        game_card(1, 0, None),
+        game_card(2, 0, None),
+        Card::Summary { won: true, score: [2, 0], rating_after: 1520.0, delta: 20.0 },
+    ];
+    for p in recap::panels(&plain) {
+        let svg = image::panel_svg(&ctx(&plain, &names), &p, ImageSize::Story);
+        assert!(!svg.contains("lunarmelee.com"), "{:?} has no win%", p.kind);
+    }
+}
+
+#[test]
+fn names_are_escaped_in_svg() {
+    let (cards, mut names) = image_fixture(true);
+    names.insert(2, "A\"<b>&".into());
+    let svg = image::panel_svg(&ctx(&cards, &names), &recap::panels(&cards)[0], ImageSize::Story);
+    assert!(!svg.contains("<b>"), "{svg}");
+    image::render_png(&svg).expect("still valid SVG");
+}
+
+#[test]
+fn same_card_same_bytes() {
+    let (cards, names) = image_fixture(true);
+    for p in recap::panels(&cards) {
+        for size in [ImageSize::Story, ImageSize::Unfurl] {
+            let a = image::render_png(&image::panel_svg(&ctx(&cards, &names), &p, size)).unwrap();
+            let b = image::render_png(&image::panel_svg(&ctx(&cards, &names), &p, size)).unwrap();
+            assert!(a == b, "{:?} {size:?} deterministic", p.kind);
+        }
+    }
+}
+
+fn cache_files(app: &TestApp, share: &str) -> Vec<String> {
+    let dir = app.dir.path().join("recap-img");
+    let mut v: Vec<String> = std::fs::read_dir(&dir)
+        .map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+        .unwrap_or_default();
+    v.retain(|n| n.starts_with(share));
+    v.sort();
+    v
+}
+
+#[tokio::test]
+async fn cached_file_reused_until_version_changes() {
+    let app = app().await;
+    let (_, _, set, share) = shared_set(&app).await;
+    let res = get(&app, &format!("/r/{share}/0.png?v=1")).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()["content-type"], "image/png");
+    assert_eq!(res.headers()["cache-control"], "public, max-age=300");
+    assert_eq!(png_dims(&res.bytes().await.unwrap()), (1080, 1350));
+    let res = get(&app, &format!("/r/{share}/0.png?size=unfurl&v=1")).await;
+    assert_eq!(png_dims(&res.bytes().await.unwrap()), (1200, 630));
+    assert_eq!(cache_files(&app, &share), [format!("{share}-1-0-story.png"), format!("{share}-1-0-unfurl.png")]);
+
+    // The file on disk is what is served while the version stands.
+    let path = app.dir.path().join("recap-img").join(format!("{share}-1-0-story.png"));
+    std::fs::write(&path, b"cached").unwrap();
+    let body = get(&app, &format!("/r/{share}/0.png")).await.bytes().await.unwrap();
+    assert_eq!(&body[..], b"cached");
+
+    // A rebuild raises the version: a fresh image, and the old version's files are gone.
+    build(&app, set).await;
+    let res = get(&app, &format!("/r/{share}/0.png?v=2")).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(png_dims(&res.bytes().await.unwrap()), (1080, 1350));
+    assert_eq!(cache_files(&app, &share), [format!("{share}-2-0-story.png")]);
+}
+
+#[tokio::test]
+async fn png_unknown_share_and_bad_index_404() {
+    let app = app().await;
+    let (_, _, _, share) = shared_set(&app).await;
+    let unknown = "0".repeat(32);
+    for path in [
+        format!("/r/{unknown}/0.png"),
+        "/r/not-hex/0.png".to_owned(),
+        format!("/r/{share}/4.png"), // four panels: 0..=3
+        format!("/r/{share}/99.png"),
+        format!("/r/{share}/-1.png"),
+        format!("/r/{share}/x.png"),
+        format!("/r/{share}/0.jpg"),
+        format!("/r/{share}/0"),
+    ] {
+        let res = get(&app, &path).await;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND, "{path}");
+    }
+    let res = get(&app, &format!("/r/{share}/3.png?size=huge")).await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let res = get(&app, &format!("/r/{share}/3.png?size=unfurl")).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    // A ladder-off server has no image route.
+    let off = TestApp::spawn(|_| {}).await;
+    assert_eq!(get(&off, &format!("/r/{share}/0.png")).await.status(), StatusCode::NOT_FOUND);
+}
+
+/// Not a check: renders every panel of a won and a lost set at both sizes into
+/// `$RECAP_SHOTS_DIR` and prints each render's time. `cargo test ... -- --ignored render_shots`.
+#[test]
+#[ignore]
+fn render_shots() {
+    let dir = std::path::PathBuf::from(std::env::var("RECAP_SHOTS_DIR").expect("RECAP_SHOTS_DIR"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut slowest = (0.0f64, String::new());
+    for (tag, won) in [("won", true), ("lost", false)] {
+        let (cards, names) = image_fixture(won);
+        for (i, p) in recap::panels(&cards).iter().enumerate() {
+            for size in [ImageSize::Story, ImageSize::Unfurl] {
+                let t = std::time::Instant::now();
+                let png = image::render_png(&image::panel_svg(&ctx(&cards, &names), p, size)).unwrap();
+                let ms = t.elapsed().as_secs_f64() * 1000.0;
+                let name = format!("{tag}-{i}-{:?}-{size:?}.png", p.kind).to_lowercase();
+                println!("{name}: {ms:.1} ms");
+                if ms > slowest.0 {
+                    slowest = (ms, name.clone());
+                }
+                std::fs::write(dir.join(name), png).unwrap();
+            }
+        }
+    }
+    println!("slowest: {} {:.1} ms", slowest.1, slowest.0);
 }

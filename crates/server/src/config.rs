@@ -102,11 +102,24 @@ pub struct RecapsConfig {
     pub model_path: Option<PathBuf>,
     /// Frames between win% samples.
     pub every_frames: usize,
+    /// Where rendered share images are cached. Absent: `recap-img` beside the database.
+    pub image_cache_dir: Option<PathBuf>,
 }
 
 impl Default for RecapsConfig {
     fn default() -> Self {
-        RecapsConfig { model_path: None, every_frames: 10 }
+        RecapsConfig { model_path: None, every_frames: 10, image_cache_dir: None }
+    }
+}
+
+impl Config {
+    /// The share-image cache: `recaps.image_cache_dir`, or `recap-img` in the database's
+    /// directory.
+    pub fn recap_image_dir(&self) -> PathBuf {
+        match &self.recaps.image_cache_dir {
+            Some(d) => d.clone(),
+            None => self.db_path.parent().unwrap_or(Path::new("")).join("recap-img"),
+        }
     }
 }
 

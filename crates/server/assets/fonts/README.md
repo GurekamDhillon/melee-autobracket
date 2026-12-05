@@ -53,3 +53,22 @@ Bricolage Grotesque's optical size is fixed at 24, the middle of the sizes the p
 
 `fonttools` stamps the build time into each file, so a rebuild matches these hashes in glyphs
 and tables but not byte for byte.
+
+## `raster/`: the same fonts as TrueType, for the share images
+
+resvg (the share-image rasteriser, `crates/server/src/recap/image.rs`) reads TrueType, not WOFF2.
+`raster/` holds the two WOFF2 files above decompressed to TTF, unchanged otherwise (same
+glyphs, tables and names), each with its licence text beside it. They are compiled into the
+server and are the only fonts the rasteriser sees.
+
+| File | From | Bytes | SHA-256 |
+|---|---|---|---|
+| `raster/bricolage-grotesque-800.ttf` | `bricolage-grotesque-800.woff2` | 48840 | `5a3ff1fe8f797f0c203c7edd326d7a2bcdd779bd7521b5fdc85f01407da87bec` |
+| `raster/autobracket-text-700.ttf` | `autobracket-text-700.woff2` | 34796 | `de5486cad870185da339c985296d6394a8a49450256dbd34ef023db6b8f1cd26` |
+
+Produced with Python 3 and `fonttools==4.63.0`, `brotli` installed:
+
+    python -c "from fontTools.ttLib import TTFont; f = TTFont('<in>.woff2'); f.flavor = None; f.save('raster/<out>.ttf')"
+
+The family names the images ask for are the files' own: "Bricolage Grotesque 96pt ExtraBold"
+and "Autobracket Text".

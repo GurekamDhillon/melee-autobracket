@@ -7,6 +7,7 @@ use rand::RngCore;
 use sqlx::SqliteConnection;
 
 mod cards;
+pub mod image;
 pub mod worker;
 
 pub use cards::Card;
