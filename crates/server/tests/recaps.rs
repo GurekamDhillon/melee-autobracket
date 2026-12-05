@@ -666,3 +666,327 @@ async fn no_model_builds_plain_recaps() {
     assert_eq!(v, 1);
     assert!(cards.iter().all(|c| !matches!(c, Card::Game { series: Some(_), .. })));
 }
+
+// ---- Task 6: share links, the recap API, the viewer page and reports ----
+
+use autobracket_server::recap::PanelKind;
+use autobracket_server::testkit::TestWeb;
+use axum::http::StatusCode;
+use serde_json::{json, Value};
+
+/// A rated 2–1 set (a won) with one recap each; returns (a, b, set, a's share id).
+async fn shared_set(app: &TestApp) -> (i64, i64, i64, String) {
+    let (a, b) = (account(&app.state.db, "a").await, account(&app.state.db, "b").await);
+    let set = done_set(&app.state.db, a, b, 2, 1).await;
+    let g1 = game(&app.state.db, set, &g(1, 1)).await;
+    game(&app.state.db, set, &g(2, 0)).await;
+    game(&app.state.db, set, &g(3, 0)).await;
+    swings_row(&app.state.db, g1, Some(&format!("[{},{}]", sw(1, "hit", 0.2), sw(2, "stock", 0.3))), None).await;
+    build(app, set).await;
+    let (share, _, _) = recap_for(app, set, a).await;
+    (a, b, set, share)
+}
+
+async fn get(app: &TestApp, path: &str) -> reqwest::Response {
+    reqwest::Client::new().get(format!("{}{path}", app.url)).send().await.unwrap()
+}
+
+#[test]
+fn panels_group_cards_into_five() {
+    use autobracket_server::recap::panels;
+    let game = |n| Card::Game {
+        game_no: n,
+        state: "counted".into(),
+        stage: 31,
+        chars: [20, 2],
+        stocks: [Some(1), Some(0)],
+        damage: [Some(40.0), Some(90.0)],
+        winner_side: Some(0),
+        series: None,
+    };
+    let swing = |by_viewer| Card::Swing {
+        game_no: 1,
+        from_frame: 10,
+        to_frame: 70,
+        by_viewer,
+        kind: winprob::SwingKind::Hit,
+        delta: 0.2,
+    };
+    let cards = vec![
+        Card::Result { won: true, score: [2, 0], opponent: 2, rating_before: 1500.0, rating_after: 1520.0, set_series: None },
+        Card::Turning { game_no: 1, frame: 60, p_winner: 0.2, stocks_behind: 1, viewer_won_game: true },
+        swing(true),
+        swing(false),
+        game(1),
+        game(2),
+        Card::Fact { label: "Longest game".into(), value: "1:00".into() },
+        Card::Summary { won: true, score: [2, 0], rating_after: 1520.0, delta: 20.0 },
+    ];
+    let p = panels(&cards);
+    let got: Vec<(PanelKind, Vec<usize>)> = p.into_iter().map(|p| (p.kind, p.cards)).collect();
+    assert_eq!(
+        got,
+        vec![
+            (PanelKind::Result, vec![0]),
+            (PanelKind::Turning, vec![1]),
+            (PanelKind::Swings, vec![2, 3]),
+            (PanelKind::Games, vec![4, 5]),
+            (PanelKind::Summary, vec![7, 6]),
+        ]
+    );
+    // No turning point and no swings: those panels are left out, never empty.
+    let plain = [cards[0].clone(), cards[4].clone(), cards[7].clone()];
+    let kinds: Vec<PanelKind> = panels(&plain).into_iter().map(|p| p.kind).collect();
+    assert_eq!(kinds, vec![PanelKind::Result, PanelKind::Games, PanelKind::Summary]);
+}
+
+#[tokio::test]
+async fn recap_page_has_og_tags() {
+    let app = app().await;
+    let (a, b, set, share) = shared_set(&app).await;
+    let res = get(&app, &format!("/r/{share}")).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(res.headers()["content-type"].to_str().unwrap().starts_with("text/html"));
+    let page = res.text().await.unwrap();
+    let head = page.split("</head>").next().unwrap();
+    for needle in [
+        format!(r#"<meta property="og:title" content="player {a} beat player {b} 2–1">"#),
+        format!(r#"<meta property="og:image" content="https://melee.rs/r/{share}/0.png?v=1">"#),
+        r#"<meta name="twitter:card" content="summary_large_image">"#.to_owned(),
+        format!(r#"<meta property="og:url" content="https://melee.rs/r/{share}">"#),
+    ] {
+        assert!(head.contains(&needle), "head has {needle}\n{head}");
+    }
+    // The loser's recap says so.
+    let (b_share, _, _) = recap_for(&app, set, b).await;
+    let page = get(&app, &format!("/r/{b_share}")).await.text().await.unwrap();
+    assert!(page.contains(&format!(r#"content="player {b} lost to player {a} 1–2""#)), "{page}");
+    // A name is escaped where it lands in an attribute.
+    sqlx::query("INSERT INTO players (key, tag, created_at, account_id) VALUES ('k', 'A\"<b>&', 1, ?)")
+        .bind(a)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    let page = get(&app, &format!("/r/{share}")).await.text().await.unwrap();
+    assert!(page.contains("A&quot;&lt;b&gt;&amp; beat"), "escaped");
+    assert!(!page.contains("A\"<b>&"), "no raw name");
+}
+
+#[tokio::test]
+async fn recap_api_returns_cards_and_names() {
+    let app = app().await;
+    let (a, b, set, share) = shared_set(&app).await;
+    let res = get(&app, &format!("/ladder/api/recaps/{share}")).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let v: Value = res.json().await.unwrap();
+    assert_eq!(v["version"], 1);
+    assert_eq!(v["viewer"], a);
+    assert_eq!(v["names"][a.to_string()], format!("player {a}"));
+    assert_eq!(v["names"][b.to_string()], format!("player {b}"));
+    let (_, _, cards) = recap_for(&app, set, a).await;
+    assert_eq!(v["cards"], serde_json::to_value(&cards).unwrap());
+    let kinds: Vec<&str> = v["panels"].as_array().unwrap().iter().map(|p| p["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["result", "swings", "games", "summary"]);
+    // One id per game card, in card order, for the report link.
+    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM ladder_games WHERE set_id = ? ORDER BY game_no")
+        .bind(set)
+        .fetch_all(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(v["game_ids"], json!(ids));
+    // Names are the current ones.
+    sqlx::query("INSERT INTO players (key, tag, created_at, account_id) VALUES ('k', 'Renamed', 1, ?)")
+        .bind(b)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    let v: Value = get(&app, &format!("/ladder/api/recaps/{share}")).await.json().await.unwrap();
+    assert_eq!(v["names"][b.to_string()], "Renamed");
+}
+
+#[tokio::test]
+async fn unknown_share_and_bad_index_404() {
+    let app = app().await;
+    let (_, _, _, share) = shared_set(&app).await;
+    let unknown = "0".repeat(32);
+    for path in [
+        format!("/r/{unknown}"),
+        format!("/ladder/api/recaps/{unknown}"),
+        "/r/not-hex".to_owned(),
+        "/ladder/api/recaps/%27".to_owned(),
+    ] {
+        let res = get(&app, &path).await;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND, "{path}");
+    }
+    // The PNG route's bad-index case belongs to Task 7 (the route arrives there).
+    // A ladder-off server has no recap routes at all.
+    let off = TestApp::spawn(|_| {}).await;
+    for path in [format!("/r/{share}"), format!("/ladder/api/recaps/{share}")] {
+        let res = get(&off, &path).await;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn recap_page_csp_still_hash_pinned() {
+    use base64::Engine;
+    use sha2::{Digest, Sha256};
+    let app = app().await;
+    let (_, _, _, share) = shared_set(&app).await;
+    let res = get(&app, &format!("/r/{share}")).await;
+    let csp = res.headers()["content-security-policy"].to_str().unwrap().to_owned();
+    assert_eq!(res.headers()["x-content-type-options"], "nosniff");
+    let page = res.text().await.unwrap();
+    assert!(page.contains("og:title"), "the meta tags went in");
+    // Browsers hash an inline block after turning CRLF into LF: a CR would break the pin.
+    assert!(!page.contains('\r'), "no CR in the page");
+    for (tag, directive) in [("script", "script-src"), ("style", "style-src")] {
+        let open = format!("<{tag}>");
+        assert_eq!(page.matches(&open).count(), 1, "one <{tag}>");
+        let inner = page.split(&open).nth(1).unwrap().split(&format!("</{tag}>")).next().unwrap();
+        let hash = base64::engine::general_purpose::STANDARD.encode(Sha256::digest(inner.as_bytes()));
+        assert!(csp.contains(&format!("{directive} 'sha256-{hash}'")), "{tag} pinned: {csp}");
+    }
+    for directive in ["default-src 'none'", "img-src data:", "connect-src 'self'", "frame-ancestors 'none'"] {
+        assert!(csp.contains(directive), "{directive} in {csp}");
+    }
+    assert!(!csp.contains("unsafe"), "{csp}");
+    // The page's script reads the recap API.
+    assert!(page.contains("/ladder/api/recaps/"));
+}
+
+async fn report(app: &TestApp, who: &str, share: &str, game_id: i64) -> StatusCode {
+    app.web(&TestWeb::player(who))
+        .post_json(&format!("/ladder/api/recap/{share}/report"), &json!({"game_id": game_id}))
+        .await
+        .status()
+}
+
+async fn game_ids(app: &TestApp, set: i64) -> Vec<i64> {
+    sqlx::query_scalar("SELECT id FROM ladder_games WHERE set_id = ? ORDER BY game_no")
+        .bind(set)
+        .fetch_all(&app.state.db)
+        .await
+        .unwrap()
+}
+
+async fn open_reports(app: &TestApp) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM game_reports WHERE resolved_at IS NULL")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn report_requires_participant() {
+    let app = app().await;
+    let (_, _, set, share) = shared_set(&app).await;
+    let ids = game_ids(&app, set).await;
+    // Signed out.
+    let res = reqwest::Client::new()
+        .post(format!("{}/ladder/api/recap/{share}/report", app.url))
+        .json(&json!({"game_id": ids[0]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    // Signed in, but not in the set.
+    account(&app.state.db, "c").await;
+    assert_eq!(report(&app, "c", &share, ids[0]).await, StatusCode::FORBIDDEN);
+    // No CSRF header.
+    let res = app
+        .web(&TestWeb::player("a"))
+        .request(reqwest::Method::POST, &format!("/ladder/api/recap/{share}/report"), &["x-ab-csrf"])
+        .json(&json!({"game_id": ids[0]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    assert_eq!(open_reports(&app).await, 0);
+    // A game of another set, and an unknown share.
+    let (c, d) = (account(&app.state.db, "c2").await, account(&app.state.db, "d").await);
+    let other = done_set(&app.state.db, c, d, 2, 0).await;
+    let foreign = game(&app.state.db, other, &g(1, 0)).await;
+    assert_eq!(report(&app, "a", &share, foreign).await, StatusCode::NOT_FOUND);
+    assert_eq!(report(&app, "a", &"0".repeat(32), ids[0]).await, StatusCode::NOT_FOUND);
+    assert_eq!(open_reports(&app).await, 0);
+    // Either player of the set may report, from either recap.
+    assert_eq!(report(&app, "a", &share, ids[0]).await, StatusCode::NO_CONTENT);
+    assert_eq!(report(&app, "b", &share, ids[0]).await, StatusCode::NO_CONTENT);
+    assert_eq!(open_reports(&app).await, 2);
+}
+
+#[tokio::test]
+async fn report_is_idempotent() {
+    let app = app().await;
+    let (a, _, set, share) = shared_set(&app).await;
+    let ids = game_ids(&app, set).await;
+    for _ in 0..3 {
+        assert_eq!(report(&app, "a", &share, ids[1]).await, StatusCode::NO_CONTENT);
+    }
+    assert_eq!(open_reports(&app).await, 1);
+    // Once resolved, the same player may report the same game again.
+    sqlx::query("UPDATE game_reports SET resolved_at = 5").execute(&app.state.db).await.unwrap();
+    assert_eq!(report(&app, "a", &share, ids[1]).await, StatusCode::NO_CONTENT);
+    assert_eq!(open_reports(&app).await, 1);
+    let row: (i64, i64) = sqlx::query_as("SELECT game_id, account_id FROM game_reports WHERE resolved_at IS NULL")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(row, (ids[1], a));
+}
+
+#[tokio::test]
+async fn report_does_not_change_rating_or_recap() {
+    let app = app().await;
+    let (_, _, set, share) = shared_set(&app).await;
+    let ids = game_ids(&app, set).await;
+    let snapshot = |app: &TestApp| {
+        let db = app.state.db.clone();
+        async move {
+            let hist: Vec<(i64, f64, f64)> =
+                sqlx::query_as("SELECT account_id, rating_before, rating_after FROM ladder_rating_history ORDER BY id")
+                    .fetch_all(&db)
+                    .await
+                    .unwrap();
+            let recaps: Vec<(String, i64, String, i64)> =
+                sqlx::query_as("SELECT share_id, version, cards_json, updated_at FROM recaps ORDER BY id")
+                    .fetch_all(&db)
+                    .await
+                    .unwrap();
+            let sets: Vec<(String, i64, i64, Option<i64>)> =
+                sqlx::query_as("SELECT state, wins_a, wins_b, winner FROM ladder_sets ORDER BY id")
+                    .fetch_all(&db)
+                    .await
+                    .unwrap();
+            let games: Vec<(i64, String, Option<i64>)> =
+                sqlx::query_as("SELECT id, state, winner_side FROM ladder_games ORDER BY id")
+                    .fetch_all(&db)
+                    .await
+                    .unwrap();
+            format!("{hist:?}{recaps:?}{sets:?}{games:?}")
+        }
+    };
+    let before = snapshot(&app).await;
+    assert_eq!(report(&app, "a", &share, ids[2]).await, StatusCode::NO_CONTENT);
+    assert_eq!(report(&app, "b", &share, ids[0]).await, StatusCode::NO_CONTENT);
+    assert_eq!(snapshot(&app).await, before);
+}
+
+#[tokio::test]
+async fn open_reports_listed_for_admins() {
+    let app = app().await;
+    let (a, _, set, share) = shared_set(&app).await;
+    let ids = game_ids(&app, set).await;
+    assert_eq!(report(&app, "a", &share, ids[0]).await, StatusCode::NO_CONTENT);
+    let res = app.web(&TestWeb::player("a")).get("/ladder/api/admin/reports").await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    let v: Value = app.web(&TestWeb::admin("org")).get("/ladder/api/admin/reports").await.json().await.unwrap();
+    let rows = v["reports"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["game_id"], ids[0]);
+    assert_eq!(rows[0]["account_id"], a);
+    assert_eq!(rows[0]["set_id"], set);
+    assert_eq!(rows[0]["game_no"], 1);
+    assert_eq!(rows[0]["name"], format!("player {a}"));
+}

@@ -1,0 +1,42 @@
+<p class="notice" id="status" role="status" hidden></p>
+<main id="main" class="rc" data-view="story" hidden>
+  <div class="rc-actions">
+    <span class="rc-actions-end">
+      <a class="rc-btn" id="rc-png" href="#" download>PNG</a>
+      <button type="button" class="rc-btn" id="rc-share">Share</button>
+      <a class="rc-btn rc-btn-acc" href="/ladder/queue">Queue again</a>
+    </span>
+  </div>
+  <div class="rc-stage">
+    <button type="button" class="rc-arrow" id="rc-prev" aria-label="Previous">‹</button>
+    <section class="rc-card" id="rc-card" aria-roledescription="card" aria-live="polite">
+      <div class="rc-bars" id="rc-bars"></div>
+      <div class="rc-seg">
+        <span class="rc-label" id="rc-seg-label"></span>
+        <span class="rc-tog" role="group" aria-label="View">
+          <button type="button" data-view="story" aria-pressed="true">Story</button>
+          <button type="button" data-view="table" aria-pressed="false">Table</button>
+        </span>
+      </div>
+      <div class="rc-panel" id="rc-panel"></div>
+    </section>
+    <button type="button" class="rc-arrow" id="rc-next" aria-label="Next">›</button>
+    <section class="rc-side" id="rc-side" aria-label="Table">
+      <div class="rc-seg rc-side-seg">
+        <span class="rc-label" id="rc-side-label"></span>
+        <span class="rc-tog" role="group" aria-label="View">
+          <button type="button" data-view="story" aria-pressed="false">Story</button>
+          <button type="button" data-view="table" aria-pressed="true">Table</button>
+        </span>
+      </div>
+      <div class="rc-side-head">
+        <span class="rc-display" id="rc-t-score"></span>
+        <span class="rc-mono" id="rc-t-rating"></span>
+      </div>
+      <div class="rc-scroll"><table class="rc-table" id="rc-games"></table></div>
+      <div class="rc-scroll"><table class="rc-table" id="rc-swings" hidden></table></div>
+      <p class="rc-credit" id="rc-credit" hidden>Data from Lunar Melee (lunarmelee.com)</p>
+    </section>
+  </div>
+  <p class="rc-credit rc-credit-story" id="rc-credit-story" hidden>Data from Lunar Melee (lunarmelee.com)</p>
+</main>

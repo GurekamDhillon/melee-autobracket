@@ -13,7 +13,8 @@ use serde_json::{json, Value};
 use super::{current_season, display_name, members, queue, rating};
 use crate::db::{begin_write, now_unix};
 use crate::identity::{AdminUser, WebUser};
-use crate::routes::view::page;
+use crate::recap;
+use crate::routes::view::{meta_tags, page, page_with_head};
 use crate::routes::ApiError;
 use crate::state::AppState;
 
@@ -31,6 +32,10 @@ pub fn router() -> Router<AppState> {
         .route("/ladder/api/queue", get(queue_status).post(join).delete(leave))
         .route("/ladder/api/admin/sets/{id}/resolve", post(resolve))
         .route("/ladder/api/admin/seasons", post(new_season))
+        .route("/ladder/api/admin/reports", get(open_reports))
+        .route("/r/{share_id}", get(recap_page))
+        .route("/ladder/api/recaps/{share_id}", get(recap_json))
+        .route("/ladder/api/recap/{share_id}/report", post(report_game))
 }
 
 fn off() -> ApiError {
@@ -396,4 +401,150 @@ async fn new_season(
     }
     let id = super::start_season(&state, name, now_unix()).await?;
     Ok(Json(json!({"id": id})))
+}
+
+fn no_recap() -> ApiError {
+    ApiError::new(StatusCode::NOT_FOUND, "no such recap")
+}
+
+/// The recap `share_id` and its players' current names; 404 for a malformed or unknown id.
+async fn load_recap(
+    conn: &mut sqlx::SqliteConnection,
+    share_id: &str,
+) -> Result<(recap::Recap, std::collections::HashMap<i64, String>), ApiError> {
+    if !recap::is_share_id(share_id) {
+        return Err(no_recap());
+    }
+    let r = recap::load(conn, share_id).await?.ok_or_else(no_recap)?;
+    let mut ids = vec![r.viewer];
+    if let Some(recap::Card::Result { opponent, .. }) = r.cards.first() {
+        ids.push(*opponent);
+    }
+    let names = recap::names(conn, &ids).await?;
+    Ok((r, names))
+}
+
+/// `GET /r/{share_id}`: the recap viewer, with link-unfurl tags: the title ("A beat B 2–1"),
+/// the first panel's image (versioned, so a rebuilt recap unfurls afresh) and a large card.
+async fn recap_page(
+    State(state): State<AppState>,
+    Path(share_id): Path<String>,
+) -> Result<Response, ApiError> {
+    let cfg = cfg(&state)?;
+    let mut conn = state.db.acquire().await?;
+    let (r, names) = load_recap(&mut conn, &share_id).await?;
+    let site = cfg.site.trim_end_matches('/');
+    let host = site.split_once("://").map_or(site, |(_, h)| h);
+    let url = format!("{site}/r/{share_id}");
+    let image = format!("{url}/0.png?v={}", r.version);
+    let title = recap::share_title(&r, &names).unwrap_or_else(|| "Recap".to_owned());
+    let head = meta_tags(&[
+        ("property", "og:type", "website"),
+        ("property", "og:site_name", host),
+        ("property", "og:title", &title),
+        ("property", "og:url", &url),
+        ("property", "og:image", &image),
+        ("name", "twitter:card", "summary_large_image"),
+        ("name", "twitter:title", &title),
+        ("name", "twitter:image", &image),
+    ]);
+    Ok(page_with_head("recap", &head))
+}
+
+/// `GET /ladder/api/recaps/{share_id}`: the recap for the viewer page. `cards` are as stored
+/// (viewer-first); `panels` groups them (indexes into `cards`); `game_ids` holds one game id
+/// per Game card, in card order; `players` are the set's two accounts, who may report a game.
+async fn recap_json(
+    State(state): State<AppState>,
+    Path(share_id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    cfg(&state)?;
+    let mut conn = state.db.acquire().await?;
+    let (r, names) = load_recap(&mut conn, &share_id).await?;
+    let info = recap::set_info(&mut conn, &share_id).await?;
+    let names: serde_json::Map<String, Value> =
+        names.into_iter().map(|(id, n)| (id.to_string(), Value::String(n))).collect();
+    Ok(Json(json!({
+        "share_id": r.share_id,
+        "version": r.version,
+        "viewer": r.viewer,
+        "names": names,
+        "season": info.as_ref().and_then(|i| i.season.clone()),
+        "players": info.as_ref().map(|i| [i.players.0, i.players.1]),
+        "game_ids": info.as_ref().map(|i| i.game_ids.clone()).unwrap_or_default(),
+        "panels": recap::panels(&r.cards),
+        "cards": r.cards,
+    })))
+}
+
+#[derive(Deserialize)]
+struct ReportReq {
+    game_id: i64,
+}
+
+/// `POST /ladder/api/recap/{share_id}/report {game_id}`: a player of the set flags one of its
+/// games for an organiser. It records the report and nothing else; a second report of the same
+/// game by the same player, while the first is open, is a no-op. 404 for an unknown recap or a
+/// game outside its set; 403 for anyone not in the set.
+async fn report_game(
+    State(state): State<AppState>,
+    user: WebUser,
+    Path(share_id): Path<String>,
+    Json(req): Json<ReportReq>,
+) -> Result<StatusCode, ApiError> {
+    cfg(&state)?;
+    if !recap::is_share_id(&share_id) {
+        return Err(no_recap());
+    }
+    let mut tx = begin_write(&state.db).await?;
+    let info = recap::set_info(&mut tx, &share_id).await?.ok_or_else(no_recap)?;
+    if user.account_id != info.players.0 && user.account_id != info.players.1 {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "only the set's players can report its games"));
+    }
+    let in_set: Option<i64> = sqlx::query_scalar("SELECT 1 FROM ladder_games WHERE id = ? AND set_id = ?")
+        .bind(req.game_id)
+        .bind(info.set_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    if in_set.is_none() {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "no such game in this set"));
+    }
+    sqlx::query("INSERT OR IGNORE INTO game_reports (game_id, account_id, created_at) VALUES (?, ?, ?)")
+        .bind(req.game_id)
+        .bind(user.account_id)
+        .bind(now_unix())
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /ladder/api/admin/reports`: the open game reports, oldest first, with the set and game
+/// they are about and the reporter's name.
+async fn open_reports(State(state): State<AppState>, _admin: AdminUser) -> Result<Json<Value>, ApiError> {
+    cfg(&state)?;
+    let mut conn = state.db.acquire().await?;
+    // (id, game, reporter, created, set, game number, game state)
+    type ReportRow = (i64, i64, i64, i64, i64, Option<i64>, String);
+    let rows: Vec<ReportRow> = sqlx::query_as(
+        "SELECT r.id, r.game_id, r.account_id, r.created_at, g.set_id, g.game_no, g.state
+         FROM game_reports r JOIN ladder_games g ON g.id = r.game_id
+         WHERE r.resolved_at IS NULL ORDER BY r.id",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut reports = Vec::with_capacity(rows.len());
+    for (id, game_id, account_id, created_at, set_id, game_no, game_state) in rows {
+        reports.push(json!({
+            "id": id,
+            "game_id": game_id,
+            "account_id": account_id,
+            "name": display_name(&mut conn, account_id).await?,
+            "created_at": created_at,
+            "set_id": set_id,
+            "game_no": game_no,
+            "game_state": game_state,
+        }));
+    }
+    Ok(Json(json!({"reports": reports})))
 }

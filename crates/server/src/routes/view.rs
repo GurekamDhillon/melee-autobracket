@@ -120,7 +120,17 @@ const SOURCES: &[(&str, &str, &str, &str)] = &[
         include_str!("../../assets/pages/ladder-set.html"),
         include_str!("../../assets/pages/ladder-set.js"),
     ),
+    (
+        "recap",
+        "Recap",
+        include_str!("../../assets/pages/recap.html"),
+        include_str!("../../assets/pages/recap.js"),
+    ),
 ];
+
+/// Pages with styles of their own, appended to the shared stylesheet in the page's one
+/// `<style>` block (so its hash pins both).
+const PAGE_CSS: &[(&str, &str)] = &[("recap", include_str!("../../assets/pages/recap.css"))];
 
 /// A finished page and the policy that pins its inline blocks.
 struct Page {
@@ -154,10 +164,14 @@ const IMG_SRC: &str = "img-src data:";
 /// and no framing.
 fn assemble(name: &str, title: &str, body: &str, script: &str) -> Page {
     let script = format!("{SITE_JS}\n{script}");
+    let style = match PAGE_CSS.iter().find(|(page, _)| *page == name) {
+        Some((_, css)) => format!("{SITE_CSS}\n{css}"),
+        None => SITE_CSS.to_owned(),
+    };
     let html = SHELL
         .replace("{{page}}", name)
         .replace("{{title}}", title)
-        .replace("{{style}}", SITE_CSS)
+        .replace("{{style}}", &style)
         .replace("{{body}}", body)
         .replace("{{script}}", &script);
     let csp = format!(
@@ -187,17 +201,65 @@ pub(crate) fn page_with_img_src(name: &'static str, extra: &str) -> Response {
 
 /// The assembled page `name` with the policy `csp` makes from it.
 fn page_with_csp(name: &'static str, csp: impl FnOnce(&Page) -> String) -> Response {
+    page_with(name, csp, "")
+}
+
+/// The assembled page `name` with `extra_head` (already escaped markup, e.g. from
+/// [`meta_tags`]) inserted just before `</head>`. The policy's hashes cover only the page's
+/// inline `<script>` and `<style>` blocks, which this leaves alone.
+pub(crate) fn page_with_head(name: &'static str, extra_head: &str) -> Response {
+    page_with(name, |p| p.csp.clone(), extra_head)
+}
+
+fn page_with(name: &'static str, csp: impl FnOnce(&Page) -> String, extra_head: &str) -> Response {
     match PAGES.get(name) {
-        Some(p) => (
-            [
-                (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
-                (header::CONTENT_SECURITY_POLICY, csp(p)),
-            ],
-            Html(p.html.clone()),
-        )
-            .into_response(),
+        Some(p) => {
+            let html = if extra_head.is_empty() {
+                p.html.clone()
+            } else {
+                p.html.replacen("</head>", &format!("{extra_head}</head>"), 1)
+            };
+            (
+                [
+                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
+                    (header::CONTENT_SECURITY_POLICY, csp(p)),
+                ],
+                Html(html),
+            )
+                .into_response()
+        }
         None => ApiError::internal(format_args!("no page named {name}")).into_response(),
     }
+}
+
+/// `<meta>` tags, one per `(attribute, key, content)`, e.g. `("property", "og:title", t)`:
+/// `<meta property="og:title" content="…">`, every value escaped for an attribute.
+pub(crate) fn meta_tags(tags: &[(&str, &str, &str)]) -> String {
+    tags.iter()
+        .map(|(attr, key, content)| {
+            format!(
+                "<meta {attr}=\"{}\" content=\"{}\">\n",
+                escape_attr(key),
+                escape_attr(content)
+            )
+        })
+        .collect()
+}
+
+/// `s` safe inside a double-quoted HTML attribute (and as element text).
+pub(crate) fn escape_attr(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '"' => out.push_str("&quot;"),
+            '\'' =>out.push_str("&#39;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// `GET /`: the landing page.
@@ -334,7 +396,7 @@ fn base64(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{base64, page_with_img_src, PAGES, SOURCES};
+    use super::{base64, meta_tags, page, page_with_head, page_with_img_src, PAGES, SOURCES};
     use axum::http::header;
 
     #[test]
@@ -367,6 +429,24 @@ mod tests {
                 page.csp
             );
         }
+    }
+
+    /// Head tags go in before `</head>`, escaped, and leave the policy as it was.
+    #[test]
+    fn head_tags_leave_the_policy_alone() {
+        let tags = meta_tags(&[("property", "og:title", "A \"<b>\" & 'c'")]);
+        assert_eq!(
+            tags,
+            "<meta property=\"og:title\" content=\"A &quot;&lt;b&gt;&quot; &amp; &#39;c&#39;\">
+"
+        );
+        let with = page_with_head("recap", &tags);
+        let plain = page("recap");
+        let csp = |r: &axum::response::Response| r.headers()[header::CONTENT_SECURITY_POLICY].clone();
+        assert_eq!(csp(&with), csp(&plain));
+        let html = &PAGES["recap"].html;
+        assert!(!html.contains("og:title"));
+        assert_eq!(html.matches("</head>").count(), 1);
     }
 
     /// The phase 2b pages exist (not routed yet), and only the helper that widens `img-src`

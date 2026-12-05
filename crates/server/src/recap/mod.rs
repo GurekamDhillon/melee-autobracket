@@ -84,3 +84,98 @@ pub async fn names(
     }
     Ok(out)
 }
+
+/// What a panel of the viewer shows. A set recap has at most five, in this order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PanelKind {
+    Result,
+    Turning,
+    Swings,
+    Games,
+    Summary,
+}
+
+/// One panel: the indexes of the cards it shows, into the recap's card list.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Panel {
+    pub kind: PanelKind,
+    pub cards: Vec<usize>,
+}
+
+/// Groups a recap's cards into the panels the viewer, the table and the share images show.
+/// Result, Turning, Swings (both players' Swing cards), Games (every Game card) and Summary
+/// (the Summary card, then the Fact cards); a kind with no cards gets no panel.
+pub fn panels(cards: &[Card]) -> Vec<Panel> {
+    let of = |want: fn(&Card) -> bool| -> Vec<usize> {
+        cards.iter().enumerate().filter(|(_, c)| want(c)).map(|(i, _)| i).collect()
+    };
+    let mut summary = of(|c| matches!(c, Card::Summary { .. }));
+    summary.extend(of(|c| matches!(c, Card::Fact { .. })));
+    [
+        (PanelKind::Result, of(|c| matches!(c, Card::Result { .. }))),
+        (PanelKind::Turning, of(|c| matches!(c, Card::Turning { .. }))),
+        (PanelKind::Swings, of(|c| matches!(c, Card::Swing { .. }))),
+        (PanelKind::Games, of(|c| matches!(c, Card::Game { .. }))),
+        (PanelKind::Summary, summary),
+    ]
+    .into_iter()
+    .filter(|(_, cards)| !cards.is_empty())
+    .map(|(kind, cards)| Panel { kind, cards })
+    .collect()
+}
+
+/// The link title of a set recap: "{viewer} beat {opponent} 2–1" or "… lost to …", from the
+/// Result card. `None` when the recap has none.
+pub fn share_title(recap: &Recap, names: &HashMap<i64, String>) -> Option<String> {
+    let Some(Card::Result { won, score, opponent, .. }) = recap.cards.first() else {
+        return None;
+    };
+    let name = |id: i64| names.get(&id).cloned().unwrap_or_else(|| format!("player {id}"));
+    Some(format!(
+        "{} {} {} {}\u{2013}{}",
+        name(recap.viewer),
+        if *won { "beat" } else { "lost to" },
+        name(*opponent),
+        score[0],
+        score[1],
+    ))
+}
+
+/// What sits behind a set recap: the set, its players `(a, b)`, its season's name, and the id
+/// of each game in the order its Game cards were built.
+pub struct SetInfo {
+    pub set_id: i64,
+    pub players: (i64, i64),
+    pub season: Option<String>,
+    pub game_ids: Vec<i64>,
+}
+
+/// The [`SetInfo`] of the set recap `share_id`; `None` for an unknown id or another scope.
+pub async fn set_info(
+    conn: &mut SqliteConnection,
+    share_id: &str,
+) -> Result<Option<SetInfo>, sqlx::Error> {
+    let row: Option<(i64, i64, i64, Option<String>)> = sqlx::query_as(
+        "SELECT s.id, s.a, s.b, (SELECT name FROM ladder_seasons WHERE id = s.season_id)
+         FROM recaps r JOIN ladder_sets s ON s.id = r.subject_id
+         WHERE r.share_id = ? AND r.scope = 'set'",
+    )
+    .bind(share_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some((set_id, a, b, season)) = row else { return Ok(None) };
+    // The same games, in the same order, as the cards builder reads them.
+    let game_ids = sqlx::query_scalar(
+        "SELECT id FROM ladder_games WHERE set_id = ? AND state <> 'pending' ORDER BY game_no, id",
+    )
+    .bind(set_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(Some(SetInfo { set_id, players: (a, b), season, game_ids }))
+}
+
+/// A share id as the builder makes them: 32 lowercase hex digits.
+pub fn is_share_id(s: &str) -> bool {
+    s.len() == 32 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
