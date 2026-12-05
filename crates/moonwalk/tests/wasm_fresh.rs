@@ -31,10 +31,12 @@ fn sources_hash() -> String {
     let mut files = vec![
         "crates/moonwalk/Cargo.toml".to_string(),
         "crates/replay/Cargo.toml".to_string(),
+        "crates/stats_engine/Cargo.toml".to_string(),
         "crates/winprob/Cargo.toml".to_string(),
     ];
     files_under(&root, "crates/moonwalk/src", &mut files);
     files_under(&root, "crates/replay/src", &mut files);
+    files_under(&root, "crates/stats_engine/src", &mut files);
     files_under(&root, "crates/winprob/src", &mut files);
     files.sort();
     let mut h = Sha256::new();
@@ -75,7 +77,7 @@ fn committed_wasm_matches_its_sources() {
     assert_eq!(
         field("sources "),
         sources_hash(),
-        "crates/moonwalk, crates/replay or crates/winprob changed since moonwalk.wasm was built: run \
-         scripts/build-moonwalk-wasm.sh and commit the wasm and its stamp"
+        "crates/moonwalk, crates/replay, crates/stats_engine or crates/winprob changed since \
+         moonwalk.wasm was built: run scripts/build-moonwalk-wasm.sh and commit the wasm and its stamp"
     );
 }

@@ -15,6 +15,7 @@ pub mod habits;
 pub mod mlp;
 #[cfg(feature = "testkit")]
 pub mod testkit;
+#[cfg(feature = "wasm-api")]
 pub mod wasm;
 pub mod weights;
 pub mod winprob;

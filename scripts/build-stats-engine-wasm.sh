@@ -41,7 +41,7 @@ target=${CARGO_TARGET_DIR:-$root/target}
 # Remap local paths so the wasm does not carry this machine's directories. The encoded form
 # (flags split on 0x1f) keeps a path with spaces in one flag.
 CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$root=/src"$'\x1f'"--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo" \
-  cargo build -p stats_engine --lib --target wasm32-unknown-unknown --release ${JOBS:+-j "$JOBS"}
+  cargo build -p stats_engine --lib --features wasm-api --target wasm32-unknown-unknown --release ${JOBS:+-j "$JOBS"}
 mkdir -p "$out"
 cp "$target/wasm32-unknown-unknown/release/stats_engine.wasm" "$out/stats_engine.wasm"
 {

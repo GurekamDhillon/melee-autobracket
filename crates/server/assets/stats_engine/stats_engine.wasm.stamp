@@ -1,4 +1,4 @@
 # Written by scripts/build-stats-engine-wasm.sh; checked by crates/stats_engine/tests/wasm_fresh.rs.
-sources 0cc8adacfaa93d1f4ff349103c77517e821550b3c9cabe77c65540dfaa9163dc
-wasm 3e4c8b23e66b7aa647a61df1da93f11a7d518be17a27fdc4ab076f12a98040d0
+sources 7e99cffdaa2c09eb765e098c29bb3e7ccccc33168929c26adbe636c19a153971
+wasm 5cdab77e575ad1b9ae7c3c4f4afd7bcd3008cf0f06f8e6ce7e84430009cc5395
 rustc rustc 1.99.0 (b940084d7 2026-09-28)
