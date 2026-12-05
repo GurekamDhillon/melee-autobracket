@@ -134,3 +134,12 @@ Mockups: `2026-12-04-mockups/recap-full.html` (cards, phone size) and `recap-des
 ## Report a game (owner, 2026-12-04)
 
 Each game on a recap has a small "Report" link, shown to signed-in players in that set only. It records a report for an admin to check (game, reporter, time) and changes nothing by itself: the rating stays, and the recap stays. One open report per player per game. Admins see the open reports in the existing admin view.
+
+## Logo (owner, 2026-12-04)
+
+Mockup: `2026-12-04-mockups/logo-options.html`. The owner liked A and B, and they combine:
+- **Lockup:** B's bracket mark (a bracket line into an orange winner dot, single colour plus the accent) next to A's wordmark "MELEE.RS" with an orange full stop.
+- **Wordmark alone (A):** where space is tight or a mark would be noise: the footer, share images, the stream overlays.
+- **Favicon and app icon:** B's mark on a #12161b tile.
+- **Retired:** the yellow star and burst mark and the "Autobracket" wordmark.
+- **Site name:** "melee.rs", as shown in the approved mockups.
