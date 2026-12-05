@@ -7,7 +7,8 @@
 //!    [`ADDED`], [`NEED_WHOLE`] (read the whole file and call again), [`UNREADABLE`].
 //! 3. `mw_summary(code, code_len, year)` writes a JSON document and returns a pointer to it;
 //!    `mw_result_len()` is its length. An empty code means the most frequent one; year 0 is
-//!    all time. The document is `{"overview":…,"summary":…}` (see [`crate::stats`]).
+//!    all time. The document is `{"unreadable":…,"overview":…,"summary":…,"model":…,"play":…}`
+//!    (see [`crate::stats`] and [`crate::play`]).
 //! 4. `mw_reset()` forgets every game.
 //!
 //! Before adding games, `mw_set_offsets(ptr, len, first_day)` may give the player's UTC offset
@@ -18,18 +19,44 @@
 //! An unfinished replay (its writer never set the `raw` length; Slippi's readers take the rest
 //! of the file) is read too: [`replay::parse_unfinished`]. It has no metadata, so no start time.
 //!
+//! The frame pass (v2), after the fast pass:
+//!
+//! - `mw_set_model(ptr, len)` loads win% weights (`GMEVAL01`, from the page; never built in):
+//!   1 when they load, 0 otherwise (and an empty buffer unloads them). Without a model there
+//!   is no win% line and the summary's `play.win` is `null`. `mw_has_model()` says which.
+//! - `mw_game_count()` is the number of games added so far; the game `mw_add_game` just added
+//!   is `mw_game_count() - 1`.
+//! - `mw_frame_targets(code, code_len)` writes a JSON list of the games of `code` (empty: the
+//!   most frequent) that the frame pass has not read yet (`mw_result_len()` is its length).
+//! - `mw_add_frames(index, ptr, len)` takes one of them whole: [`ADDED`], or [`UNREADABLE`]
+//!   (not a 1v1 with per-frame data; it is not offered again).
+//! - The summary then carries `"model"` and `"play"` ([`crate::play::PlayYear`]).
+//!
 //! Nothing here does I/O: the bytes come from the page and the JSON goes back to it.
 
 use std::sync::Mutex;
 
+use winprob::WinProb;
+
+use crate::play::{self, GameFrames};
 use crate::stats::{self, GameFacts, Offsets};
 
 pub const ADDED: i32 = 0;
 pub const NEED_WHOLE: i32 = 1;
 pub const UNREADABLE: i32 = 2;
 
+/// The frame pass's progress on one game.
+enum Frames {
+    Pending,
+    Done(GameFrames),
+    Failed,
+}
+
 struct State {
     games: Vec<GameFacts>,
+    /// One per game.
+    frames: Vec<Frames>,
+    model: Option<WinProb>,
     offsets: Offsets,
     unreadable: u32,
     out: Vec<u8>,
@@ -37,6 +64,8 @@ struct State {
 
 static STATE: Mutex<State> = Mutex::new(State {
     games: Vec::new(),
+    frames: Vec::new(),
+    model: None,
     offsets: Offsets {
         first_day: 0,
         minutes: Vec::new(),
@@ -102,6 +131,7 @@ pub fn add_game(head: &[u8], tail: &[u8], file_len: u64) -> i32 {
             let mut st = state();
             let start_at = q.start_at.map(|s| st.offsets.local(&s));
             st.games.push(GameFacts::from_replay(&q.facts, start_at));
+            st.frames.push(Frames::Pending);
             ADDED
         }
         Err(_) if !whole => NEED_WHOLE,
@@ -123,11 +153,23 @@ pub fn summary_json(code: &str, year: i32) -> String {
     };
     let year = (year != 0).then_some(year);
     let summary = stats::summarize(&st.games, code, year);
+    let read: Vec<(&GameFacts, &GameFrames)> = st
+        .games
+        .iter()
+        .zip(&st.frames)
+        .filter_map(|(g, f)| match f {
+            Frames::Done(f) => Some((g, f)),
+            _ => None,
+        })
+        .collect();
+    let play = play::play_year(&read, code, year);
     format!(
-        "{{\"unreadable\":{},\"overview\":{},\"summary\":{}}}",
+        "{{\"unreadable\":{},\"overview\":{},\"summary\":{},\"model\":{},\"play\":{}}}",
         st.unreadable,
         overview.to_json(),
-        summary.to_json()
+        summary.to_json(),
+        st.model.is_some(),
+        play.to_json()
     )
 }
 
@@ -166,10 +208,104 @@ pub fn set_offsets(le_minutes: &[u8], first_day: i32) {
     };
 }
 
+/// Loads the win% weights (see the module docs): 1 when they load, else 0.
+///
+/// # Safety
+/// `ptr` must be valid for reads of `len` bytes (or null with length 0).
+#[no_mangle]
+pub unsafe extern "C" fn mw_set_model(ptr: *const u8, len: usize) -> i32 {
+    set_model(bytes(ptr, len))
+}
+
+/// [`mw_set_model`] on a slice.
+pub fn set_model(b: &[u8]) -> i32 {
+    let model = if b.is_empty() {
+        None
+    } else {
+        WinProb::from_bytes(b).ok()
+    };
+    let ok = model.is_some();
+    state().model = model;
+    i32::from(ok)
+}
+
+/// 1 when win% weights are loaded.
+#[no_mangle]
+pub extern "C" fn mw_has_model() -> i32 {
+    i32::from(state().model.is_some())
+}
+
+/// Games added so far.
+#[no_mangle]
+pub extern "C" fn mw_game_count() -> u32 {
+    u32::try_from(state().games.len()).unwrap_or(u32::MAX)
+}
+
+/// The games of `code` (empty: the most frequent) the frame pass has yet to read, as JSON.
+pub fn frame_targets(code: &str) -> String {
+    let st = state();
+    let code = if code.is_empty() {
+        stats::overview(&st.games)
+            .codes
+            .first()
+            .map_or(String::new(), |c| c.code.clone())
+    } else {
+        code.to_string()
+    };
+    let idx: Vec<usize> = st
+        .games
+        .iter()
+        .zip(&st.frames)
+        .enumerate()
+        .filter(|(_, (g, f))| {
+            matches!(f, Frames::Pending) && g.players.len() == 2 && g.player_with(&code).is_some()
+        })
+        .map(|(i, _)| i)
+        .collect();
+    stats::list(&idx, |i| i.to_string())
+}
+
+/// # Safety
+/// `code_ptr` must be valid for reads of `code_len` bytes (or null with length 0).
+#[no_mangle]
+pub unsafe extern "C" fn mw_frame_targets(code_ptr: *const u8, code_len: usize) -> *const u8 {
+    let code = String::from_utf8_lossy(bytes(code_ptr, code_len)).into_owned();
+    let json = frame_targets(&code);
+    let mut st = state();
+    st.out = json.into_bytes();
+    st.out.as_ptr()
+}
+
+/// The frame pass on game `index`, from its whole file.
+pub fn add_frames(index: u32, file: &[u8]) -> i32 {
+    let mut st = state();
+    let i = index as usize;
+    if i >= st.frames.len() {
+        return UNREADABLE;
+    }
+    let read = play::analyse_file(file, st.model.as_ref());
+    let ok = read.is_some();
+    st.frames[i] = read.map_or(Frames::Failed, Frames::Done);
+    if ok {
+        ADDED
+    } else {
+        UNREADABLE
+    }
+}
+
+/// # Safety
+/// `ptr` must be valid for reads of `len` bytes (or null with length 0).
+#[no_mangle]
+pub unsafe extern "C" fn mw_add_frames(index: u32, ptr: *const u8, len: usize) -> i32 {
+    add_frames(index, bytes(ptr, len))
+}
+
+/// Forgets every game (the model and the offsets stay).
 #[no_mangle]
 pub extern "C" fn mw_reset() {
     let mut st = state();
     st.games.clear();
+    st.frames.clear();
     st.unreadable = 0;
     st.out = Vec::new();
 }

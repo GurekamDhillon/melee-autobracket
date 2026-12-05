@@ -3,6 +3,10 @@
 // Privacy: the only request this script makes is for the parser itself (/assets/moonwalk.wasm).
 // Replays, codes and names stay in this tab: they are read with File.slice, parsed in wasm,
 // and drawn. The server's test (`moonwalk_page_sends_nothing`) holds this file to that.
+//
+// Two passes: the fast pass reads each file's start and end (the year's counts); the frame
+// pass then reads the player's games whole (stock times and, when the file carries win%
+// weights, each game's win% line and the year's moments).
 (function () {
   const { el } = AB;
   const $ = (id) => document.getElementById(id);
@@ -12,6 +16,8 @@
   const HEAD = 64 * 1024;
   const TAIL = 128 * 1024;
   const READERS = 6;
+  // The frame pass reads whole files; the parser takes one at a time anyway.
+  const FRAME_READERS = 3;
   const ADDED = 0, NEED_WHOLE = 1;
   const EMPTY = new Uint8Array(0);
 
@@ -71,6 +77,20 @@
   const day = (at) => (at ? at.slice(0, 10) : "–");
   const monthLabel = (m) => MONTHS[Number(m.slice(5, 7)) - 1] + " " + m.slice(0, 4);
   const result = (won) => (won === true ? "W" : won === false ? "L" : "–");
+  // A win%: whole percents, but one decimal near the ends so 99.8% never reads as 100%.
+  const pctOf = (p) => {
+    const v = p * 100;
+    if (v >= 1 && v <= 99) return Math.round(v) + "%";
+    const r = v > 0 && v < 100 ? Math.min(99.9, Math.max(0.1, Math.round(v * 10) / 10)) : v;
+    return r.toFixed(1).replace(/\.0$/, "") + "%";
+  };
+  // A game clock from a frame (frame 0 is the first frame of play).
+  const frameClock = (f) => clock(Math.floor(Math.max(0, f) / 60));
+  const stockClock = (frames) => (frames === null || frames === undefined ? "–" : clock(Math.round(frames / 60)));
+  // The frame pass's numbers (stocks; `win` when the file carries the win% weights).
+  const playOf = () => (view.data && view.data.play) || null;
+  const winOf = () => { const p = playOf(); return (p && p.win) || null; };
+  const stocksOf = () => { const p = playOf(); return p && p.games ? p : null; };
 
   // ---- the parser ---------------------------------------------------------------------------
 
@@ -81,10 +101,8 @@
     // makes no request at all.
     const embedded = $("mw-wasm");
     if (embedded) {
-      const bin = atob(embedded.textContent.trim());
-      const bytes = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-      wasm = (await WebAssembly.instantiate(bytes, {})).instance.exports;
+      wasm = (await WebAssembly.instantiate(base64Bytes(embedded), {})).instance.exports;
+      setModel();
       return wasm;
     }
     // The one request: the parser. Nothing is sent with it.
@@ -97,7 +115,30 @@
       module = await WebAssembly.instantiate(await res.arrayBuffer(), {});
     }
     wasm = module.instance.exports;
+    setModel();
     return wasm;
+  }
+
+  function base64Bytes(holder) {
+    const bin = atob(holder.textContent.trim());
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes;
+  }
+
+  // Win% weights, only in a single-file build made with `--model`. Without them there is no
+  // win% on the page.
+  let modelOn = false;
+  function setModel() {
+    const holder = $("mw-model");
+    if (!holder || !wasm.mw_set_model) return;
+    try {
+      const [p, n] = put(base64Bytes(holder));
+      modelOn = wasm.mw_set_model(p, n) === 1;
+      wasm.mw_free(p, n);
+    } catch (_) {
+      modelOn = false;
+    }
   }
 
   function put(bytes) {
@@ -107,12 +148,16 @@
     return [p, n];
   }
 
-  function addGame(head, tail, size) {
+  // The file behind each game the parser holds, by its index, for the frame pass.
+  const files = [];
+
+  function addGame(head, tail, size, file) {
     const [hp, hl] = put(head);
     const [tp, tl] = put(tail);
     const status = wasm.mw_add_game(hp, hl, tp, tl, size);
     wasm.mw_free(hp, hl);
     wasm.mw_free(tp, tl);
+    if (status === ADDED && wasm.mw_game_count) files[wasm.mw_game_count() - 1] = file;
     return status;
   }
 
@@ -122,6 +167,22 @@
     wasm.mw_free(cp, cl);
     const n = wasm.mw_result_len() >>> 0;
     return JSON.parse(new TextDecoder().decode(new Uint8Array(wasm.memory.buffer, p, n)));
+  }
+
+  // The games of `code` the frame pass has yet to read.
+  function frameTargets(code) {
+    const [cp, cl] = put(new TextEncoder().encode(code));
+    const p = wasm.mw_frame_targets(cp, cl) >>> 0;
+    wasm.mw_free(cp, cl);
+    const n = wasm.mw_result_len() >>> 0;
+    return JSON.parse(new TextDecoder().decode(new Uint8Array(wasm.memory.buffer, p, n)));
+  }
+
+  function addFrames(i, bytes) {
+    const [p, n] = put(bytes);
+    const status = wasm.mw_add_frames(i, p, n);
+    wasm.mw_free(p, n);
+    return status;
   }
 
   // The player's UTC offset for every day from 2018 to next year (06:00 UTC of each day), so
@@ -146,14 +207,14 @@
   async function readOne(file) {
     const size = file.size;
     if (size > 0xffffffff) return -1;
-    if (size <= HEAD + TAIL) return addGame(new Uint8Array(await file.arrayBuffer()), EMPTY, size);
+    if (size <= HEAD + TAIL) return addGame(new Uint8Array(await file.arrayBuffer()), EMPTY, size, file);
     const [h, t] = await Promise.all([
       file.slice(0, HEAD).arrayBuffer(),
       file.slice(size - TAIL).arrayBuffer(),
     ]);
-    const status = addGame(new Uint8Array(h), new Uint8Array(t), size);
+    const status = addGame(new Uint8Array(h), new Uint8Array(t), size, file);
     if (status !== NEED_WHOLE) return status;
-    return addGame(new Uint8Array(await file.arrayBuffer()), EMPTY, size);
+    return addGame(new Uint8Array(await file.arrayBuffer()), EMPTY, size, file);
   }
 
   // ---- reading a folder -----------------------------------------------------------------------
@@ -191,7 +252,7 @@
     $("mw-progress").hidden = false;
     const tick = () => {
       $("mw-fill").style.width = ((100 * done) / total).toFixed(1) + "%";
-      $("mw-count").textContent = num(done) + " / " + num(total);
+      $("mw-count").textContent = "Replays · " + num(done) + " / " + num(total);
       drawn = done;
     };
     tick();
@@ -216,6 +277,58 @@
     showResults(true);
     document.body.dataset.mwFiles = String(total);
     document.body.dataset.mwMs = String(Math.round(performance.now() - started));
+    framePass();
+  }
+
+  // The frame pass for the code shown: its games read whole, then the page redrawn.
+  let framing = false;
+  let frameAgain = false;
+  async function framePass() {
+    if (!wasm || !wasm.mw_add_frames) return;
+    if (framing) {
+      frameAgain = true;
+      return;
+    }
+    framing = true;
+    const started = performance.now();
+    const list = frameTargets(view.code).filter((i) => files[i]);
+    const total = list.length;
+    let done = 0;
+    let drawn = 0;
+    const tick = () => {
+      $("mw-fill").style.width = ((100 * done) / Math.max(1, total)).toFixed(1) + "%";
+      $("mw-count").textContent = "Frames · " + num(done) + " / " + num(total);
+      drawn = done;
+    };
+    if (total) {
+      $("mw-progress").hidden = false;
+      tick();
+      let next = 0;
+      async function reader() {
+        while (next < list.length) {
+          const i = list[next++];
+          try {
+            addFrames(i, new Uint8Array(await files[i].arrayBuffer()));
+          } catch (_) { /* a file that went away: no frame stats from it */ }
+          done += 1;
+          if (done - drawn >= 10 || done === total) tick();
+        }
+      }
+      await Promise.all(Array.from({ length: FRAME_READERS }, reader));
+      $("mw-progress").hidden = true;
+    }
+    framing = false;
+    document.body.dataset.mwFrameGames = String(total);
+    document.body.dataset.mwFramesMs = String(Math.round(performance.now() - started));
+    document.body.dataset.mwModel = String(modelOn);
+    if (view.data) {
+      view.data = summary(view.code, view.year);
+      draw();
+    }
+    if (frameAgain) {
+      frameAgain = false;
+      framePass();
+    }
   }
 
   // ---- what is shown --------------------------------------------------------------------------
@@ -506,7 +619,53 @@
         return [sideHead("Best streak", yearLabel()), table(["", ""], rows, [1])];
       },
     },
+    {
+      label: "Stocks",
+      when: stocksOf,
+      card() {
+        const p = stocksOf();
+        const c = [el("div", "mw-label", "Stocks · " + yearLabel()), el("div", "mw-label mw-gap", "Avg stock"),
+          big(stockClock(p.avgStock))];
+        const grid = el("div", "mw-grid mw-small");
+        const f = p.fastestTaken, l = p.longestSurvived;
+        grid.append(stat("Fastest taken", f ? stockClock(f.frames) : "–"), stat("Date", f ? day(f.game.startAt) : "–"),
+          stat("Longest stock", l ? stockClock(l.frames) : "–"), stat("Date", l ? day(l.game.startAt) : "–"));
+        c.push(grid, band(num(p.stocksTaken), "Stocks taken", num(p.stocksLost)));
+        return c;
+      },
+      side() {
+        return [sideHead("Stocks", yearLabel()), table(["", ""], stockRows(stocksOf()), [1])];
+      },
+    },
+    {
+      label: "Moments",
+      when: winOf,
+      win: true,
+      card() {
+        const w = winOf();
+        const m = w.comeback;
+        const c = [el("div", "mw-label", "Biggest comeback · " + yearLabel()), big(m ? pctOf(m.p) : "–", "mw-acc")];
+        if (m) c.push(el("div", "mw-label mw-sub", momentWhere(m)));
+        const grid = el("div", "mw-grid mw-small");
+        grid.append(stat("Biggest throw", w.throw ? pctOf(w.throw.p) : "–"),
+          stat("Biggest swing", w.swing ? "+" + pctOf(w.swing.p) : "–"));
+        c.push(grid);
+        if (m) {
+          const foot = el("div", "mw-foot");
+          foot.append(winChart(m, 360, 150, "comeback"));
+          c.push(foot);
+        }
+        return c;
+      },
+      side() {
+        const w = winOf();
+        const rows = MOMENTS.filter(([k]) => w[k]).map(([k, label]) => [label, (k === "swing" ? "+" : "") + pctOf(w[k].p),
+          day(w[k].game.startAt), momentClock(w[k])]);
+        return [sideHead("Moments", yearLabel()), table(["Moment", "Win%", "Date", "Clock"], rows, [1])];
+      },
+    },
   ];
+  const panels = () => PANELS.filter((p) => !p.when || p.when());
 
   function draw() {
     const wide = WIDE.matches;
@@ -518,10 +677,12 @@
     }
     const d = view.data.summary;
     const ov = view.data.overview;
-    const p = PANELS[view.card];
+    const list = panels();
+    view.card = Math.max(0, Math.min(list.length - 1, view.card));
+    const p = list[view.card];
     const card = $("mw-card");
     const bars = el("div", "mw-bars");
-    PANELS.forEach((panel, i) => {
+    list.forEach((panel, i) => {
       const b = el("button", i === view.card ? "on" : null);
       b.type = "button";
       b.setAttribute("aria-label", panel.label);
@@ -535,8 +696,9 @@
     const side = $("mw-side");
     side.replaceChildren(...p.side(d, ov));
     if (card.querySelector("img") || side.querySelector("img")) side.append(credit());
+    if (p.win) side.append(lunar());
     $("mw-prev").disabled = view.card === 0;
-    $("mw-next").disabled = view.card === PANELS.length - 1;
+    $("mw-next").disabled = view.card === list.length - 1;
   }
 
   // The art's source, shown wherever its pictures are.
@@ -551,8 +713,141 @@
     return p;
   }
 
+  // The win% model's source, shown wherever win% is.
+  const LUNAR = "Data from Lunar Melee (lunarmelee.com)";
+  function lunar() {
+    return el("p", "mw-label mw-credit", LUNAR);
+  }
+
+  // ---- win% and stocks --------------------------------------------------------------------------
+
+  // One game's win% line (the player's side) in the ladder recap's look: the 50% line, the
+  // 100% / 0% marks, the line, the moment's point (or the swing's stretch) in the accent.
+  const WC = { grid: "#22272e", text: "#e9edf5", muted: "#6b7480", accent: "#ff5a36" };
+  function winChart(m, w, h, kind) {
+    const pad = 14;
+    const line = m.line;
+    const s = svg("svg", { viewBox: "0 0 " + w + " " + h, class: "mw-win-chart", role: "img", "aria-label": "Win%" });
+    s.append(svg("line", { x1: 0, y1: h / 2, x2: w, y2: h / 2, stroke: WC.grid, "stroke-dasharray": "5 5" }));
+    const t1 = svg("text", { x: 8, y: pad + 8, fill: WC.muted });
+    t1.textContent = "100%";
+    const t0 = svg("text", { x: 8, y: h - pad + 2, fill: WC.muted });
+    t0.textContent = "0%";
+    s.append(t1, t0);
+    if (!line || line.length < 2) return s;
+    const f0 = line[0][0], span = Math.max(1, line[line.length - 1][0] - f0);
+    const xy = (f, p) => [((f - f0) / span) * w, pad + (1 - p) * (h - 2 * pad)];
+    const pts = (from, to) => line.filter(([f]) => (from === undefined || f >= from) && (to === undefined || f <= to))
+      .map(([f, p]) => xy(f, p).map((v) => v.toFixed(1)).join(",")).join(" ");
+    const poly = (points, stroke, width) => svg("polyline", { points, fill: "none", stroke, "stroke-width": width,
+      "stroke-linejoin": "round", "stroke-linecap": "round" });
+    s.append(poly(pts(), WC.text, 2.5));
+    let at = m.frame, label = pctOf(m.p);
+    if (kind === "swing" && m.toFrame !== null) {
+      const part = pts(m.frame, m.toFrame);
+      if (part.includes(" ")) s.append(poly(part, WC.accent, 3.5));
+      at = m.toFrame;
+      label = "+" + pctOf(m.p);
+    }
+    let v = line[0][1];
+    for (const [f, p] of line) {
+      if (f > at) break;
+      v = p;
+    }
+    const [x, y] = xy(at, v);
+    s.append(svg("circle", { cx: x.toFixed(1), cy: y.toFixed(1), r: 6, fill: WC.accent }));
+    const right = x < w - 60;
+    const t = svg("text", { x: (right ? x + 10 : x - 10).toFixed(1), y: (y < pad + 20 ? y + 18 : y - 8).toFixed(1),
+      fill: WC.accent, class: "mw-win-dot", "text-anchor": right ? "start" : "end" });
+    t.textContent = label;
+    s.append(t);
+    return s;
+  }
+
+  const momentWhere = (m) => day(m.game.startAt) + " · " + stageName(m.game.stage);
+  const momentClock = (m) => {
+    const a = frameClock(m.frame);
+    const b = m.toFrame !== null && m.toFrame !== undefined ? frameClock(m.toFrame) : a;
+    return a === b ? a : a + "–" + b;
+  };
+
+  // Who played: the player's character (and stock icon), then the opponent's.
+  function matchup(g) {
+    const row = el("div", "mw-moment-who");
+    const mine = el("span", null, charName(g.character));
+    const a = art(g.character, "stock", g.costume);
+    if (a) mine.prepend(a);
+    const theirs = el("span", null, charName(g.oppCharacter));
+    const b = art(g.oppCharacter, "stock", g.oppCostume);
+    if (b) theirs.prepend(b);
+    row.append(mine, el("span", "mw-t2", "vs"), theirs);
+    return row;
+  }
+
+  const MOMENTS = [
+    ["comeback", "Biggest comeback"],
+    ["throw", "Biggest throw"],
+    ["swing", "Biggest swing"],
+  ];
+
+  function momentBox(key, label, m) {
+    const b = el("div", "mw-moment" + (key === "comeback" ? " first" : ""));
+    b.append(el("div", "mw-label", label));
+    if (!m) {
+      b.append(display("–", "mw-moment-num"));
+      return b;
+    }
+    b.append(display((key === "swing" ? "+" : "") + pctOf(m.p), "mw-moment-num" + (key === "comeback" ? " mw-acc" : "")),
+      winChart(m, 420, 150, key), matchup(m.game),
+      el("div", "mw-label mw-fact-sub", momentWhere(m)),
+      el("div", "mw-label mw-fact-sub", momentClock(m) + " · " + result(m.game.won) + (m.game.opponent ? " · " + m.game.opponent : "")));
+    return b;
+  }
+
+  // The average low point per month, as bars (higher is better).
+  function lowMonths(w) {
+    const byMonth = new Map(w.months.map((m) => [m.month, m]));
+    const list = view.year
+      ? Array.from({ length: 12 }, (_, i) => {
+        const k = view.year + "-" + String(i + 1).padStart(2, "0");
+        return byMonth.get(k) || { month: k, games: 0, avgLow: 0 };
+      })
+      : w.months.slice(-24);
+    const W = 900, H = 170, top = 24, base = H - 28;
+    const s = svg("svg", { viewBox: "0 0 " + W + " " + H, class: "mw-wide-chart", "aria-hidden": "true" });
+    s.append(svg("line", { x1: 0, y1: base + 0.5, x2: W, y2: base + 0.5, stroke: "#2a3038" }));
+    const slot = W / Math.max(1, list.length), bw = Math.min(54, slot * 0.62);
+    const max = Math.max(0.01, ...list.map((m) => m.avgLow));
+    list.forEach((m, i) => {
+      const x = i * slot + (slot - bw) / 2;
+      if (m.games) {
+        const hh = Math.max(3, ((base - top) * m.avgLow) / max);
+        s.append(svg("rect", { x: x.toFixed(1), y: (base - hh).toFixed(1), width: bw.toFixed(1), height: hh.toFixed(1), rx: 3, fill: CHART }));
+        s.append(svgText(x + bw / 2, base - hh - 7, pctOf(m.avgLow), { class: "mw-chart-n" }));
+      }
+      s.append(svgText(x + bw / 2, base + 19, MONTHS[Number(m.month.slice(5, 7)) - 1], { class: "mw-chart-x" }));
+    });
+    return s;
+  }
+
+  function momentsTable(w) {
+    const rows = MOMENTS.filter(([k]) => w[k]).map(([k, label]) => {
+      const m = w[k];
+      return [label, (k === "swing" ? "+" : "") + pctOf(m.p), day(m.game.startAt), stageName(m.game.stage), charName(m.game.character),
+        m.game.opponent || "–", charName(m.game.oppCharacter), momentClock(m), result(m.game.won)];
+    });
+    return table(["Moment", "Win%", "Date", "Stage", "Character", "Opponent", "Their character", "Clock", "Result"], rows, [1]);
+  }
+
+  function stockRows(p) {
+    const f = p.fastestTaken, l = p.longestSurvived;
+    return [["Games read", num(p.games)], ["Stocks taken", num(p.stocksTaken)], ["Stocks lost", num(p.stocksLost)],
+      ["Avg stock", stockClock(p.avgStock)], ["Fastest taken", f ? stockClock(f.frames) : "–"], ["Date", f ? day(f.game.startAt) : "–"],
+      ["Longest stock", l ? stockClock(l.frames) : "–"], ["Date", l ? day(l.game.startAt) : "–"]];
+  }
+
   function go(i) {
-    view.card = Math.max(0, Math.min(PANELS.length - 1, i));
+    view.card = Math.max(0, Math.min(panels().length - 1, i));
     draw();
   }
 
@@ -567,19 +862,23 @@
     { id: "stages", label: "Stages" },
     { id: "opponents", label: "Opponents" },
     { id: "months", label: "Months" },
+    { id: "moments", label: "Moments", when: winOf },
   ];
+  const tabs = () => TABS.filter((t) => !t.when || t.when());
   // The tab lives in the address (#characters), so a reload or a shared link keeps it.
-  view.tab = Math.max(0, TABS.findIndex((t) => "#" + t.id === location.hash));
+  view.tabId = (TABS.find((t) => "#" + t.id === location.hash) || TABS[0]).id;
+  const tabIndex = () => Math.max(0, tabs().findIndex((t) => t.id === view.tabId));
 
   function goTab(i) {
-    const next = Math.max(0, Math.min(TABS.length - 1, i));
-    if (next === view.tab && location.hash === "#" + TABS[next].id) return;
-    view.tab = next;
+    const list = tabs();
+    const next = Math.max(0, Math.min(list.length - 1, i));
+    if (list[next].id === view.tabId && location.hash === "#" + list[next].id) return;
+    view.tabId = list[next].id;
     try {
-      history.replaceState(null, "", "#" + TABS[next].id);
+      history.replaceState(null, "", "#" + list[next].id);
     } catch (_) { /* a file: page may refuse; the tab still changes */ }
     drawDesk();
-    const on = document.getElementById("mw-tab-" + TABS[next].id);
+    const on = document.getElementById("mw-tab-" + list[next].id);
     if (on && document.activeElement && document.activeElement.getAttribute("role") === "tab") on.focus();
   }
 
@@ -711,10 +1010,14 @@
         ];
       },
       table(d, ov) {
-        return table(["Games", "Wins", "Losses", "No result", "Win rate", "Hours", "Characters", "Stages", "Opponents", "Replays", "No code", "Unreadable"],
+        const t = table(["Games", "Wins", "Losses", "No result", "Win rate", "Hours", "Characters", "Stages", "Opponents", "Replays", "No code", "Unreadable"],
           [[num(d.games), num(d.wins), num(d.losses), num(d.noResult), rate(d), hours(d.seconds), num(d.characters.length),
             num(d.stages.length), num(d.opponents.length), num(ov.replays), num(ov.noCode), num(failed)]],
           [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+        const p = stocksOf();
+        if (!p) return t;
+        const rows = stockRows(p);
+        return [t, table(rows.map((r) => r[0]), [rows.map((r) => r[1])], rows.map((_, i) => i))];
       },
     },
     characters: {
@@ -788,9 +1091,36 @@
         ];
       },
       table(d) {
-        return table(["Month", "Games", "W", "L", "No result", "Win rate"],
-          d.months.map((m) => [monthLabel(m.month), num(m.games), num(m.wins), num(m.losses), num(m.games - m.wins - m.losses), rate(m)]), [1, 2, 3, 4, 5]);
+        const w = winOf();
+        const low = new Map(w ? w.months.map((m) => [m.month, m]) : []);
+        const head = ["Month", "Games", "W", "L", "No result", "Win rate"];
+        if (w) head.push("Avg low");
+        return table(head, d.months.map((m) => {
+          const r = [monthLabel(m.month), num(m.games), num(m.wins), num(m.losses), num(m.games - m.wins - m.losses), rate(m)];
+          if (w) r.push(low.has(m.month) ? pctOf(low.get(m.month).avgLow) : "–");
+          return r;
+        }), w ? [1, 2, 3, 4, 5, 6] : [1, 2, 3, 4, 5]);
       },
+      win: () => !!winOf(),
+    },
+    moments: {
+      panel() {
+        const w = winOf();
+        const grid = el("div", "mw-moments");
+        for (const [k, label] of MOMENTS) grid.append(momentBox(k, label, w[k]));
+        return [
+          panelHead("Moments · " + yearLabel(), num(w.games) + " games"),
+          grid,
+          el("div", "mw-label mw-moments-sub", "Avg low by month"),
+          lowMonths(w),
+        ];
+      },
+      table() {
+        const w = winOf();
+        const months = table(["Month", "Games", "Avg low"], w.months.map((m) => [monthLabel(m.month), num(m.games), pctOf(m.avgLow)]), [1, 2]);
+        return [momentsTable(w), months];
+      },
+      win: () => true,
     },
   };
 
@@ -829,26 +1159,41 @@
       el("div", "mw-label mw-fact-sub", lg ? stageName(lg.stage) : ""));
     pair.append(a, b);
     out.push(pair);
+    const p = stocksOf();
+    if (p) {
+      const trio = sideBox("mw-side-trio");
+      const f = p.fastestTaken, l = p.longestSurvived;
+      for (const [label, v, sub] of [["Avg stock", stockClock(p.avgStock), num(p.stocksLost) + " lost"],
+        ["Fastest taken", f ? stockClock(f.frames) : "–", f ? day(f.game.startAt) : ""],
+        ["Longest stock", l ? stockClock(l.frames) : "–", l ? day(l.game.startAt) : ""]]) {
+        const c = el("div");
+        c.append(el("div", "mw-label", label), display(v, "mw-side-num"), el("div", "mw-label mw-fact-sub", sub));
+        trio.append(c);
+      }
+      out.push(trio);
+    }
     return out;
   }
 
   function drawDesk() {
     const d = view.data.summary;
     const ov = view.data.overview;
-    const tab = TABS[view.tab];
+    const list = tabs();
+    const tab = list[tabIndex()];
     $("mw-head-label").textContent = "Moonwalk · " + (d.code || "–") + " · " + yearLabel();
     const title = $("mw-head-title");
     title.replaceChildren(display(num(d.games), "mw-head-big"), display("Games", "mw-head-unit mw-t2"));
     $("mw-head-nums").replaceChildren(headNum("Hours", hours(d.seconds)), headNum("Win rate", rate(d), "mw-acc"),
       headNum("Record", d.wins + "–" + d.losses));
-    const tabs = $("mw-tabs");
-    tabs.replaceChildren(...TABS.map((t, i) => {
-      const b = el("button", i === view.tab ? "on" : null, t.label);
+    const tabBar = $("mw-tabs");
+    tabBar.replaceChildren(...list.map((t, i) => {
+      const on = t.id === tab.id;
+      const b = el("button", on ? "on" : null, t.label);
       b.type = "button";
       b.id = "mw-tab-" + t.id;
       b.setAttribute("role", "tab");
-      b.setAttribute("aria-selected", String(i === view.tab));
-      b.tabIndex = i === view.tab ? 0 : -1;
+      b.setAttribute("aria-selected", String(on));
+      b.tabIndex = on ? 0 : -1;
       b.addEventListener("click", () => goTab(i));
       return b;
     }), el("span", "mw-tabs-keys mw-mono", "← →"));
@@ -858,9 +1203,13 @@
     const side = $("mw-desk-side");
     side.replaceChildren(...deskSide(d));
     if (panel.querySelector("img") || side.querySelector("img")) side.append(credit());
+    const winShown = DESK[tab.id].win && DESK[tab.id].win();
+    if (winShown) side.append(lunar());
     const below = $("mw-desk-table");
-    below.replaceChildren(DESK[tab.id].table(d, ov));
+    const t = DESK[tab.id].table(d, ov);
+    below.replaceChildren(...(Array.isArray(t) ? t : [t]));
     if (below.querySelector("img")) below.append(credit());
+    if (winShown) below.append(lunar());
   }
 
   WIDE.addEventListener("change", () => {
@@ -1036,6 +1385,7 @@
   $("mw-code").addEventListener("change", (e) => {
     view.code = e.target.value;
     showResults(false);
+    framePass();
   });
   $("mw-year").addEventListener("change", (e) => {
     view.year = Number(e.target.value);
@@ -1051,7 +1401,7 @@
     if (!view.data) return;
     const step = e.key === "ArrowLeft" ? -1 : e.key === "ArrowRight" ? 1 : 0;
     if (!step) return;
-    if (WIDE.matches) goTab(view.tab + step);
+    if (WIDE.matches) goTab(tabIndex() + step);
     else go(view.card + step);
   });
 })();

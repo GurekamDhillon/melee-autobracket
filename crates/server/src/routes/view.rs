@@ -490,6 +490,11 @@ mod tests {
             "mw_result_len",
             "mw_reset",
             "mw_set_offsets",
+            "mw_set_model",
+            "mw_has_model",
+            "mw_game_count",
+            "mw_frame_targets",
+            "mw_add_frames",
             "memory",
         ] {
             assert!(

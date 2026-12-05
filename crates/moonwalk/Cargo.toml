@@ -13,8 +13,11 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 replay.workspace = true
+# The win% model (state-only); its weights come from the page at run time.
+winprob.workspace = true
 
 [dev-dependencies]
 replay = { workspace = true, features = ["testkit"] }
+winprob = { workspace = true, features = ["testkit"] }
 # The freshness test hashes the sources the committed wasm was built from.
 sha2.workspace = true

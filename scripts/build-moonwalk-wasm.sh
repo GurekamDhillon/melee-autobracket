@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds the Moonwalk parser (crates/moonwalk) for the browser and stores it where the server
 # embeds it: crates/server/assets/moonwalk/moonwalk.wasm, plus moonwalk.wasm.stamp (the SHA-256
-# of its sources and of the wasm; crates/moonwalk/tests/wasm_fresh.rs checks both).
+# of its sources in crates/moonwalk, crates/replay and crates/winprob, and of the wasm;
+# crates/moonwalk/tests/wasm_fresh.rs checks both).
 #
 #   scripts/build-moonwalk-wasm.sh           build, then write the wasm and the stamp
 #   scripts/build-moonwalk-wasm.sh --check   no build: is the committed wasm fresh?
@@ -16,8 +17,8 @@ out=crates/server/assets/moonwalk
 # Repo-relative paths in byte order; each as `path\n`, its bytes without `\r`, then `\n`.
 sources_hash() {
   {
-    printf '%s\n' crates/moonwalk/Cargo.toml crates/replay/Cargo.toml
-    find crates/moonwalk/src crates/replay/src -type f -name '*.rs'
+    printf '%s\n' crates/moonwalk/Cargo.toml crates/replay/Cargo.toml crates/winprob/Cargo.toml
+    find crates/moonwalk/src crates/replay/src crates/winprob/src -type f -name '*.rs'
   } | LC_ALL=C sort | while IFS= read -r f; do
     printf '%s\n' "$f"
     tr -d '\r' <"$f"

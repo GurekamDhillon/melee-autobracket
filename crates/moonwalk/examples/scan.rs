@@ -4,6 +4,9 @@
 //!
 //!     cargo run -p moonwalk --example scan --release -- <dir> [code]
 //!
+//! With `MOONWALK_MODEL=<evalbar.bin>` it also runs the frame pass on that code's games (as the
+//! page does, every year) and prints the frame stats and win% moments per year, without lines.
+//!
 //! For every `.slp` under `<dir>`: the fast pass (first 64 KB, last 128 KB) as the page reads
 //! it, then the whole file with `replay::parse`, and the two compared. Then the summary of the
 //! most frequent code (or `code`) with counts the page does not show: why games have no
@@ -62,6 +65,7 @@ fn main() {
     // Folder name (the parent directory) per game, same order as `games`.
     let mut folders: Vec<String> = Vec::new();
     let mut names: Vec<String> = Vec::new();
+    let mut paths: Vec<PathBuf> = Vec::new();
     let mut fast_ok = 0u32;
     let mut needed_whole = 0u32;
     let mut failures: BTreeMap<String, u32> = BTreeMap::new();
@@ -225,6 +229,7 @@ fn main() {
                 .unwrap_or_default(),
         );
         games.push(GameFacts::from_replay(&facts, start_at));
+        paths.push(path.clone());
     }
     let elapsed = t0.elapsed();
 
@@ -341,6 +346,97 @@ fn main() {
         s.best_streak,
         s.longest.as_ref().map(|l| (l.seconds, &l.start_at))
     );
+    if let Some(m) = std::env::var_os("MOONWALK_MODEL") {
+        frame_pass(
+            &games,
+            &paths,
+            &code,
+            &ov.years,
+            &std::fs::read(m).expect("model"),
+        );
+    }
+}
+
+/// The page's frame pass on `code`'s games, then its numbers per year (no win% lines).
+fn frame_pass(games: &[GameFacts], paths: &[PathBuf], code: &str, years: &[i32], model: &[u8]) {
+    let wp = winprob::WinProb::from_bytes(model).expect("weights");
+    let t0 = std::time::Instant::now();
+    let mut read = Vec::new();
+    let mut failed = 0;
+    for (g, p) in games.iter().zip(paths) {
+        if g.players.len() != 2 || g.player_with(code).is_none() {
+            continue;
+        }
+        match std::fs::read(p)
+            .ok()
+            .and_then(|b| moonwalk::play::analyse_file(&b, Some(&wp)))
+        {
+            Some(f) => read.push((g, f)),
+            None => failed += 1,
+        }
+    }
+    println!(
+        "frame pass: {} games read whole, {failed} not, in {:.1}s",
+        read.len(),
+        t0.elapsed().as_secs_f64()
+    );
+    let refs: Vec<(&GameFacts, &moonwalk::play::GameFrames)> =
+        read.iter().map(|(g, f)| (*g, f)).collect();
+    let mut ys: Vec<Option<i32>> = years.iter().copied().map(Some).collect();
+    ys.push(None);
+    for y in ys {
+        let p = moonwalk::play::play_year(&refs, code, y);
+        let at = |m: &Option<moonwalk::play::WinMoment>| {
+            m.as_ref().map(|m| {
+                (
+                    (m.p * 1000.0).round() / 1000.0,
+                    m.frame,
+                    m.game.start_at.clone(),
+                    m.game.stage,
+                    m.game.won,
+                    m.line.iter().map(|x| x.1).fold(f32::INFINITY, f32::min),
+                    m.line.iter().map(|x| x.1).fold(0.0, f32::max),
+                )
+            })
+        };
+        println!(
+            "year {y:?}: games {} lost {} taken {} avg stock {:?} fastest {:?} longest {:?}",
+            p.games,
+            p.stocks_lost,
+            p.stocks_taken,
+            p.avg_stock.map(|a| (a / 60.0 * 10.0).round() / 10.0),
+            p.fastest_taken
+                .as_ref()
+                .map(|s| (s.frames, s.game.start_at.clone())),
+            p.longest_survived
+                .as_ref()
+                .map(|s| (s.frames, s.game.start_at.clone())),
+        );
+        if let Some(w) = &p.win {
+            println!("  win% games {}", w.games);
+            println!(
+                "  comeback (p, frame, at, stage, won, line min, line max) {:?}",
+                at(&w.comeback)
+            );
+            println!("  throw {:?}", at(&w.throw));
+            println!(
+                "  swing {:?} to {:?}",
+                at(&w.swing),
+                w.swing.as_ref().map(|s| s.to_frame)
+            );
+            println!(
+                "  months {:?}",
+                w.months
+                    .iter()
+                    .map(|m| (
+                        m.month.clone(),
+                        m.games,
+                        (m.avg_low * 1000.0).round() / 1000.0
+                    ))
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
 }
 
 /// Days since 1970-01-01 of a proleptic Gregorian date.

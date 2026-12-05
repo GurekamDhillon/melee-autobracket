@@ -1,4 +1,4 @@
 # Written by scripts/build-moonwalk-wasm.sh; checked by crates/moonwalk/tests/wasm_fresh.rs.
-sources b826271b0992156858ef48999ee42936f837d2c8a3b91b47b348e976a5bf1cbf
-wasm 41170df4182eaccbae51efb81d75f0a1fd30bd60c2cb2a560681d810bca67751
+sources 7bf843fade8fa8d65ed149fc04fcb4ada7a39f33da970d21ff428366973ff260
+wasm 5005931d6a359aebb3c3859c35b08d54f779855e4eba182be6ec897affa7dca4
 rustc rustc 1.99.0 (b940084d7 2026-09-28)

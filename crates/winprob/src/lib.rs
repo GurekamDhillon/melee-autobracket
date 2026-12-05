@@ -70,6 +70,12 @@ fn raw(f: &FrameState) -> FrameRaw {
     }
 }
 
+/// Weights of a tiny deterministic model, for tests. Never real weights.
+#[cfg(feature = "testkit")]
+pub fn synthetic_model_bytes() -> Vec<u8> {
+    model::testutil::synthetic_model_bytes(0)
+}
+
 impl WinProb {
     pub fn load(path: &Path) -> Result<WinProb, String> {
         let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;

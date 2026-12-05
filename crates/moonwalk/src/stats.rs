@@ -74,7 +74,8 @@ impl GameFacts {
         u64::try_from(self.last_frame.max(0)).unwrap_or(0) / 60
     }
 
-    fn year(&self) -> Option<i32> {
+    /// The start time's year, if it has one.
+    pub fn year(&self) -> Option<i32> {
         let s = self.start_at.as_deref()?;
         let y = s.get(..4)?;
         y.bytes()
@@ -83,7 +84,7 @@ impl GameFacts {
     }
 
     /// `2026-03`, if the start time has one.
-    fn month(&self) -> Option<&str> {
+    pub fn month(&self) -> Option<&str> {
         let s = self.start_at.as_deref()?;
         let m = s.get(..7)?;
         let b = m.as_bytes();
@@ -94,7 +95,8 @@ impl GameFacts {
         ok.then_some(m)
     }
 
-    fn player_with(&self, code: &str) -> Option<&Player> {
+    /// The player with connect code `code`, if they played.
+    pub fn player_with(&self, code: &str) -> Option<&Player> {
         self.players
             .iter()
             .find(|p| p.code.as_deref() == Some(code))
@@ -482,7 +484,7 @@ fn civil_from_days(z: i64) -> (i64, i64, i64) {
 // ---- JSON, by hand (the wasm carries no serde) ----------------------------------------------
 
 /// A JSON string literal.
-fn js(s: &str) -> String {
+pub(crate) fn js(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
     for c in s.chars() {
@@ -502,11 +504,11 @@ fn js(s: &str) -> String {
     out
 }
 
-fn opt_js(s: Option<&str>) -> String {
+pub(crate) fn opt_js(s: Option<&str>) -> String {
     s.map_or_else(|| "null".to_string(), js)
 }
 
-fn opt_bool(b: Option<bool>) -> &'static str {
+pub(crate) fn opt_bool(b: Option<bool>) -> &'static str {
     match b {
         Some(true) => "true",
         Some(false) => "false",
@@ -521,7 +523,7 @@ fn record_js(r: &Record) -> String {
     )
 }
 
-fn list<T>(items: &[T], f: impl Fn(&T) -> String) -> String {
+pub(crate) fn list<T>(items: &[T], f: impl Fn(&T) -> String) -> String {
     let v: Vec<String> = items.iter().map(f).collect();
     format!("[{}]", v.join(","))
 }

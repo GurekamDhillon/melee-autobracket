@@ -2,6 +2,7 @@
 """Writes Moonwalk as one HTML file a player opens from disk: no server, no install, no requests.
 
     python tools/moonwalk_standalone.py <out.html> [--art <dir>] [--costumes all|0] [--raw-art]
+                                       [--model <evalbar.bin>]
 
 The file carries, inline:
 - the page's CSS (crates/server/assets/site.css) with both fonts as data: URLs (34 KB);
@@ -18,6 +19,10 @@ data: URLs, every costume by default, so panels show the costume actually played
 scaled and stored as WebP unless `--raw-art`; needs Pillow). The page then shows the pack's
 credit wherever its pictures are. Art packs are private: never commit one, and write the output
 outside the repository (the script refuses an art build inside it).
+
+`--model <file>` embeds win% weights (`GMEVAL01`, e.g. evalbar-noskill.bin) as base64, so the frame
+pass draws each game's win% line and the page shows the Moments tab, with the Lunar Melee credit.
+Weights are never committed either; the script refuses a model build inside the repository too.
 """
 
 import argparse
@@ -95,7 +100,15 @@ def art_json(art_dir, costumes, raw):
     return json.dumps(out, separators=(",", ":"))
 
 
-def build(art_dir=None, costumes="all", raw=False):
+def model_b64(path):
+    with open(path, "rb") as f:
+        data = f.read()
+    if data[:8] != b"GMEVAL01":
+        sys.exit("not GMEVAL01 weights: " + path)
+    return base64.b64encode(data).decode("ascii")
+
+
+def build(art_dir=None, costumes="all", raw=False, model=None):
     css = read("site.css")
     for name in ("bricolage-grotesque-800.woff2", "autobracket-text-700.woff2"):
         url = '"/assets/fonts/%s"' % name
@@ -131,6 +144,8 @@ def build(art_dir=None, costumes="all", raw=False):
     ]
     if art:
         parts.append('<script type="application/json" id="mw-art">%s</script>' % art)
+    if model:
+        parts.append('<script type="application/octet-stream" id="mw-model">%s</script>' % model_b64(model))
     parts.append('<script>\n"use strict";\n%s\n%s\n</script>' % (shim, script))
     parts += ["</body>", "</html>", ""]
     return "\n".join(parts)
@@ -144,11 +159,12 @@ def main():
                     help="with --art: every costume (default; the page shows the one played) or 0 only")
     ap.add_argument("--raw-art", action="store_true",
                     help="with --art: embed the pack's PNGs unchanged (no scaling, no WebP)")
+    ap.add_argument("--model", help="win%% weights (GMEVAL01) to embed; the page then shows win%% moments")
     a = ap.parse_args()
     out = os.path.abspath(a.out)
-    if a.art and out.startswith(ROOT + os.sep):
-        sys.exit("refusing to write an art build inside the repository: " + out)
-    html = build(a.art, a.costumes, a.raw_art)
+    if (a.art or a.model) and out.startswith(ROOT + os.sep):
+        sys.exit("refusing to write an art or model build inside the repository: " + out)
+    html = build(a.art, a.costumes, a.raw_art, a.model)
     os.makedirs(os.path.dirname(out), exist_ok=True)
     with open(out, "w", encoding="utf-8", newline="\n") as f:
         f.write(html)

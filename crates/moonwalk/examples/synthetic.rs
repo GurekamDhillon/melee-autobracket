@@ -95,16 +95,46 @@ fn main() {
                 .code(me, "MOON#123")
                 .code(them, code);
         }
-        let mut f = -123;
-        while f < last {
-            b = b.frame(f, 1, 4, 0.0).frame(f, 2, 4, 0.0);
-            f += stride;
-        }
         let i_win = rng.below(100) < 58;
         let (w, l) = if i_win { (me, them) } else { (them, me) };
         let end = rng.below(100);
+        let kept = 1 + rng.below(3) as u8;
+        // Every stock lost, in a random order and at random times: the winner loses 4 - kept,
+        // the loser all 4. Percent climbs between a player's deaths.
+        let mut deaths: Vec<(i32, u8)> = Vec::new();
+        let mut order: Vec<u8> = std::iter::repeat_n(w, usize::from(4 - kept))
+            .chain(std::iter::repeat_n(l, 3))
+            .collect();
+        for i in (1..order.len()).rev() {
+            order.swap(i, rng.below(i as u32 + 1) as usize);
+        }
+        order.push(l);
+        let n_deaths = order.len() as i32;
+        for (i, port) in order.into_iter().enumerate() {
+            let t = (last * (i as i32 + 1)) / (n_deaths + 1) + rng.below(240) as i32 - 120;
+            deaths.push((t.clamp(60, last - 1), port));
+        }
+        deaths.sort_unstable();
+        deaths.last_mut().unwrap().0 = last;
+        let state = |port: u8, f: i32| {
+            let gone: Vec<i32> = deaths
+                .iter()
+                .filter(|d| d.1 == port && d.0 <= f)
+                .map(|d| d.0)
+                .collect();
+            let since = gone.last().copied().unwrap_or(0);
+            let pct = ((f - since).max(0) as f32 / 60.0 * 2.2).min(180.0);
+            (4 - gone.len() as u8, pct)
+        };
+        let mut f = -123;
+        while f < last {
+            let (s1, p1) = state(1, f);
+            let (s2, p2) = state(2, f);
+            b = b.frame(f, 1, s1, p1).frame(f, 2, s2, p2);
+            f += stride;
+        }
         b = b
-            .frame(last, w, 1 + rng.below(3) as u8, 40.0)
+            .frame(last, w, kept, state(w, last).1)
             .frame(last, l, 0, 0.0);
         b = match end {
             0..=2 => b,                 // disconnect: no Game End
