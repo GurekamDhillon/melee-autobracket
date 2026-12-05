@@ -111,3 +111,9 @@ Success: a player finishes a set and the first thing they see is who won and how
 - **Win% added per player** is in release 1. Every swing in a game's win% line is credited to the player whose action caused it (a hit, a stock taken), so moment cards can say "your edgeguard: +31%". It uses the same model; no new training.
 - **Model choice:** ship whichever of the two weight files scores better (log loss and calibration) on held-out games. The models were trained on Lunar Melee data, which the owner confirmed the terms allow; every page and image that shows win% carries the credit "Data from Lunar Melee (lunarmelee.com)".
 - **Later projects, not release 1:** a danger meter (chance of losing the current stock soon), decision quality (compare a player's choice with what strong players do in that state), and the what-if engine.
+
+## Home page and copy (owner, 2026-12-04)
+
+- **Landing (`/`, signed out):** the "pitch first" layout: a headline area, one real recap as the proof, the three steps, then links to live sets, the ladder and the next bracket. Mockup: `2026-12-04-mockups/home-v2.html` (option B).
+- **The first click in (and `/` when signed in):** the "live first" hub: a "your last set" strip, live sets with win% lines, tonight's biggest plays, the ladder's top 5. Mockup: same file, option A.
+- **Copy:** the site shows data and labels only (names, numbers, nav and button labels, section labels). No tagline, explainer sentence, step description or other prose ships unless the owner approved that exact text. **Approved copy so far: none.** The mockups' sentences are placeholders. Build tasks leave copy slots empty or label-only.
