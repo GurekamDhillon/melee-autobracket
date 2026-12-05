@@ -6,6 +6,7 @@
 
 pub mod conversions;
 pub mod encoding;
+pub mod habits;
 pub mod mlp;
 #[cfg(feature = "testkit")]
 pub mod testkit;
@@ -17,5 +18,6 @@ pub use encoding::{
     encode_frame, history, move_category, Feat, ENCODING_VERSION, HISTORY_STEPS, HISTORY_STRIDE, NCAT,
     NNUM, PB,
 };
+pub use habits::{habits, shrink, HabitCounts, PopTable, SHRINK_K};
 pub use mlp::{embed, Mlp};
 pub use weights::Weights;

@@ -15,7 +15,7 @@ const PUNISH_RESET_FRAMES: u32 = 45;
 
 const BARREL_WAIT: u16 = 0x125;
 
-fn is_damaged(s: u16) -> bool {
+pub(crate) fn is_damaged(s: u16) -> bool {
     (0x4B..=0x5B).contains(&s) || s == 0x26 || s == 0xB9 || s == 0xC1
 }
 
