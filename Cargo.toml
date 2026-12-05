@@ -46,3 +46,8 @@ hmac = "=0.12.1"
 base64 = "=0.22.1"
 jsonwebtoken = { version = "=11.1.0", default-features = false, features = ["rust_crypto"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "fmt", "env-filter", "registry"] }
+
+# The Moonwalk parser ships to browsers as wasm: smaller beats faster there.
+[profile.release.package.moonwalk]
+opt-level = "s"
+strip = true

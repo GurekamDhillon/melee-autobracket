@@ -1,0 +1,20 @@
+[package]
+name = "moonwalk"
+description = "A player's year on Slippi from their own replays, computed in the browser (wasm)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+# cdylib: the page's `moonwalk.wasm` (`scripts/build-moonwalk-wasm.sh`); rlib: native tests.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+replay.workspace = true
+
+[dev-dependencies]
+replay = { workspace = true, features = ["testkit"] }
+# The freshness test hashes the sources the committed wasm was built from.
+sha2.workspace = true
