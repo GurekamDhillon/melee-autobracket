@@ -106,13 +106,25 @@ def build_wordmark():
 LETTERS_D, DOT_D, WM_INK = build_wordmark()
 
 
-def wordmark_body(color=None):
+# Light version (for white or light backgrounds): ink and accent. #ff5a36 on white is 3.1:1,
+# above the 3:1 minimum for graphics, so the accent is kept as is.
+LIGHT_INK = C["bg"]
+LIGHT_ACCENT = C["accent"]
+
+
+def wordmark_body(color=None, accent=None):
     return (f'<path d="{LETTERS_D}" fill="{color or C["text"]}"/>'
-            f'<path d="{DOT_D}" fill="{C["accent"]}"/>')
+            f'<path d="{DOT_D}" fill="{accent or C["accent"]}"/>')
 
 
-def mark_body():
-    return f'<g transform="scale({MARK_K:g})">{svg_inner(SRC / "mark.svg")}</g>'
+def mark_inner(ink=None, accent=None):
+    """mark.svg's content, with its line (and dot) recoloured if asked."""
+    return (svg_inner(SRC / "mark.svg").replace(C["text"], ink or C["text"])
+            .replace(C["accent"], accent or C["accent"]))
+
+
+def mark_body(ink=None, accent=None):
+    return f'<g transform="scale({MARK_K:g})">{mark_inner(ink, accent)}</g>'
 
 
 LOCKUP_INK = (MARK_INK[0] * MARK_K, min(MARK_INK[1] * MARK_K, WM_INK[1]),
@@ -132,8 +144,8 @@ def ink_h_over_w(ink):
     return (ink[3] - ink[1]) / (ink[2] - ink[0])
 
 
-def lockup_body():
-    return mark_body() + wordmark_body()
+def lockup_body(ink=None, accent=None):
+    return mark_body(ink, accent) + wordmark_body(ink, accent)
 
 
 def write_sources():
@@ -173,21 +185,23 @@ def bg_rect(w, h, color):
     return f'<rect width="{w}" height="{h}" fill="{color}"/>'
 
 
-def lockup_canvas(width, pad_frac, background):
+def lockup_canvas(width, pad_frac, background, light=False):
     """Lockup with padding pad_frac x ink height on every side."""
     iw = LOCKUP_INK[2] - LOCKUP_INK[0]
     ih = LOCKUP_INK[3] - LOCKUP_INK[1]
     pad = pad_frac * ih
     k = width / (iw + 2 * pad)
     height = round((ih + 2 * pad) * k)
-    body = (bg_rect(width, height, C["bg"]) if background else "")
-    body += placed(lockup_body(), LOCKUP_INK, width / 2, height / 2, iw * k)
+    ink, accent = (LIGHT_INK, LIGHT_ACCENT) if light else (None, None)
+    body = (bg_rect(width, height, "#ffffff" if light else C["bg"]) if background else "")
+    body += placed(lockup_body(ink, accent), LOCKUP_INK, width / 2, height / 2, iw * k)
     return width, height, body
 
 
-def mark_square(size, tile, mark_frac):
+def mark_square(size, tile, mark_frac, light=False):
     body = bg_rect(size, size, tile) if tile else ""
-    body += placed(svg_inner(SRC / "mark.svg"), MARK_INK_32, size / 2, size / 2, size * mark_frac)
+    ink, accent = (LIGHT_INK, LIGHT_ACCENT) if light else (None, None)
+    body += placed(mark_inner(ink, accent), MARK_INK_32, size / 2, size / 2, size * mark_frac)
     return size, size, body
 
 
@@ -213,6 +227,10 @@ for wd in (512, 1024, 2048):
     job(f"logo/lockup-bg-{wd}.png", lockup_canvas(wd, 1.25, True))
     job(f"logo/lockup-transparent-{wd}.png", lockup_canvas(wd, 0.25, False))
 job("logo/monogram-transparent-1024.png", mark_square(1024, None, 0.80))
+for wd in (512, 1024, 2048):
+    job(f"logo/lockup-light-bg-{wd}.png", lockup_canvas(wd, 1.25, True, light=True))
+    job(f"logo/lockup-light-transparent-{wd}.png", lockup_canvas(wd, 0.25, False, light=True))
+job("logo/monogram-light-transparent-1024.png", mark_square(1024, None, 0.80, light=True))
 for sz in (400, 800, 1024):
     job(f"avatar/avatar-{sz}.png", mark_square(sz, C["raised"], 0.56))
 job("avatar/monogram-avatar-1024.png", mark_square(1024, C["bg"], 0.56))
@@ -281,9 +299,15 @@ def write_colors():
 def contact_sheet(pngs):
     mono = ImageFont.truetype(str(FONTS / "hasklig-400.ttf"), 18)
     W, margin, gap, row_h = 2400, 48, 32, 300
-    items = list(pngs.items()) + [("icon/melee-rs.ico (16 24 32 48 64 128 256)", None)]
+    dark = [(r, p) for r, p in pngs.items() if "-light-" not in r]
+    light = [(r, p) for r, p in pngs.items() if "-light-" in r]
+    items = dark + [("icon/melee-rs.ico (16 24 32 48 64 128 256)", None), ("BREAK", None)] + light
     rows, row, x = [], [], margin
     for rel, p in items:
+        if rel == "BREAK":
+            rows.append(row)
+            row, x = [], margin
+            continue
         if p is None:
             im = Image.new("RGBA", (sum(ICO_ALL) + 12 * len(ICO_ALL), 256), (0, 0, 0, 0))
             xx = 0
@@ -298,10 +322,16 @@ def contact_sheet(pngs):
         if x + slot > W - margin and row:
             rows.append(row)
             row, x = [], margin
-        row.append((rel, th, p is not None and "transparent" in rel or p is None or "icon/" in rel))
+        if "-light-" in rel:
+            back = "white"
+        elif p is None or "transparent" in rel or "icon/" in rel:
+            back = "checker"
+        else:
+            back = None
+        row.append((rel, th, back))
         x += slot + gap
     rows.append(row)
-    H = margin + sum(max(t.height for _, t, _ in r) + 40 + gap for r in rows) + margin
+    H = margin + sum(max(t.height for _, t, _ in r) + 40 + gap + 32 for r in rows) + margin
     sheet = Image.new("RGBA", (W, H), C["bg"])
     draw = ImageDraw.Draw(sheet)
     y = margin
@@ -310,7 +340,10 @@ def contact_sheet(pngs):
         x = margin
         for rel, th, checker in r:
             ty = y + rh - th.height
-            if checker:
+            if checker == "white":
+                pad = 0
+                draw.rectangle([x - pad, ty - pad, x + th.width + pad - 1, ty + th.height + pad - 1], fill="#ffffff")
+            elif checker:
                 cb = Image.new("RGBA", th.size, "#2a3038")
                 cd = ImageDraw.Draw(cb)
                 for cy in range(0, th.height, 12):
@@ -321,7 +354,7 @@ def contact_sheet(pngs):
             sheet.alpha_composite(th, (x, ty))
             draw.text((x, y + rh + 10), rel, font=mono, fill=C["text-2"])
             x += max(th.width, round(mono.getlength(rel))) + gap
-        y += rh + 40 + gap
+        y += rh + 40 + gap + 32
     sheet.convert("RGB").save(DIST / "contact-sheet.png")
 
 

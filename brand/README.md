@@ -27,6 +27,9 @@ Lockup geometry: mark in a 30 px box, wordmark 24 px, letter-spacing 0.02em, gap
 (in `render.py`) x cap height from the dot's right edge to the M's left edge,
 cap height centred on the mark's centre line.
 
+Light version (`-light-` files): mark and wordmark #0a0c0e, dot and full stop #ff5a36
+(3.1:1 on white). Set by `LIGHT_INK` / `LIGHT_ACCENT` in `render.py`.
+
 ## Rendered files (`brand/dist/`)
 
 | file | size |
@@ -36,6 +39,9 @@ cap height centred on the mark's centre line.
 | `logo/lockup-bg-512.png`, `-1024`, `-2048` | 512x203, 1024x407, 2048x813 |
 | `logo/lockup-transparent-512.png`, `-1024`, `-2048` | 512x113, 1024x225, 2048x451 |
 | `logo/monogram-transparent-1024.png` | 1024x1024 |
+| `logo/lockup-light-bg-512.png`, `-1024`, `-2048` | 512x203, 1024x407, 2048x813 (on #ffffff) |
+| `logo/lockup-light-transparent-512.png`, `-1024`, `-2048` | 512x113, 1024x225, 2048x451 |
+| `logo/monogram-light-transparent-1024.png` | 1024x1024 |
 | `avatar/avatar-400.png`, `-800`, `-1024` | 400x400, 800x800, 1024x1024 (mark on `#12161b`) |
 | `avatar/monogram-avatar-1024.png` | 1024x1024 (mark on `#0a0c0e`) |
 | `banner/discord-profile-680x240.png` | 680x240 |
