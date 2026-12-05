@@ -85,7 +85,7 @@ pub async fn ingest(
     .bind(&code_x)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((set_id, a, b, code_a, _code_b)) = set else {
+    let Some((set_id, a, b, code_a, code_b)) = set else {
         return Ok(IngestOutcome::Ignored("no active set between these codes".into()));
     };
     let side = match source {
@@ -98,6 +98,24 @@ pub async fn ingest(
         }
         None => Side::Unknown,
     };
+    // The other player broadcasting (live in the Launcher's list) while their opponent's
+    // stream delivers the game: not a one-sided broadcast.
+    let other_present = match side {
+        Side::A => state.ladder.is_broadcasting(&code_b),
+        Side::B => state.ladder.is_broadcasting(&code_a),
+        Side::Unknown => false,
+    };
+    if side != Side::Unknown
+        && state.cfg.ladder.as_ref().and_then(|l| l.viewer.as_ref()).is_some_and(|v| v.alternate)
+    {
+        // Watch the other player's stream for the next game.
+        state
+            .ladder
+            .next_b
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(set_id, side == Side::A);
+    }
     let (port_a, port_b) = if code_x == code_a {
         (port_x, port_y)
     } else {
@@ -161,11 +179,13 @@ pub async fn ingest(
         Some((id, game_state, w, sa, sb, stage)) => {
             sqlx::query(
                 "UPDATE ladder_games SET seen_a = MAX(seen_a, ?), seen_b = MAX(seen_b, ?),
-                     seen_other = MAX(seen_other, ?) WHERE id = ?",
+                     seen_other = MAX(seen_other, ?), other_present = MAX(other_present, ?)
+                 WHERE id = ?",
             )
             .bind(seen.0)
             .bind(seen.1)
             .bind(seen.2)
+            .bind(i64::from(other_present))
             .bind(id)
                 .execute(&mut *tx)
                 .await?;
@@ -202,9 +222,9 @@ pub async fn ingest(
             };
             sqlx::query_scalar(
                 "INSERT INTO ladder_games (set_id, game_key, state, reason, seen_a, seen_b,
-                     seen_other, first_seen_at, stage, char_a, char_b, winner_side, stocks_a,
-                     stocks_b, end_method, last_frame, client, replay_sha256)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+                     seen_other, other_present, first_seen_at, stage, char_a, char_b, winner_side,
+                     stocks_a, stocks_b, end_method, last_frame, client, replay_sha256)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
             )
             .bind(set_id)
             .bind(&key)
@@ -213,6 +233,7 @@ pub async fn ingest(
             .bind(seen.0)
             .bind(seen.1)
             .bind(seen.2)
+            .bind(i64::from(other_present))
             .bind(now)
             .bind(i64::from(facts.stage))
             .bind(char_of(port_a))
@@ -425,15 +446,17 @@ pub(crate) async fn settle(
     if set_state != "active" {
         return Ok(());
     }
-    let pending: Vec<(i64, i64, i64, i64)> = sqlx::query_as(
-        "SELECT id, seen_a, seen_b, first_seen_at FROM ladder_games
+    let pending: Vec<(i64, i64, i64, i64, i64)> = sqlx::query_as(
+        "SELECT id, seen_a, seen_b, other_present, first_seen_at FROM ladder_games
          WHERE set_id = ? AND state = 'pending' ORDER BY first_seen_at, id",
     )
     .bind(set_id)
     .fetch_all(&mut *conn)
     .await?;
-    for (id, seen_a, seen_b, first) in pending {
-        let both = seen_a == 1 && seen_b == 1;
+    for (id, seen_a, seen_b, other_present, first) in pending {
+        // Counted at once: a copy from each stream, or a player's stream while the other
+        // player was broadcasting too (the Launcher watches one of the two).
+        let both = (seen_a == 1 && seen_b == 1) || (other_present == 1 && (seen_a == 1 || seen_b == 1));
         let waited = now - first >= cfg.one_sided_wait_secs;
         let verdict = if both {
             Some(("counted", None))
@@ -489,4 +512,48 @@ pub(crate) async fn settle(
         super::rating::finish_set(conn, cfg, set_id, wa >= need, now).await?;
     }
     Ok(())
+}
+
+/// A game the Launcher could not record cleanly (two watched broadcasts in one file). Noted on
+/// the set of the broadcast's player as an excluded game, and posted, so the players replay it.
+pub async fn lost(
+    state: &AppState,
+    broadcast: Option<&Broadcast>,
+    reason: &str,
+    now: i64,
+) -> Result<(), sqlx::Error> {
+    let Some(code) = broadcast.and_then(broadcast_code) else {
+        tracing::warn!(%reason, "a game from an unknown broadcast was lost");
+        return Ok(());
+    };
+    let mut tx = begin_write(&state.db).await?;
+    let set: Option<i64> = sqlx::query_scalar(
+        "SELECT id FROM ladder_sets WHERE state = 'active' AND (code_a = ? OR code_b = ?)
+         ORDER BY id DESC LIMIT 1",
+    )
+    .bind(&code)
+    .bind(&code)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(set_id) = set else {
+        return Ok(());
+    };
+    sqlx::query(
+        "INSERT OR IGNORE INTO ladder_games (set_id, game_key, state, reason, first_seen_at, stage,
+             char_a, char_b, last_frame, client, replay_sha256)
+         VALUES (?, ?, 'excluded', ?, ?, 0, 0, 0, 0, '', '')",
+    )
+    .bind(set_id)
+    .bind(format!("lost:{now}"))
+    .bind(format!("not recorded ({reason}); replay it"))
+    .bind(now)
+    .execute(&mut *tx)
+    .await?;
+    super::posts::queue(
+        &mut tx,
+        &format!("Ladder set {set_id}: a game was not recorded; please replay it."),
+        now,
+    )
+    .await?;
+    tx.commit().await
 }

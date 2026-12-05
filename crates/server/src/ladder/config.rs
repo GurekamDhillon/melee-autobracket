@@ -52,9 +52,14 @@ pub struct LadderConfig {
     #[serde(default = "default_idle")]
     pub idle_secs: i64,
     /// How long a player who did not show (not broadcasting while the opponent was) may not
-    /// queue.
+    /// queue: this for the first no-show, doubled for each further one within
+    /// `no_show_memory_secs`, at most `no_show_cooldown_max_secs`.
     #[serde(default = "default_cooldown")]
     pub no_show_cooldown_secs: i64,
+    #[serde(default = "default_cooldown_max")]
+    pub no_show_cooldown_max_secs: i64,
+    #[serde(default = "default_memory")]
+    pub no_show_memory_secs: i64,
     /// Matchmaking: the rating window starts at `window_base` and widens by `window_per_sec`
     /// for every second waited, up to `window_max`.
     #[serde(default = "default_window_base")]
@@ -99,10 +104,18 @@ pub struct ViewerSection {
     pub spectate_dir: Option<PathBuf>,
     #[serde(default = "default_max_watching")]
     pub max_watching: usize,
-    /// Only watch broadcasts whose name is a linked connect code (fewer playback Dolphins).
-    /// Off: watch everything offered.
+    /// Watch one broadcast per active set: the players' two broadcasts of a game, watched at
+    /// once, clash in one file (the Launcher names files by start second). Off: watch
+    /// everything offered (only for tools and tests).
     #[serde(default = "default_true")]
-    pub linked_only: bool,
+    pub one_per_set: bool,
+    /// With both players broadcasting, switch the watched stream to the other player after
+    /// every game, so both players' streams carry the set.
+    #[serde(default = "default_true")]
+    pub alternate: bool,
+    /// How often the broadcast list is refreshed (and the watched stream switched).
+    #[serde(default = "default_list_ms")]
+    pub list_interval_ms: u64,
 }
 
 /// `[ladder.discord]`: membership from the ladder's Discord server via our bot.
@@ -154,6 +167,12 @@ fn default_idle() -> i64 {
 fn default_cooldown() -> i64 {
     900
 }
+fn default_cooldown_max() -> i64 {
+    7 * 86_400
+}
+fn default_memory() -> i64 {
+    30 * 86_400
+}
 fn default_window_base() -> f64 {
     100.0
 }
@@ -180,6 +199,9 @@ fn default_viewer_url() -> String {
 }
 fn default_max_watching() -> usize {
     16
+}
+fn default_list_ms() -> u64 {
+    3000
 }
 fn default_sync_secs() -> u64 {
     600

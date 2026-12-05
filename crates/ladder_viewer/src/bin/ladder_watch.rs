@@ -45,6 +45,11 @@ enum Cmd {
         /// Stop after this many games.
         #[arg(long)]
         games: Option<usize>,
+        /// Watch one broadcast at a time, moving to the next listed one after each game (as the
+        /// ladder does for the two players of a set: two watched broadcasts of one game clash
+        /// in one file).
+        #[arg(long)]
+        one: bool,
     },
     /// Run a fake Launcher. Each `--broadcast id=CODE[,UID]` offers a broadcast whose games are the
     /// `--game id=FILE.slp` files given for it, in order.
@@ -74,8 +79,8 @@ async fn main() -> anyhow_lite::Result {
         .init();
     match Cli::parse().cmd {
         Cmd::Probe { url } => probe(url).await,
-        Cmd::Watch { url, spectate_dir, copy_to, show_names, games } => {
-            watch(url, spectate_dir, copy_to, show_names, games).await
+        Cmd::Watch { url, spectate_dir, copy_to, show_names, games, one } => {
+            watch(url, spectate_dir, copy_to, show_names, games, one).await
         }
         Cmd::Fake { port, dir, broadcasts, games, game_ms } => {
             fake(port, dir, broadcasts, games, game_ms).await
@@ -136,6 +141,7 @@ async fn watch(
     copy_to: Option<PathBuf>,
     show_names: bool,
     games: Option<usize>,
+    one: bool,
 ) -> anyhow_lite::Result {
     if let Some(d) = &copy_to {
         std::fs::create_dir_all(d)?;
@@ -143,7 +149,19 @@ async fn watch(
     let cfg = ViewerConfig::new(url, spectate_dir);
     let (tx, mut rx) = tokio::sync::mpsc::channel(64);
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
-    let task = tokio::spawn(ladder_viewer::run(cfg, Arc::new(WatchAll), tx, stop_rx));
+    let turn = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let policy: Arc<dyn ladder_viewer::WatchPolicy> = if one {
+        let turn = turn.clone();
+        Arc::new(move |b: &ladder_viewer::Broadcast, all: &[ladder_viewer::Broadcast]| {
+            let mut ids: Vec<&str> = all.iter().map(|x| x.id.as_str()).collect();
+            ids.sort_unstable();
+            let i = turn.load(std::sync::atomic::Ordering::Relaxed) % ids.len().max(1);
+            ids.get(i) == Some(&b.id.as_str())
+        })
+    } else {
+        Arc::new(WatchAll)
+    };
+    let task = tokio::spawn(ladder_viewer::run(cfg, policy, tx, stop_rx));
     let mut seen = 0;
     while let Some(ev) = rx.recv().await {
         match ev {
@@ -157,12 +175,17 @@ async fn watch(
                 println!("game started: {}", path.file_name().unwrap_or_default().to_string_lossy())
             }
             ViewerEvent::Warning(w) => println!("warning: {w}"),
+            ViewerEvent::Lost { broadcast, reason, .. } => {
+                let from = broadcast.map_or("?".to_string(), |b| if show_names { b.name } else { short(&b.id) });
+                println!("game LOST from {from}: {reason}");
+            }
             ViewerEvent::Game { broadcast, path, bytes } => {
                 seen += 1;
                 let from = broadcast.map_or("(missed while disconnected)".to_string(), |b| {
                     if show_names { b.name } else { short(&b.id) }
                 });
                 println!("game {seen} from {from}: {}", describe(&bytes, show_names));
+                turn.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 if let Some(d) = &copy_to {
                     let name = path.file_name().unwrap_or_default();
                     std::fs::write(d.join(name), &bytes)?;
@@ -219,8 +242,11 @@ async fn fake(
     games: Vec<String>,
     game_ms: u64,
 ) -> anyhow_lite::Result {
-    let mut launcher = FakeLauncher::start(port, &dir).await?;
-    launcher.game_time = Duration::from_millis(game_ms);
+    let launcher = FakeLauncher::start(port, &dir).await?;
+    launcher.set_game_time(Duration::from_millis(game_ms));
+    // Played games are short here; the Launcher's start-second names would merge
+    // consecutive ones.
+    launcher.set_unique_names(true);
     for (n, b) in broadcasts.iter().enumerate() {
         let (id, rest) = b.split_once('=').ok_or("--broadcast wants id=CODE[,UID]")?;
         let (code, uid) = rest

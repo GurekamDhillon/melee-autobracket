@@ -57,6 +57,7 @@ async fn next_game(rx: &mut mpsc::Receiver<ViewerEvent>) -> (Option<ladder_viewe
 async fn watches_every_broadcast_and_reports_games() {
     let dir = tempfile::tempdir().unwrap();
     let fake = FakeLauncher::start(0, dir.path().join("Spectate")).await.unwrap();
+    fake.set_unique_names(true);
     fake.add_broadcast("b1", "TEST#001", "One", "uid-1");
     fake.add_broadcast("b2", "TEST#002", "Two", "uid-2");
     fake.queue_game("b1", game(1));
@@ -79,7 +80,7 @@ async fn policy_limits_what_is_watched_and_ended_broadcasts_are_stopped() {
     let fake = FakeLauncher::start(0, dir.path().join("Spectate")).await.unwrap();
     fake.add_broadcast("b1", "TEST#001", "One", "uid-1");
     fake.add_broadcast("b9", "OTHR#999", "Other", "uid-9");
-    let policy = Arc::new(|b: &ladder_viewer::Broadcast| b.name.starts_with("TEST#"));
+    let policy = Arc::new(|b: &ladder_viewer::Broadcast, _: &[ladder_viewer::Broadcast]| b.name.starts_with("TEST#"));
     let mut run = start(&fake, |_| {}, policy);
     fake.queue_game("b1", game(2));
     let _ = next_game(&mut run.rx).await;
@@ -95,6 +96,8 @@ async fn policy_limits_what_is_watched_and_ended_broadcasts_are_stopped() {
 async fn reconnects_and_reports_games_that_ended_while_disconnected() {
     let dir = tempfile::tempdir().unwrap();
     let fake = FakeLauncher::start(0, dir.path().join("Spectate")).await.unwrap();
+    // Two games within a second on one broadcast: real games last minutes, so keep names apart.
+    fake.set_unique_names(true);
     fake.add_broadcast("b1", "TEST#001", "One", "uid-1");
     fake.queue_game("b1", game(3));
     let mut run = start(&fake, |c| c.reconnect_min = Duration::from_millis(400), Arc::new(WatchAll));
@@ -158,4 +161,88 @@ async fn second_client_is_refused_like_the_launcher() {
     req.headers_mut()
         .insert("Sec-WebSocket-Protocol", "spectate-protocol".parse().unwrap());
     assert!(tokio_tungstenite::connect_async(req).await.is_err());
+}
+
+/// The real-test failure (Dec 4): both players' broadcasts of one game, watched at once, start
+/// in the same second; the Launcher writes both into one file. The viewer reports the game as
+/// lost (never as a game) for both broadcasts.
+#[tokio::test]
+async fn two_broadcasts_of_one_game_collide_in_one_file_and_are_reported_lost() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeLauncher::start(0, dir.path().join("Spectate")).await.unwrap();
+    fake.set_game_time(Duration::from_millis(300));
+    fake.add_broadcast("b1", "TEST#001", "One", "uid-1");
+    fake.add_broadcast("b2", "TEST#002", "Two", "uid-2");
+    let mut run = start(&fake, |_| {}, Arc::new(WatchAll));
+    for _ in 0..200 {
+        if fake.watching().len() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // Same game, slightly different copies (as two real streams are).
+    let mut other = game(9);
+    other.extend_from_slice(&[0u8; 7]);
+    // Start both in the same second.
+    loop {
+        let ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .subsec_millis();
+        if ms < 500 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    fake.queue_game("b1", game(9));
+    fake.queue_game("b2", other);
+    let mut lost = 0;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while lost < 2 {
+        let ev = tokio::time::timeout_at(deadline, run.rx.recv()).await.expect("timed out").unwrap();
+        match ev {
+            ViewerEvent::Lost { .. } => lost += 1,
+            ViewerEvent::Game { .. } => panic!("a clashed file was reported as a game"),
+            _ => {}
+        }
+    }
+    let files: Vec<_> = std::fs::read_dir(fake.spectate_dir()).unwrap().collect();
+    assert_eq!(files.len(), 1, "both streams wrote one file");
+}
+
+/// A policy that picks one broadcast of a pair avoids the clash, and switching the pick
+/// between games moves the watch without cutting a game.
+#[tokio::test]
+async fn one_broadcast_per_pair_and_switching_between_games() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeLauncher::start(0, dir.path().join("Spectate")).await.unwrap();
+    fake.set_game_time(Duration::from_millis(200));
+    fake.add_broadcast("b1", "TEST#001", "One", "uid-1");
+    fake.add_broadcast("b2", "TEST#002", "Two", "uid-2");
+    let pick = Arc::new(std::sync::Mutex::new("b1".to_string()));
+    let p = pick.clone();
+    let policy = Arc::new(move |b: &ladder_viewer::Broadcast, _: &[ladder_viewer::Broadcast]| {
+        *p.lock().unwrap() == b.id
+    });
+    let mut run = start(&fake, |_| {}, policy);
+    fake.queue_game("b1", game(10));
+    let (b, _) = next_game(&mut run.rx).await;
+    assert_eq!(b.unwrap().id, "b1");
+    assert_eq!(fake.watching(), ["b1"]);
+    // Switch: b1 is stopped (between games) and b2 watched.
+    *pick.lock().unwrap() = "b2".into();
+    for _ in 0..200 {
+        if fake.watching() == ["b2"] {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(fake.watching(), ["b2"]);
+    // The next game starts in a later second (real games last minutes; names are by second).
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    fake.queue_game("b2", game(10));
+    let (b, _) = next_game(&mut run.rx).await;
+    assert_eq!(b.unwrap().id, "b2");
+    assert_eq!(fake.watching(), ["b2"]);
+    assert!(fake.requests().contains(&Request::StopBroadcast { broadcast_id: "b1".into() }));
 }

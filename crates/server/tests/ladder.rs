@@ -423,9 +423,11 @@ async fn ladder_routes_are_404_when_off() {
     assert_eq!(res.status(), 404);
 }
 
-/// End to end: the fake Slippi Launcher plays both players' broadcasts of a best-of-3; the
-/// server's viewer picks them up, the set is recorded, ratings move and the result is posted
-/// to the (fake) Discord webhook.
+/// End to end: both players broadcast every game of a best of 3 live; the ladder Launcher (a
+/// fake with the real Launcher's start-second file names) watches one of the two streams at a
+/// time, alternating between games, so the two copies never clash in one file. The set is
+/// recorded, both codes are proven, ratings move and the result reaches the (fake) Discord
+/// webhook.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn end_to_end_fake_launcher_to_discord_post() {
     // Fake Discord webhook.
@@ -447,6 +449,7 @@ async fn end_to_end_fake_launcher_to_discord_post() {
 
     let dir = tempfile::tempdir().unwrap();
     let launcher = FakeLauncher::start(0, dir.path().join("Spectate")).await.unwrap();
+    launcher.set_game_time(Duration::from_millis(200));
     let webhook_file = dir.path().join("webhook-url");
     std::fs::write(&webhook_file, format!("http://{hook_addr}/api/webhooks/1/x")).unwrap();
     let (url, spectate) = (launcher.url(), launcher.spectate_dir().to_path_buf());
@@ -456,7 +459,9 @@ async fn end_to_end_fake_launcher_to_discord_post() {
                 url,
                 spectate_dir: Some(spectate),
                 max_watching: 8,
-                linked_only: true,
+                one_per_set: true,
+                alternate: true,
+                list_interval_ms: 100,
             }),
             webhook_url_file: Some(webhook_file),
             webhook_url_prefix: format!("http://{hook_addr}/api/webhooks/"),
@@ -466,31 +471,49 @@ async fn end_to_end_fake_launcher_to_discord_post() {
     .await;
     let (set, a, b) = paired(&app).await;
 
-    // Both players broadcast to the ladder account; player 1 wins 2-1.
+    // Both players broadcast to the ladder account.
     launcher.add_broadcast("b1", "TEST#001", "TEST#001", "uid-1");
     launcher.add_broadcast("b2", "TEST#002", "TEST#002", "uid-2");
-    for (n, w) in [(1, 1), (2, 2), (3, 1)] {
-        let g = game("mode.direct-e2e", n, w).build();
-        launcher.queue_game("b1", g.clone());
-        launcher.queue_game("b2", g);
-    }
-
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-    loop {
-        let s = set_json(&app, set).await;
-        if s["state"] == "done" {
-            assert_eq!(s["wins"], json!([2, 1]));
-            assert_eq!(s["winner"], a);
-            for g in s["games"].as_array().unwrap() {
-                assert_eq!(g["seen_a"], true);
-                assert_eq!(g["seen_b"], true);
-                assert_eq!(g["state"], "counted");
+    let mut watched_ids = Vec::new();
+    // Player 1 wins 2-1. Each game is played live on both broadcasts at once.
+    for (n, w) in [(1u32, 1u8), (2, 2), (3, 1)] {
+        // Wait until exactly one of the two is watched: player 1's first, then alternating.
+        let expect = if n % 2 == 1 { "b1" } else { "b2" };
+        let id = loop {
+            let w = launcher.watching();
+            if w.len() == 1 && w[0] == expect {
+                break w[0].clone();
             }
-            break;
+            assert!(w.len() < 2, "both broadcasts of one match watched: {w:?}");
+            assert!(tokio::time::Instant::now() < deadline, "nothing watched");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        watched_ids.push(id);
+        let g = game("mode.direct-e2e", n, w).build();
+        let p1 = launcher.play_live("b1", g.clone());
+        let p2 = launcher.play_live("b2", g);
+        assert!(p1 ^ p2, "exactly one stream records the game");
+        // Wait for the game to count.
+        loop {
+            let s = set_json(&app, set).await;
+            let counted = s["games"].as_array().unwrap().iter().filter(|g| g["state"] == "counted").count();
+            if counted == n as usize {
+                break;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "game {n} not counted: {s}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        assert!(tokio::time::Instant::now() < deadline, "set not done: {s}");
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        // Real games last minutes; keep the Launcher's start-second file names apart.
+        tokio::time::sleep(Duration::from_millis(1100)).await;
     }
+    assert!(watched_ids.contains(&"b1".to_string()) && watched_ids.contains(&"b2".to_string()),
+        "the watched stream alternates: {watched_ids:?}");
+
+    let s = set_json(&app, set).await;
+    assert_eq!(s["state"], "done", "{s}");
+    assert_eq!(s["wins"], json!([2, 1]));
+    assert_eq!(s["winner"], a);
     // Both codes proven by their broadcasts.
     let proven: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ladder_links WHERE slippi_uid IS NOT NULL")
         .fetch_one(&app.state.db)
@@ -516,4 +539,34 @@ async fn end_to_end_fake_launcher_to_discord_post() {
         let res = reqwest::get(format!("{}{page}", app.url)).await.unwrap();
         assert_eq!(res.status(), 200, "{page}");
     }
+}
+
+#[tokio::test]
+async fn present_opponent_counts_a_single_stream_game_at_once() {
+    let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(base_ladder())).await;
+    let (set, _, _) = paired(&app).await;
+    let b1 = bc("b1", "TEST#001", "uid-1");
+    // Both broadcasting; the Launcher watched only player 1's.
+    app.state.ladder.set_broadcasts(vec![b1.clone(), bc("b2", "TEST#002", "uid-2")]);
+    let g = game("mode.direct-8", 1, 1).build();
+    let out = ladder::ingest(&app.state, Some(&b1), &g, now_unix()).await.unwrap();
+    assert!(matches!(&out, IngestOutcome::Recorded { state, .. } if state == "counted"), "{out:?}");
+    assert_eq!(set_json(&app, set).await["wins"], json!([1, 0]));
+}
+
+#[tokio::test]
+async fn lost_games_are_noted_for_a_replay() {
+    let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(base_ladder())).await;
+    let (set, _, _) = paired(&app).await;
+    ladder::ingest::lost(&app.state, Some(&bc("b1", "TEST#001", "uid-1")), "clash", now_unix()).await.unwrap();
+    let s = set_json(&app, set).await;
+    assert_eq!(s["games"][0]["state"], "excluded");
+    assert!(s["games"][0]["reason"].as_str().unwrap().contains("replay"));
+}
+
+#[test]
+fn no_show_cooldowns_double_up_to_the_cap() {
+    let cfg = LadderConfig { no_show_cooldown_secs: 900, no_show_cooldown_max_secs: 3 * 3600, ..LadderConfig::default() };
+    let v: Vec<i64> = (1..=6).map(|n| ladder::queue::cooldown_secs(&cfg, n)).collect();
+    assert_eq!(v, [900, 1800, 3600, 7200, 10800, 10800]);
 }

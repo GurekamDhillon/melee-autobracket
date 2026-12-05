@@ -233,6 +233,15 @@ pub async fn tick(state: &AppState, now: i64) -> Result<(), sqlx::Error> {
         .fetch_all(&state.db)
         .await?;
     *state.ladder.linked.lock().unwrap_or_else(|e| e.into_inner()) = codes.into_iter().collect();
+    let sets: Vec<(i64, String, String)> =
+        sqlx::query_as("SELECT id, code_a, code_b FROM ladder_sets WHERE state = 'active'")
+            .fetch_all(&state.db)
+            .await?;
+    {
+        let mut next = state.ladder.next_b.lock().unwrap_or_else(|e| e.into_inner());
+        next.retain(|id, _| sets.iter().any(|s| s.0 == *id));
+    }
+    *state.ladder.sets.lock().unwrap_or_else(|e| e.into_inner()) = sets;
 
     pair(state, now).await?;
 
@@ -268,12 +277,28 @@ pub async fn tick(state: &AppState, now: i64) -> Result<(), sqlx::Error> {
             };
             end_void(&mut tx, id, reason, now).await?;
             if let Some(p) = blamed {
-                sqlx::query(
-                    "INSERT INTO ladder_cooldowns (account_id, until, reason) VALUES (?, ?, 'no-show')
-                     ON CONFLICT (account_id) DO UPDATE SET until = excluded.until, reason = excluded.reason",
+                let prior: Option<(i64, i64)> = sqlx::query_as(
+                    "SELECT strikes, last_at FROM ladder_cooldowns WHERE account_id = ?",
                 )
                 .bind(p)
-                .bind(now + cfg.no_show_cooldown_secs)
+                .fetch_optional(&mut *tx)
+                .await?;
+                let strikes = match prior {
+                    Some((n, last)) if now - last < cfg.no_show_memory_secs => n + 1,
+                    _ => 1,
+                };
+                let secs = cooldown_secs(cfg, strikes);
+                sqlx::query(
+                    "INSERT INTO ladder_cooldowns (account_id, until, reason, strikes, last_at)
+                     VALUES (?, ?, 'no-show', ?, ?)
+                     ON CONFLICT (account_id) DO UPDATE SET until = excluded.until,
+                         reason = excluded.reason, strikes = excluded.strikes,
+                         last_at = excluded.last_at",
+                )
+                .bind(p)
+                .bind(now + secs)
+                .bind(strikes)
+                .bind(now)
                 .execute(&mut *tx)
                 .await?;
             }
@@ -285,6 +310,15 @@ pub async fn tick(state: &AppState, now: i64) -> Result<(), sqlx::Error> {
         tx.commit().await?;
     }
     Ok(())
+}
+
+/// The queue ban for a player's `strikes`-th no-show: the base, doubled per further strike,
+/// capped.
+pub fn cooldown_secs(cfg: &LadderConfig, strikes: i64) -> i64 {
+    let doublings = u32::try_from((strikes - 1).clamp(0, 30)).unwrap_or(30);
+    cfg.no_show_cooldown_secs
+        .saturating_mul(1i64 << doublings)
+        .min(cfg.no_show_cooldown_max_secs)
 }
 
 async fn end_void(

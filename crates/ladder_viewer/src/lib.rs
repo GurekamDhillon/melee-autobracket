@@ -68,23 +68,29 @@ impl ViewerConfig {
     }
 }
 
-/// Which broadcasts to watch.
+/// Which broadcasts to watch. Asked for every listed broadcast on every list refresh, with the
+/// whole list (so a policy can pick one broadcast out of a group). A watched broadcast the
+/// policy stops wanting is stopped once its current game has ended.
+///
+/// Slippi Launcher names spectate files by the game's start time to the second
+/// (`Game_YYYYMMDDTHHMMSS.slp`) in one folder, so two watched broadcasts of the SAME game write
+/// into one file and corrupt it: a policy must not watch both players of one match.
 pub trait WatchPolicy: Send + Sync {
-    fn should_watch(&self, broadcast: &Broadcast) -> bool;
+    fn should_watch(&self, broadcast: &Broadcast, all: &[Broadcast]) -> bool;
 }
 
 /// Watch every broadcast offered.
 pub struct WatchAll;
 
 impl WatchPolicy for WatchAll {
-    fn should_watch(&self, _: &Broadcast) -> bool {
+    fn should_watch(&self, _: &Broadcast, _: &[Broadcast]) -> bool {
         true
     }
 }
 
-impl<F: Fn(&Broadcast) -> bool + Send + Sync> WatchPolicy for F {
-    fn should_watch(&self, broadcast: &Broadcast) -> bool {
-        self(broadcast)
+impl<F: Fn(&Broadcast, &[Broadcast]) -> bool + Send + Sync> WatchPolicy for F {
+    fn should_watch(&self, broadcast: &Broadcast, all: &[Broadcast]) -> bool {
+        self(broadcast, all)
     }
 }
 
@@ -99,6 +105,13 @@ pub enum ViewerEvent {
     Watching(Broadcast),
     /// A game started on a watched broadcast.
     GameStarted { broadcast: Broadcast, path: PathBuf },
+    /// A game whose file is unusable: two watched broadcasts started a game in the same second,
+    /// and the Launcher wrote both into one file. The game must be replayed.
+    Lost {
+        broadcast: Option<Broadcast>,
+        path: PathBuf,
+        reason: String,
+    },
     /// A finished game's .slp. `broadcast` is `None` for a file found in the spectate folder
     /// after a reconnect (its end event was missed), whose broadcast is not known.
     Game {
@@ -185,6 +198,10 @@ struct State {
     done: HashSet<PathBuf>,
     /// Paths the Launcher is writing right now (from new-file and spectating events).
     open: HashSet<PathBuf>,
+    /// Broadcast id -> the file its current game is being written to.
+    open_by: HashMap<String, PathBuf>,
+    /// Files two broadcasts are writing at once (a start-second name clash).
+    collided: HashSet<PathBuf>,
     /// When the last connection dropped (for the missed-file scan).
     dropped_at: Option<SystemTime>,
     /// The spectate folder: configured, or learned from the Launcher.
@@ -224,6 +241,7 @@ pub async fn run(
         state.dropped_at.get_or_insert_with(SystemTime::now);
         state.watching.clear();
         state.pending.clear();
+        state.open_by.clear();
         let _ = tx.send(ViewerEvent::Disconnected { reason: reason.clone() }).await;
         tracing::warn!(%reason, "launcher remote control disconnected");
         if started.elapsed() > Duration::from_secs(10) {
@@ -311,7 +329,8 @@ async fn handle(
         Message::SpectatingBroadcasts { spectating_broadcasts } => {
             for b in spectating_broadcasts {
                 if let Some(p) = b.file_path.as_deref().and_then(|p| state.file(p)) {
-                    state.open.insert(p);
+                    state.open.insert(p.clone());
+                    state.open_by.insert(b.broadcast_id.clone(), p);
                 }
                 state.watching.insert(b.broadcast_id, b.dolphin_id);
             }
@@ -337,6 +356,19 @@ async fn handle(
                 .collect();
             for id in gone {
                 state.watching.remove(&id);
+                state.open_by.remove(&id);
+                out.push(Request::StopBroadcast { broadcast_id: id });
+            }
+            // Stop broadcasts the policy no longer wants, between games only.
+            let unwanted: Vec<String> = list
+                .iter()
+                .filter(|b| state.watching.contains_key(&b.id))
+                .filter(|b| !state.open_by.contains_key(&b.id))
+                .filter(|b| !policy.should_watch(b, &list))
+                .map(|b| b.id.clone())
+                .collect();
+            for id in unwanted {
+                state.watching.remove(&id);
                 out.push(Request::StopBroadcast { broadcast_id: id });
             }
             let now = Instant::now();
@@ -347,7 +379,7 @@ async fn handle(
                 if state.watching.contains_key(&b.id)
                     || state.pending.contains(&b.id)
                     || state.hold.contains_key(&b.id)
-                    || !policy.should_watch(b)
+                    || !policy.should_watch(b, &list)
                 {
                     continue;
                 }
@@ -403,6 +435,16 @@ async fn handle(
                 return;
             };
             state.open.insert(path.clone());
+            if state.open_by.iter().any(|(id, p)| *p == path && *id != broadcast_id) {
+                state.collided.insert(path.clone());
+                let _ = tx
+                    .send(ViewerEvent::Warning(format!(
+                        "two broadcasts are writing {} (same start second)",
+                        path.display()
+                    )))
+                    .await;
+            }
+            state.open_by.insert(broadcast_id.clone(), path.clone());
             if let Some(b) = state.known.get(&broadcast_id) {
                 let _ = tx
                     .send(ViewerEvent::GameStarted { broadcast: b.clone(), path })
@@ -414,7 +456,27 @@ async fn handle(
                 let _ = tx.send(ViewerEvent::Warning(format!("game file outside the spectate folder: {file_path}"))).await;
                 return;
             };
-            state.open.remove(&path);
+            if state.open_by.get(&broadcast_id) == Some(&path) {
+                state.open_by.remove(&broadcast_id);
+            }
+            let still_open = state.open_by.values().any(|p| *p == path);
+            if !still_open {
+                state.open.remove(&path);
+            }
+            if state.collided.contains(&path) {
+                if !still_open {
+                    state.collided.remove(&path);
+                    state.done.insert(path.clone());
+                }
+                let _ = tx
+                    .send(ViewerEvent::Lost {
+                        broadcast: state.known.get(&broadcast_id).cloned(),
+                        path,
+                        reason: "two broadcasts were written into one file (same start second)".into(),
+                    })
+                    .await;
+                return;
+            }
             if !state.done.insert(path.clone()) {
                 return;
             }

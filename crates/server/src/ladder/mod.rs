@@ -34,8 +34,12 @@ use crate::state::AppState;
 pub struct Runtime {
     /// The broadcasts the Launcher last listed (who is broadcasting right now).
     pub broadcasts: Mutex<Vec<Broadcast>>,
-    /// Linked connect codes, refreshed every tick (for the viewer's watch policy).
+    /// Linked connect codes, refreshed every tick.
     pub linked: Mutex<std::collections::HashSet<String>>,
+    /// Active sets `(id, code_a, code_b)`, refreshed every tick (for the watch policy).
+    pub sets: Mutex<Vec<(i64, String, String)>>,
+    /// Per set, whose stream to watch next when both players broadcast (false: a, true: b).
+    pub next_b: Mutex<std::collections::HashMap<i64, bool>>,
 }
 
 impl Runtime {
@@ -126,11 +130,12 @@ pub fn start(state: &AppState) {
         let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
         let mut vcfg = ladder_viewer::ViewerConfig::new(v.url.clone(), v.spectate_dir.clone());
         vcfg.max_watching = v.max_watching;
+        vcfg.list_interval = std::time::Duration::from_millis(v.list_interval_ms.max(50));
         // Games that ended in the last hour while this service was down.
         vcfg.scan_since =
             Some(std::time::SystemTime::now() - std::time::Duration::from_secs(3600));
-        let policy: Arc<dyn ladder_viewer::WatchPolicy> = if v.linked_only {
-            Arc::new(LinkedOnly { state: state.clone() })
+        let policy: Arc<dyn ladder_viewer::WatchPolicy> = if v.one_per_set {
+            Arc::new(OnePerSet { state: state.clone() })
         } else {
             Arc::new(ladder_viewer::WatchAll)
         };
@@ -181,6 +186,11 @@ pub async fn handle_viewer_event(state: &AppState, ev: ladder_viewer::ViewerEven
                 Err(e) => tracing::warn!(error = %e, "ladder ingest failed"),
             }
         }
+        ViewerEvent::Lost { broadcast, reason, .. } => {
+            if let Err(e) = ingest::lost(state, broadcast.as_ref(), &reason, crate::db::now_unix()).await {
+                tracing::warn!(error = %e, "recording a lost ladder game failed");
+            }
+        }
         ViewerEvent::Warning(w) => tracing::warn!(warning = %w, "ladder viewer"),
         ViewerEvent::Disconnected { reason } => {
             tracing::warn!(%reason, "Slippi Launcher remote control disconnected")
@@ -189,20 +199,47 @@ pub async fn handle_viewer_event(state: &AppState, ev: ladder_viewer::ViewerEven
     }
 }
 
-/// Watch only broadcasts named by a linked connect code.
-struct LinkedOnly {
+/// Watch one broadcast per active set. A broadcast of a player in no active set is not
+/// watched. With both players broadcasting, the side in `next_b` is watched (alternating after
+/// every game when `alternate` is on); with one, that one.
+struct OnePerSet {
     state: AppState,
 }
 
-impl ladder_viewer::WatchPolicy for LinkedOnly {
-    fn should_watch(&self, b: &Broadcast) -> bool {
-        broadcast_code(b).is_some_and(|code| {
-            self.state
-                .ladder
-                .linked
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .contains(&code)
-        })
+impl ladder_viewer::WatchPolicy for OnePerSet {
+    fn should_watch(&self, b: &Broadcast, all: &[Broadcast]) -> bool {
+        let Some(code) = broadcast_code(b) else {
+            return false;
+        };
+        let rt = &self.state.ladder;
+        let sets = rt.sets.lock().unwrap_or_else(|e| e.into_inner());
+        let Some((id, code_a, code_b)) = sets.iter().find(|(_, a, b)| *a == code || *b == code) else {
+            return false;
+        };
+        let other = if *code_a == code { code_b } else { code_a };
+        // The other player's broadcasts (live, not this one).
+        let other_live = all
+            .iter()
+            .any(|x| x.id != b.id && broadcast_code(x).as_deref() == Some(other.as_str()));
+        // Two broadcasts under one code: watch only the first listed.
+        let first_of_code = all
+            .iter()
+            .find(|x| broadcast_code(x).as_deref() == Some(code.as_str()))
+            .is_some_and(|x| x.id == b.id);
+        if !first_of_code {
+            return false;
+        }
+        if !other_live {
+            return true;
+        }
+        let next_b = rt
+            .next_b
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(id)
+            .copied()
+            .unwrap_or(false);
+        let wanted = if next_b { code_b } else { code_a };
+        *wanted == code
     }
 }

@@ -44,11 +44,14 @@ CREATE TABLE ladder_queue (
     joined_at  INTEGER NOT NULL
 );
 
--- Queue bans after a no-show.
+-- Queue bans after a no-show. `strikes` counts no-shows (reset after a quiet month); each
+-- one doubles the ban.
 CREATE TABLE ladder_cooldowns (
     account_id INTEGER PRIMARY KEY NOT NULL,
     until      INTEGER NOT NULL,
-    reason     TEXT NOT NULL
+    reason     TEXT NOT NULL,
+    strikes    INTEGER NOT NULL DEFAULT 1,
+    last_at    INTEGER NOT NULL DEFAULT 0
 );
 
 -- A set between two accounts, side a and side b. `reason` says why a set ended the way it did.
@@ -73,8 +76,10 @@ CREATE INDEX ladder_sets_a ON ladder_sets (a, created_at);
 CREATE INDEX ladder_sets_b ON ladder_sets (b, created_at);
 CREATE INDEX ladder_sets_state ON ladder_sets (state);
 
--- One game of a set, merged from both players' broadcasts (`seen_a`, `seen_b`: whose stream
--- delivered it; `seen_other`: a copy whose broadcast was unknown). `game_key` matches the two
+-- One game of a set. The ladder Launcher watches ONE of the two players' broadcasts at a time
+-- (two watched broadcasts of one game clash in one file), so a game usually has one copy:
+-- `seen_a`/`seen_b` say whose stream delivered it, `seen_other` a copy from an unknown stream.
+-- `other_present`: the other player was broadcasting when it arrived. `game_key` matches
 -- copies: the online match id and game number, else the Game Start seed and setup.
 CREATE TABLE ladder_games (
     id            INTEGER PRIMARY KEY,
@@ -86,6 +91,7 @@ CREATE TABLE ladder_games (
     seen_a        INTEGER NOT NULL DEFAULT 0,
     seen_b        INTEGER NOT NULL DEFAULT 0,
     seen_other    INTEGER NOT NULL DEFAULT 0,
+    other_present INTEGER NOT NULL DEFAULT 0,
     first_seen_at INTEGER NOT NULL,
     stage         INTEGER NOT NULL,
     char_a        INTEGER NOT NULL,

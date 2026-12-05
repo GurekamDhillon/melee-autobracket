@@ -19,6 +19,21 @@ feature depends on the client.
 5. Results are read from the broadcasts; there is nothing to report. Your first broadcast to the
    ladder also proves your connect code is yours (see below).
 
+## Decided ruleset (owner, Dec 4)
+
+These are the defaults:
+
+- **One rating result per set**, not per game (Glicko-2, one win or loss per set).
+- **A quit-out (LRAS) is a loss** for the player who quit (`lras_is_loss = true`).
+- **One-sided broadcast: wait 5 minutes, then count** (`one_sided = "wait"`,
+  `one_sided_wait_secs = 300`). With the one-broadcast-per-set watch below, "one-sided" means
+  only one of the two players was broadcasting; a game from the watched stream while the other
+  player's broadcast is live counts at once.
+- **No-show cooldowns grow on repeats**: 15 minutes, doubled for each further no-show within 30
+  days, capped at 7 days.
+- **The ladder Launcher runs on the owner's desktop** for now (a desktop session; the server's
+  viewer reaches it on loopback or through an SSH tunnel).
+
 ## How games are followed
 
 ```
@@ -35,9 +50,24 @@ account's Spectator ID. Its **Spectate Remote Control** feature (Launcher settin
 .slp file the Launcher writes (`new-file-event`, `game-end-event`). The message shapes are in
 `crates/ladder_viewer/src/protocol.rs`.
 
-- **Watch policy.** By default only broadcasts named by a linked connect code are watched
-  (`[ladder.viewer] linked_only`). Each watched broadcast is one playback Dolphin window on the
-  Launcher's machine, so `max_watching` caps them (default 16). A broadcast that leaves the list
+- **One broadcast per set.** The Launcher writes every watched broadcast into one folder and
+  names each file by the game's start time to the second (`Game_YYYYMMDDTHHMMSS.slp`, slippi-js
+  `SlpFileWriter`; the folder is the global `spectateSlpPath` setting, and the remote-control
+  `spectate-broadcast-request` takes no path). Both players' broadcasts of one game start in the
+  same second, so watching both writes two streams into one file and ruins it (seen in the
+  first real two-account test, Dec 4). So the viewer watches **one broadcast per active set**
+  (`[ladder.viewer] one_per_set`, default on): the other player's broadcast is only checked for
+  presence in the Launcher's broadcast list. With both broadcasting, the watched side alternates
+  after each game (`alternate`), so both players' streams carry the set; the switch happens
+  between games only (a watch is never stopped mid-game). If the watched player stops
+  broadcasting, the other one is watched from the next list refresh. A broadcast of a player in
+  no active set is not watched.
+- **Clash guard.** If two watched broadcasts still write one file (a policy turned off, or two
+  sets' games starting in the same second), the viewer reports the game as lost, never as a
+  result. The set notes an excluded game ("not recorded; replay it") and a Discord post asks
+  the players to replay it.
+- Each watched broadcast is one playback Dolphin window on the Launcher's machine, so
+  `max_watching` caps them (default 16; one per active set). A broadcast that leaves the list
   is stopped (its window closes). If the operator closes a playback window, that broadcast is
   not re-watched for a minute.
 - **Reconnects.** When the Launcher connection drops, the viewer reconnects with backoff. On
@@ -68,13 +98,19 @@ account's Spectator ID. Its **Spectate Remote Control** feature (Launcher settin
   as long as both players' windows cover the rating gap. A window is `window_base +
   window_per_sec * seconds waited`, capped at `window_max`.
 - **Games.** A game belongs to the active set whose two connect codes it carries: Game Start
-  codes, else metadata codes. Both players' copies are matched by the online match id and game
-  number (Slippi 3.14+), else by the seed and setup. The two copies must agree on the winner,
-  the final stocks and the stage. If they disagree, the set is held as `disputed` and an
-  organiser decides (`POST /ladder/api/admin/sets/{id}/resolve`).
-- **One-sided games** (only one player's broadcast showed the game), set by `one_sided`:
-  `wait` (default) waits `one_sided_wait_secs` for the other stream, then counts the game.
-  `accept` counts it at once. `reject` excludes it after the wait, and the players replay it.
+  codes, else metadata codes. Copies are matched by the online match id and game number
+  (Slippi 3.14+), else by the seed and setup.
+- **Two-sided games** (both players broadcasting; one stream watched, see above). A game from
+  one player's stream counts at once when the other player's broadcast was live in the
+  Launcher's list as it arrived: both players are present, and the watched stream is the
+  record. The streams' cross-check therefore happens only when two copies of one game do
+  arrive (a missed-file scan, or a copy from an unknown stream): they must agree on the
+  winner, the final stocks and the stage. If they disagree, the set is held as `disputed` and
+  an organiser decides (`POST /ladder/api/admin/sets/{id}/resolve`).
+- **One-sided games** (only one player was broadcasting), set by `one_sided`: `wait` (default)
+  waits `one_sided_wait_secs` (5 minutes) for the other player's broadcast, then counts the
+  game. `accept` counts it at once. `reject` excludes it after the wait, and the players replay
+  it.
 - **Ruleset.** Accepts what normal Slippi netplay produces. Gecko codes, UCF and the stock
   netplay settings are **not** checked. Checked: a legal stage, the configured stocks and timer,
   1v1 with no teams, and a finished game (no Game End means a disconnect: replay it) with a
@@ -82,7 +118,8 @@ account's Spectator ID. Its **Spectate Remote Control** feature (Launcher settin
   quitter's loss (`lras_is_loss`). Every excluded game keeps its reason on the set page.
 - **No-shows and abandoned sets.** If no game is seen `no_show_secs` after pairing, the set is
   void. A player who was not broadcasting while the opponent was is barred from the queue for
-  `no_show_cooldown_secs`. A set with no new game for `idle_secs` is void (abandoned). Void
+  `no_show_cooldown_secs` (15 minutes), doubled for each further no-show within
+  `no_show_memory_secs` (30 days), at most `no_show_cooldown_max_secs` (7 days). A set with no new game for `idle_secs` is void (abandoned). Void
   sets are not rated.
 - **Client field.** Each game records what the file shows about its client. Broadcast copies
   are written by the watching Launcher, which writes the metadata, so this is usually
@@ -138,7 +175,9 @@ one_sided = "wait"                       # accept | wait | reject
 one_sided_wait_secs = 300
 no_show_secs = 600
 idle_secs = 1200
-no_show_cooldown_secs = 900
+no_show_cooldown_secs = 900              # doubled per repeat within no_show_memory_secs
+no_show_cooldown_max_secs = 604800
+no_show_memory_secs = 2592000
 window_base = 100.0
 window_per_sec = 5.0
 window_max = 700.0
@@ -151,7 +190,9 @@ webhook_url_file = "/etc/autobracket/ladder-webhook-url"
 url = "ws://127.0.0.1:49809"             # loopback only
 # spectate_dir = "C:/Users/<ladder>/Documents/Slippi/Spectate"   # default: learned
 max_watching = 16
-linked_only = true
+one_per_set = true                       # never both players' broadcasts of a game
+alternate = true                         # switch sides between games
+list_interval_ms = 3000
 
 [ladder.discord]
 guild_id = "<server id>"
@@ -162,7 +203,7 @@ sync_secs = 600
 
 ## Operating the Launcher
 
-- The Launcher runs on a machine with a **desktop session**. It is an Electron app, and every
+- The Launcher runs on a machine with a **desktop session** (for now: the owner's desktop). It is an Electron app, and every
   watched broadcast opens a playback Dolphin window, so it cannot run headless. That machine
   must reach the server's viewer on loopback: run the server on the same machine, or carry the
   port over an SSH tunnel (`ssh -L 49809:127.0.0.1:49809`). The viewer refuses non-loopback
@@ -185,12 +226,15 @@ sync_secs = 600
 - `cargo run -p ladder_viewer --bin ladder-watch -- probe` connects to a Launcher, prints the
   number of broadcasts, and watches nothing.
 - `ladder-watch watch [--games N] [--copy-to DIR] [--show-names]` watches every broadcast and
-  prints one line per finished game. Codes and names are printed only with `--show-names`.
+  prints one line per finished game. Codes and names are printed only with `--show-names`. `--one`
+  watches one broadcast at a time and moves to the next after each game (use it when both
+  players of a test set broadcast).
 - `ladder-watch fake --port 49809 --dir DIR --broadcast b1=TEST#001,uid-1 --game b1=FILE.slp`
   runs a fake Launcher that plays .slp files as broadcasts. Point `ladder-watch watch` or the
   server's `[ladder.viewer]` at it.
 - The whole flow runs in the end-to-end test (`cargo test -p autobracket-server --test ladder`;
-  the server builds on Linux/WSL only). A fake Launcher plays both players' broadcasts of a
-  best of 3, the server's viewer follows them, the set is recorded, ratings move, and the post
+  the server builds on Linux/WSL only). A fake Launcher with the real Launcher's start-second
+  file names plays every game of a best of 3 on both players' broadcasts at once; the server's
+  viewer watches one of them, alternating between games, the set is recorded, ratings move, and the post
   reaches a fake Discord webhook. A manual web run also needs the identity layer (Zitadel and
   oauth2-proxy), because the queue routes require Discord sign-in.

@@ -33,6 +33,10 @@ struct Inner {
     next_file: u32,
     /// Bumped to drop the current client.
     kick: u32,
+    /// Delay between a game's new-file and game-end events (default 50 ms).
+    game_time: Option<Duration>,
+    /// Add a counter to file names (off: the Launcher's start-second names, which clash).
+    unique_names: bool,
 }
 
 /// A running fake Launcher. Dropping it stops nothing on its own: tests end with the runtime.
@@ -43,8 +47,6 @@ pub struct FakeLauncher {
     inner: Arc<Mutex<Inner>>,
     wake: Arc<Notify>,
     kicked: Arc<Notify>,
-    /// Delay between a game's new-file and game-end events.
-    pub game_time: Duration,
 }
 
 impl FakeLauncher {
@@ -59,7 +61,6 @@ impl FakeLauncher {
             inner: Arc::default(),
             wake: Arc::new(Notify::new()),
             kicked: Arc::new(Notify::new()),
-            game_time: Duration::from_millis(50),
         };
         let accept = fake.clone();
         tokio::spawn(async move {
@@ -71,6 +72,16 @@ impl FakeLauncher {
         let player = fake.clone();
         tokio::spawn(async move { player.play_loop().await });
         Ok(fake)
+    }
+
+    /// How long each game takes between its new-file and game-end events.
+    pub fn set_game_time(&self, d: Duration) {
+        self.inner.lock().unwrap().game_time = Some(d);
+    }
+
+    /// Give every file a unique name (unlike the real Launcher).
+    pub fn set_unique_names(&self, on: bool) {
+        self.inner.lock().unwrap().unique_names = on;
     }
 
     pub fn url(&self) -> String {
@@ -112,6 +123,19 @@ impl FakeLauncher {
             .or_default()
             .push_back(slp);
         self.wake.notify_one();
+    }
+
+    /// A game played live on a broadcast right now: written (as the Launcher would) only if the
+    /// broadcast is being watched and idle. Returns whether it was.
+    pub fn play_live(&self, broadcast_id: &str, slp: Vec<u8>) -> bool {
+        let watched = {
+            let i = self.inner.lock().unwrap();
+            i.watching.get(broadcast_id).is_some_and(|(_, f)| f.is_none())
+        };
+        if watched {
+            self.queue_game(broadcast_id, slp);
+        }
+        watched
     }
 
     /// Drops the connected client, as a Launcher restart would.
@@ -287,52 +311,112 @@ impl FakeLauncher {
         }
     }
 
-    /// Plays queued games of watched broadcasts, one at a time per broadcast.
+    /// Plays queued games of watched broadcasts: one at a time per broadcast, broadcasts in
+    /// parallel. Files are named like the Launcher's (`Game_YYYYMMDDTHHMMSS.slp`, the start time
+    /// to the second, in one folder), so two broadcasts whose games start in the same second
+    /// write one file, as the real Launcher does. With `unique_names` a counter is added.
     async fn play_loop(&self) {
+        let busy: Arc<Mutex<std::collections::HashSet<String>>> = Arc::default();
         loop {
-            let next = {
+            let starts = {
                 let mut i = self.inner.lock().unwrap();
                 let ids: Vec<String> = i.watching.keys().cloned().collect();
-                let mut found = None;
+                let mut starts = Vec::new();
                 for id in ids {
+                    if busy.lock().unwrap().contains(&id) {
+                        continue;
+                    }
                     if let Some(game) = i.queued.get_mut(&id).and_then(VecDeque::pop_front) {
                         i.next_file += 1;
-                        let path = self.dir.join(format!("Game_fake_{:04}.slp", i.next_file));
+                        let name = launcher_name(std::time::SystemTime::now());
+                        let name = if i.unique_names {
+                            name.replace(".slp", &format!("_{:04}.slp", i.next_file))
+                        } else {
+                            name
+                        };
+                        let path = self.dir.join(name);
                         let dolphin = i.watching[&id].0.clone();
                         i.watching.get_mut(&id).unwrap().1 = Some(path.clone());
-                        found = Some((id, dolphin, path, game));
-                        break;
+                        busy.lock().unwrap().insert(id.clone());
+                        starts.push((id, dolphin, path, game));
                     }
                 }
-                found
+                starts
             };
-            let Some((id, dolphin, path, game)) = next else {
+            if starts.is_empty() {
                 tokio::select! {
                     _ = self.wake.notified() => {}
-                    _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+                    _ = tokio::time::sleep(Duration::from_millis(20)) => {}
                 }
                 continue;
-            };
-            let half = game.len() / 2;
-            let _ = std::fs::write(&path, &game[..half]);
-            self.send(Message::NewFile {
-                broadcast_id: id.clone(),
-                dolphin_id: dolphin.clone(),
-                file_path: path.display().to_string(),
-            });
-            tokio::time::sleep(self.game_time).await;
-            let _ = std::fs::write(&path, &game);
-            {
-                let mut i = self.inner.lock().unwrap();
-                if let Some(w) = i.watching.get_mut(&id) {
-                    w.1 = None;
-                }
             }
-            self.send(Message::GameEnd {
-                broadcast_id: id,
-                dolphin_id: dolphin,
-                file_path: path.display().to_string(),
-            });
+            for (id, dolphin, path, game) in starts {
+                let me = self.clone();
+                let busy = busy.clone();
+                tokio::spawn(async move {
+                    me.play(&id, &dolphin, &path, &game).await;
+                    busy.lock().unwrap().remove(&id);
+                    me.wake.notify_one();
+                });
+            }
         }
     }
+
+    /// Writes one game the way a stream writer does: the first half at offset 0 when the game
+    /// starts, the rest at its offset when it ends (no truncation, so two writers of one file
+    /// interleave).
+    async fn play(&self, id: &str, dolphin: &str, path: &Path, game: &[u8]) {
+        use std::io::{Seek, SeekFrom, Write};
+        let write_at = |offset: usize, bytes: &[u8]| {
+            let mut f = std::fs::OpenOptions::new().create(true).write(true).open(path)?;
+            f.seek(SeekFrom::Start(offset as u64))?;
+            f.write_all(bytes)
+        };
+        let half = game.len() / 2;
+        let _ = write_at(0, &game[..half]);
+        self.send(Message::NewFile {
+            broadcast_id: id.into(),
+            dolphin_id: dolphin.into(),
+            file_path: path.display().to_string(),
+        });
+        let game_time = self.inner.lock().unwrap().game_time.unwrap_or(Duration::from_millis(50));
+        tokio::time::sleep(game_time).await;
+        let _ = write_at(half, &game[half..]);
+        {
+            let mut i = self.inner.lock().unwrap();
+            if let Some(w) = i.watching.get_mut(id) {
+                w.1 = None;
+            }
+        }
+        self.send(Message::GameEnd {
+            broadcast_id: id.into(),
+            dolphin_id: dolphin.into(),
+            file_path: path.display().to_string(),
+        });
+    }
+}
+
+/// `Game_YYYYMMDDTHHMMSS.slp` for `t` (UTC; the Launcher uses local time, which changes nothing
+/// here).
+fn launcher_name(t: std::time::SystemTime) -> String {
+    let secs = t
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let (days, rem) = (secs / 86_400, secs % 86_400);
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = days as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "Game_{y:04}{m:02}{d:02}T{:02}{:02}{:02}.slp",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
 }
