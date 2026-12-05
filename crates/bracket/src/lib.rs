@@ -64,13 +64,14 @@ pub enum BracketError {
     BadSlot,
 }
 
+pub mod glicko;
 pub mod stages;
 
 mod double;
 mod seed;
 mod single;
 
-pub use seed::seed_positions;
+pub use seed::{seed_by_rating, seed_positions};
 
 /// Builds a bracket for `entrants` seed-ordered entrants (ids `0..entrants`, 0 = top seed).
 pub fn build(format: Format, entrants: u32) -> Result<Bracket, BracketError> {
