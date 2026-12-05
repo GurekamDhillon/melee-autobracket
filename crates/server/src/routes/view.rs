@@ -261,7 +261,7 @@ const IMG_SRC: &str = "img-src data:";
 fn assemble(name: &str, title: &str, body: &str, script: &str) -> Page {
     let engine = ENGINE_PAGES.contains(&name);
     let script = if engine {
-        format!("{SITE_JS}\n{}\n{script}", &*ENGINE_JS_PINNED)
+        format!("{SITE_JS}\n{}\n{script}", *ENGINE_JS_PINNED)
     } else {
         format!("{SITE_JS}\n{script}")
     };
