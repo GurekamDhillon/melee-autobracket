@@ -143,3 +143,17 @@ Mockup: `2026-12-04-mockups/logo-options.html`. The owner liked A and B, and the
 - **Favicon and app icon:** B's mark on a #12161b tile.
 - **Retired:** the yellow star and burst mark and the "Autobracket" wordmark.
 - **Site name:** "melee.rs", as shown in the approved mockups.
+
+## Desktop recap, v2 (owner, 2026-12-04, supersedes the card-plus-table layout)
+
+The owner rejected the card-plus-table layout as phone-shaped ("way better, rebuild it like that"). The replacement is the mockup `2026-12-04-mockups/recap-desktop-v2.html`.
+
+At ≥ 1024 px:
+- **Title row.** The result is the page title ("WON 2–1", then "vs <name>"). The rating, change and the viewer's low sit on the right.
+- **Tabs** in place of story bars and arrows: Set, Turning point, Swings, Game 1…N, Table. The ← → keys step through the tabs.
+- **Main area.** A wide landscape panel (the Set tab shows every game's win% line side by side, with the low point marked and the swing stretch highlighted). Beside it, a 380 px side column holds the turning point with its clip, the biggest swings, and the stats.
+- **Below.** The full game table with Report links and the credit.
+
+Below 1024 px, the existing story cards stay. The share PNGs keep the portrait card format.
+
+All pages are desktop-first: the home page, ladder, brackets and players are designed for 1440–1920 first, with phone as the adaptation.
