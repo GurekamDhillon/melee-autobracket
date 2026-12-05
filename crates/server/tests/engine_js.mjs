@@ -1,9 +1,10 @@
 // Node check of the stats engine's page glue (assets/pages/engine.js) on the committed wasm:
-// Engine.call, the worker pool, and what happens when a worker dies, a job throws or a job
-// times out. Run by tests/engine_js.rs (`node tests/engine_js.mjs <server crate dir>`).
+// Engine.call, the worker pool, Blob (File) args, closing a pool, and what happens when a
+// worker dies, a job throws or a job times out. Run by tests/engine_js.rs (`node tests/engine_js.mjs <server crate dir>`).
 // Browser Workers are stood in for by worker_threads; blob: URLs by an in-memory map.
 import { readFileSync } from "node:fs";
 import { Worker as ThreadWorker } from "node:worker_threads";
+import { Blob as NodeBlob } from "node:buffer";
 import assert from "node:assert/strict";
 
 const dir = process.argv[2];
@@ -125,6 +126,18 @@ async function main() {
   await assert.rejects(within(Engine.submit(p, { fn: "sm_nope", args: [] }), "throwing job"));
   assert.ok(JSON.parse(await within(Engine.submit(p, job), "job after a throw")).danger);
 
+  // A Blob (a page's File) is read where the job runs: in a worker, and on the main thread.
+  const file = new NodeBlob([blob(300)]);
+  assert.equal(JSON.parse(await within(Engine.submit(p, { fn: "sm_analyse_blob", args: [file] }), "blob job")).lower_port, 1);
+
+  // A closed pool stops its workers; its running and later jobs reject.
+  const closing = await Engine.pool(1, init);
+  const inFlight = Engine.submit(closing, job);
+  Engine.close(closing);
+  await assert.rejects(within(inFlight, "job on a closed pool"), /closed/);
+  await assert.rejects(within(Engine.submit(closing, job), "job after close"), /closed/);
+  assert.equal(closing.workers.length, 0);
+
   // The per-job timeout is the backstop for a worker that hangs.
   const slow = await Engine.pool(1, init, { jobTimeoutMs: 1 });
   await assert.rejects(within(Engine.submit(slow, job), "timed-out job"), /timeout/);
@@ -134,8 +147,9 @@ async function main() {
   delete globalThis.Worker;
   const bare = await Engine.pool(2, init);
   assert.equal(bare.workers.length, 0);
-  const res = await within(Engine.run(bare, [job], null), "main-thread run");
+  const res = await within(Engine.run(bare, [job, { fn: "sm_analyse_blob", args: [file] }], null), "main-thread run");
   assert.ok(res[0].ok && JSON.parse(res[0].result).danger);
+  assert.ok(res[1].ok && JSON.parse(res[1].result).lower_port === 1);
   globalThis.Worker = saved;
 
   for (const w of live) w.terminate();

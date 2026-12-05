@@ -2,6 +2,7 @@
 // by the pages that run models in the browser. Pages keep only their own rendering.
 //
 //   Engine.load()             -> Promise<{wasm, module}>: the exports and the compiled module, fetched once
+//                                (a single-file page carries it as base64 in #engine-wasm instead)
 //   Engine.pool(n, init, opts) -> Promise<pool>: up to n workers (at most hardwareConcurrency - 1),
 //                                each with its own instance; init is a list of calls run first in
 //                                every instance, e.g. [["sm_set_model", "danger", bytes]];
@@ -9,7 +10,9 @@
 //   Engine.submit(pool, job)  -> Promise<result>: one job {fn, args, out}, queued for the next free
 //                                worker. It rejects when the job throws, its worker dies or the
 //                                job times out; that worker is then replaced. Without workers it
-//                                runs on the main thread.
+//                                runs on the main thread. A Blob (File) arg is read where the job
+//                                runs, so a worker reads it off the main thread.
+//   Engine.close(pool)        -> its workers stopped; its queued and running jobs reject.
 //   Engine.run(pool, jobs, onResult) -> Promise<[{ok, result|error}]>: every job through submit;
 //                                onResult(index, result, error) as each settles. It never rejects
 //                                and settles once every job has. Calls may overlap on one pool.
@@ -52,10 +55,31 @@ const Engine = (() => {
     }
   }
 
+  // Blob (File) args read into bytes, for invoke. Also the workers' copy (by its source text).
+  async function read(args) {
+    const list = args === undefined ? [] : Array.isArray(args) ? args : [args];
+    return Promise.all(list.map((a) => (a && typeof a.arrayBuffer === "function" ? a.arrayBuffer() : a)));
+  }
+
+  function embedded() {
+    const holder = typeof document === "undefined" ? null : document.getElementById("engine-wasm");
+    if (!holder) return null;
+    const bin = atob(holder.textContent.trim());
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes;
+  }
+
   let loading = null;
   function load() {
     if (!loading) {
       loading = (async () => {
+        // A single-file page (no server; browsers do not fetch wasm from file://).
+        const bytes = embedded();
+        if (bytes) {
+          const module = await WebAssembly.compile(bytes);
+          return { wasm: (await WebAssembly.instantiate(module, {})).exports, module };
+        }
         const res = await fetch("/assets/stats_engine.wasm");
         if (!res.ok) throw new Error("wasm " + res.status);
         let m;
@@ -73,7 +97,7 @@ const Engine = (() => {
 
   // The worker: its own instance; runs the init calls, then each job it is sent. A job that
   // throws answers with its error.
-  function workerMain(invoke) {
+  function workerMain(invoke, read) {
     let w = null;
     onmessage = async (e) => {
       const m = e.data;
@@ -85,7 +109,7 @@ const Engine = (() => {
       }
       let result;
       try {
-        result = invoke(w, m.job.fn, m.job.args, m.job.out);
+        result = invoke(w, m.job.fn, await read(m.job.args), m.job.out);
       } catch (err) {
         postMessage({ type: "job", error: String(err && err.message || err) });
         return;
@@ -95,7 +119,8 @@ const Engine = (() => {
     };
   }
   // Built from function sources (as Moonwalk does), so no page string holds the worker's code.
-  const WORKER_SOURCE = "\"use strict\";(" + workerMain.toString() + ")(" + invoke.toString() + ");";
+  const WORKER_SOURCE = "\"use strict\";(" + workerMain.toString() + ")(" + invoke.toString() + ", " +
+    read.toString() + ");";
 
   const READY_MS = 10000;
 
@@ -156,17 +181,12 @@ const Engine = (() => {
     return p;
   }
 
-  function onMain(p, job) {
-    return new Promise((resolve, reject) => {
-      try {
-        resolve(invoke(p.wasm, job.fn, job.args, job.out));
-      } catch (err) {
-        reject(err);
-      }
-    });
+  async function onMain(p, job) {
+    return invoke(p.wasm, job.fn, await read(job.args), job.out);
   }
 
   function submit(p, job) {
+    if (p.closed) return Promise.reject(new Error("pool closed"));
     if (!p.workers.length && !p.spawning) return onMain(p, job);
     return new Promise((resolve, reject) => {
       p.queue.push({ job, resolve, reject });
@@ -213,9 +233,16 @@ const Engine = (() => {
     s.dead = true;
     try { s.wk.terminate(); } catch (_) { /* gone */ }
     p.workers = p.workers.filter((x) => x !== s);
+    if (p.closed) return;
     p.spawning += 1;
     spawn(p).then((fresh) => {
       p.spawning -= 1;
+      if (p.closed) {
+        if (fresh) {
+          try { fresh.wk.terminate(); } catch (_) { /* gone */ }
+        }
+        return;
+      }
       if (fresh) p.workers.push(fresh);
       if (!p.workers.length && !p.spawning) {
         // No worker could be made: the rest run on the main thread.
@@ -224,6 +251,17 @@ const Engine = (() => {
       }
       pump(p);
     });
+  }
+
+  // Stops the pool: its workers end, its jobs reject, and nothing new starts.
+  function close(p) {
+    if (!p || p.closed) return;
+    p.closed = true;
+    for (const s of p.workers.slice()) fail(p, s, new Error("pool closed"));
+    for (const t of p.queue.splice(0)) t.reject(new Error("pool closed"));
+    if (p.src) {
+      try { URL.revokeObjectURL(p.src); } catch (_) { /* gone */ }
+    }
   }
 
   // Every job through submit; settles (never rejects) once all have.
@@ -263,5 +301,5 @@ const Engine = (() => {
     return got;
   }
 
-  return { load, pool, submit, run, models, call: invoke };
+  return { load, pool, submit, run, close, models, call: invoke };
 })();
