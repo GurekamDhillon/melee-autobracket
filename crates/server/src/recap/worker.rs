@@ -40,6 +40,12 @@ pub async fn run(state: AppState, model: Option<Arc<WinProb>>) {
         info!("recap worker off: no win% model, no approved site models");
         return;
     }
+    // Before any inference: cards stored under models that are no longer the approved ones
+    // drop their numbers now, not when the pass reaches their games.
+    match refresh_all(&state, now_unix()).await {
+        Ok(n) => info!(rewritten = n, "recaps refreshed for the approved models"),
+        Err(e) => warn!(error = %detail(&e), "recap worker: refreshing recaps failed"),
+    }
     info!(win = model.as_ref().map(|m| m.model_id().to_string()), models = models_on, "recap worker started");
     loop {
         let now = now_unix();
@@ -62,6 +68,36 @@ pub async fn run(state: AppState, model: Option<Arc<WinProb>>) {
                 tokio::time::sleep(ERROR_SLEEP).await;
             }
         }
+    }
+}
+
+/// Sets refreshed per batch, each in its own short statements, so no long lock is held.
+const REFRESH_BATCH: i64 = 50;
+
+/// Rebuilds every set recap under the current approved models, in batches, writing only the
+/// recaps whose cards changed (rows made by other models drop out of the cards). No inference.
+/// Returns how many recaps it rewrote.
+pub async fn refresh_all(state: &AppState, now: i64) -> Result<usize, String> {
+    let db_err = |e: sqlx::Error| e.to_string();
+    let current = state.models.analysis().ids();
+    let (mut after, mut written) = (0_i64, 0);
+    loop {
+        let sets: Vec<i64> = sqlx::query_scalar(
+            "SELECT DISTINCT subject_id FROM recaps WHERE scope = 'set' AND subject_id > ?
+             ORDER BY subject_id LIMIT ?",
+        )
+        .bind(after)
+        .bind(REFRESH_BATCH)
+        .fetch_all(&state.db)
+        .await
+        .map_err(db_err)?;
+        let Some(&last) = sets.last() else { return Ok(written) };
+        for set_id in sets {
+            let mut conn = state.db.acquire().await.map_err(db_err)?;
+            written += super::refresh_set_recaps(&mut conn, set_id, now, &current).await.map_err(db_err)?;
+        }
+        after = last;
+        tokio::task::yield_now().await;
     }
 }
 

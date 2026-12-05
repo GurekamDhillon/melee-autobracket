@@ -538,3 +538,63 @@ async fn worker_and_routes_carry_only_approved() {
     assert_eq!(get(&app, &format!("/models/danger.bin?v={did}")).await.status(), StatusCode::OK);
     assert_eq!(get(&app, &format!("/models/punish.bin?v={pid}")).await.status(), StatusCode::NOT_FOUND);
 }
+
+// ---- startup refresh and the worker's spawn ----
+
+#[tokio::test]
+async fn startup_refresh_drops_old_model_numbers_before_inference() {
+    // Cards made under models A (danger seed 1, punish).
+    let app = app().await;
+    let (a, b) = rated_set(&app).await;
+    assert_eq!(worker::models_step(&app.state, &loaded(), 5).await.unwrap(), 2);
+    assert!(openings(&cards_of(&app, a).await) > 0);
+    let before: Vec<(String, Option<String>)> =
+        sqlx::query_as("SELECT ids_json, danger_json FROM game_models ORDER BY game_id").fetch_all(&app.state.db).await.unwrap();
+
+    // "Restart" with danger model B approved instead: a store over a directory holding it.
+    let dir = tempfile::tempdir().unwrap();
+    let new_danger = site_danger_weights("mlp", 16, 9);
+    std::fs::write(dir.path().join("danger.bin"), &new_danger).unwrap();
+    let store = autobracket_server::models::ModelStore::load(&autobracket_server::config::ModelsConfig {
+        dir: Some(dir.path().to_path_buf()),
+        approved: vec![id_of(&new_danger)],
+        ..Default::default()
+    });
+    let mut state = app.state.clone();
+    state.models = Arc::new(store);
+    assert!(worker::refresh_all(&state, 6).await.unwrap() >= 2);
+    for viewer in [a, b] {
+        let cards = cards_of(&app, viewer).await;
+        assert_eq!((openings(&cards), set_danger(&cards)), (0, None), "{cards:?}");
+        assert!(!cards.iter().any(|c| matches!(c, Card::Fact { label, .. } if label == "Openings vs expected")));
+    }
+    // No inference ran: the stored rows are untouched.
+    let after: Vec<(String, Option<String>)> =
+        sqlx::query_as("SELECT ids_json, danger_json FROM game_models ORDER BY game_id").fetch_all(&app.state.db).await.unwrap();
+    assert_eq!(before, after);
+    // A second pass has nothing to rewrite.
+    assert_eq!(worker::refresh_all(&state, 7).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn worker_spawns_with_models_only() {
+    // No [recaps] model_path: only approved site models. The worker started by build_app runs
+    // the models pass on its own.
+    let dir = models_dir(false);
+    let ids = [id_of(&danger_bytes()), id_of(&punish_bytes())];
+    let app = app_with(dir.path(), &ids, false).await;
+    rated_set(&app).await;
+    assert!(app.state.cfg.recaps.model_path.is_none());
+    let mut rows = 0_i64;
+    for _ in 0..60 {
+        rows = sqlx::query_scalar("SELECT COUNT(*) FROM game_models WHERE state = 'done'")
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+        if rows == 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    assert_eq!(rows, 2, "the spawned worker processed both games");
+}

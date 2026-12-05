@@ -75,15 +75,51 @@ pub async fn build_set_recaps_with(
     now: i64,
     models: &BTreeMap<String, String>,
 ) -> Result<(), sqlx::Error> {
+    build_set(conn, set_id, now, models, false).await.map(|_| ())
+}
+
+/// Rebuilds the set's recaps under `models` like [`build_set_recaps_with`], but writes only a
+/// recap whose cards changed (its version and share image stay otherwise). Returns how many
+/// recaps it rewrote.
+pub async fn refresh_set_recaps(
+    conn: &mut SqliteConnection,
+    set_id: i64,
+    now: i64,
+    models: &BTreeMap<String, String>,
+) -> Result<usize, sqlx::Error> {
+    build_set(conn, set_id, now, models, true).await
+}
+
+async fn build_set(
+    conn: &mut SqliteConnection,
+    set_id: i64,
+    now: i64,
+    models: &BTreeMap<String, String>,
+    only_changed: bool,
+) -> Result<usize, sqlx::Error> {
+    let mut written = 0;
     let players: Option<(i64, i64)> =
         sqlx::query_as("SELECT a, b FROM ladder_sets WHERE id = ?")
             .bind(set_id)
             .fetch_optional(&mut *conn)
             .await?;
-    let Some((a, b)) = players else { return Ok(()) };
+    let Some((a, b)) = players else { return Ok(0) };
     for viewer in [a, b] {
         let Some(cards) = cards::set_cards(conn, set_id, viewer, models).await? else { continue };
         let json = serde_json::to_string(&cards).expect("cards serialise");
+        if only_changed {
+            let old: Option<String> = sqlx::query_scalar(
+                "SELECT cards_json FROM recaps WHERE scope = 'set' AND subject_id = ? AND account_id = ?",
+            )
+            .bind(set_id)
+            .bind(viewer)
+            .fetch_optional(&mut *conn)
+            .await?;
+            if old.as_deref() == Some(json.as_str()) {
+                continue;
+            }
+        }
+        written += 1;
         sqlx::query(
             "INSERT INTO recaps (share_id, scope, subject_id, account_id, version, cards_json,
                                  created_at, updated_at)
@@ -101,7 +137,7 @@ pub async fn build_set_recaps_with(
         .execute(&mut *conn)
         .await?;
     }
-    Ok(())
+    Ok(written)
 }
 
 pub async fn load(conn: &mut SqliteConnection, share_id: &str) -> Result<Option<Recap>, sqlx::Error> {
