@@ -447,3 +447,22 @@ pub fn simple_game(winner_port: u8, start_at: &str) -> Vec<u8> {
         .start_at(start_at)
         .build()
 }
+
+/// `file` (a [`SlpBuilder`] replay) as its writer leaves it while the game is still being
+/// recorded: the `raw` length still 0, no metadata, no Game End, and the stream's last `cut`
+/// bytes not yet written (so it can stop inside an event).
+pub fn unfinished(file: &[u8], cut: usize) -> Vec<u8> {
+    let header = crate::raw::RAW_HEADER.len();
+    let raw_len = u32::from_be_bytes(file[header..header + 4].try_into().expect("raw length"));
+    let start = header + 4;
+    let mut stream = file[start..start + raw_len as usize].to_vec();
+    let end = 1 + GAME_END_SIZE;
+    if stream.len() >= end && stream[stream.len() - end] == GAME_END {
+        stream.truncate(stream.len() - end);
+    }
+    stream.truncate(stream.len() - cut);
+    let mut out = file[..header].to_vec();
+    out.extend_from_slice(&[0; 4]);
+    out.extend_from_slice(&stream);
+    out
+}

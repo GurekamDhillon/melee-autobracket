@@ -1,10 +1,10 @@
 //! The exported interface, called natively the way the page calls it.
 
 use moonwalk::wasm::{
-    mw_add_game, mw_alloc, mw_free, mw_reset, mw_result_len, mw_summary, ADDED, NEED_WHOLE,
-    UNREADABLE,
+    mw_add_game, mw_alloc, mw_free, mw_reset, mw_result_len, mw_set_offsets, mw_summary, ADDED,
+    NEED_WHOLE, UNREADABLE,
 };
-use replay::testkit::SlpBuilder;
+use replay::testkit::{unfinished, SlpBuilder};
 use replay::PlayerKind;
 
 const HEAD: usize = 64 * 1024;
@@ -104,6 +104,43 @@ fn page_flow() {
         "{j}"
     );
     assert!(j.contains("\"name\":\"Me\""), "{j}");
+
+    // The player's clock: seven hours west of UTC on every day from 2020 on. New Year's Eve
+    // evening, local, is the old year's; the start times come back local.
+    mw_reset();
+    let first_day = 18_262; // 2020-01-01
+    let minutes: Vec<u8> = (0..4000).flat_map(|_| (-420i16).to_le_bytes()).collect();
+    let (op, ol) = put(&minutes);
+    unsafe {
+        mw_set_offsets(op, ol, first_day);
+        mw_free(op, ol);
+    }
+    let eve = game("2027-01-01T03:00:00Z", 100, true);
+    assert_eq!(add(&eve, &[], eve.len()), ADDED);
+    let j = summary("", 0);
+    assert!(j.contains("\"years\":[2026]"), "{j}");
+    assert!(j.contains("\"startAt\":\"2026-12-31T20:00:00\""), "{j}");
+    assert!(
+        j.contains("{\"month\":\"2026-12\",\"games\":1,\"wins\":1,\"losses\":0}"),
+        "{j}"
+    );
+
+    // An unfinished replay (the writer never set the raw length, no metadata), by head and
+    // tail and whole: a game with no result and no start time.
+    mw_reset();
+    let long = unfinished(&game("2026-02-01T12:00:00Z", 6000, true), 5);
+    assert!(long.len() > HEAD + TAIL);
+    let n = long.len();
+    assert_eq!(add(&long[..HEAD], &long[n - TAIL..], n), ADDED);
+    let short = unfinished(&game("2026-02-01T12:00:00Z", 100, true), 0);
+    assert_eq!(add(&short, &[], short.len()), ADDED);
+    let j = summary("ME#1", 0);
+    assert!(j.contains("\"unreadable\":0"), "{j}");
+    assert!(
+        j.contains("\"games\":2,\"wins\":0,\"losses\":0,\"noResult\":2"),
+        "{j}"
+    );
+    assert!(j.contains("\"years\":[]"), "{j}");
 
     mw_reset();
     let j = summary("", 0);

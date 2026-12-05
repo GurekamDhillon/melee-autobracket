@@ -236,6 +236,8 @@ struct Tally {
     want_gecko: bool,
     gecko: Vec<u8>,
     last_frame: i32,
+    /// The frame of the last Post-Frame Update in stream order.
+    newest_frame: i32,
     end: Option<GameEnd>,
     seen_end: bool,
     /// Latest leader update per player index: (frame, stocks, percent).
@@ -248,6 +250,7 @@ impl Tally {
             want_gecko,
             gecko: Vec::new(),
             last_frame: i32::MIN,
+            newest_frame: i32::MIN,
             end: None,
             seen_end: false,
             latest: [None; 4],
@@ -267,6 +270,7 @@ impl Tally {
                     return Ok(());
                 };
                 self.last_frame = self.last_frame.max(pf.frame);
+                self.newest_frame = pf.frame;
                 let slot = &mut self.latest[usize::from(pf.index)];
                 // `>=`: under rollback a re-sent frame supersedes the earlier copy.
                 if !pf.is_follower && slot.is_none_or(|(frame, _, _)| pf.frame >= frame) {
@@ -350,6 +354,10 @@ const RAW_START: usize = raw::RAW_HEADER.len() + 4;
 /// the size table walks exactly to the end of the `raw` element as a well-formed ending whose
 /// last frame matches the metadata's `lastFrame` (when there is one). Any doubt is an error (most
 /// often [`ReplayError::Truncated`]): the caller then reads the whole file and calls [`parse`].
+///
+/// An unfinished file ([`is_unfinished`]) is read as [`parse_unfinished`] reads it: the stream
+/// runs to the end of the file and may stop inside an event; with no metadata to check against,
+/// the newest frame must be the last one the stream holds.
 pub fn parse_head_tail(head: &[u8], tail: &[u8], file_len: u64) -> Result<QuickFacts, ReplayError> {
     let len = usize::try_from(file_len).map_err(|_| ReplayError::Truncated)?;
     if tail.len() > len || head.len() > len {
@@ -359,7 +367,11 @@ pub fn parse_head_tail(head: &[u8], tail: &[u8], file_len: u64) -> Result<QuickF
     if head.len() >= tail_start {
         let mut whole = head.to_vec();
         whole.extend_from_slice(&tail[head.len() - tail_start..]);
-        let facts = parse(&whole)?;
+        let facts = if is_unfinished(&whole) {
+            parse_unfinished(&whole)?
+        } else {
+            parse(&whole)?
+        };
         return Ok(QuickFacts {
             facts,
             start_at: metadata_start_at(&whole),
@@ -378,9 +390,15 @@ pub fn parse_head_tail(head: &[u8], tail: &[u8], file_len: u64) -> Result<QuickF
         .ok_or(ReplayError::Truncated)?;
     let raw_len =
         usize::try_from(u32::from_be_bytes(*raw_len)).map_err(|_| ReplayError::Truncated)?;
-    let raw_end = RAW_START
-        .checked_add(raw_len)
-        .ok_or(ReplayError::Truncated)?;
+    // An unfinished file ([`parse_unfinished`]): the stream runs to the end of the file.
+    let unfinished = raw_len == 0;
+    let raw_end = if unfinished {
+        len
+    } else {
+        RAW_START
+            .checked_add(raw_len)
+            .ok_or(ReplayError::Truncated)?
+    };
     // The metadata must lie wholly in the tail, and the head must not reach the tail (handled
     // above), so the raw element spans both.
     if raw_end > len || raw_end < tail_start || raw_end <= head.len() {
@@ -407,12 +425,19 @@ pub fn parse_head_tail(head: &[u8], tail: &[u8], file_len: u64) -> Result<QuickF
         .find_map(|o| {
             let mut tally = Tally::new(false);
             for event in events.resume(&raw_tail[o..]) {
-                let (code, ev) = event.ok()?;
+                let (code, ev) = match event {
+                    // An unfinished file may end inside an event, as `parse_unfinished` reads it.
+                    Err(ReplayError::Truncated) if unfinished => break,
+                    other => other.ok()?,
+                };
                 tally.feed(code, ev).ok()?;
             }
-            // It must hold a frame, and the metadata's last frame when it names one.
+            // It must hold a frame, and the metadata's last frame when it names one. An
+            // unfinished file has no metadata: its newest frame must then be the stream's last
+            // one, so a misread first event cannot pass off a stray frame number.
             let last = i64::from(tally.last_frame);
-            let agrees = meta.last_frame.is_none_or(|m| m == last);
+            let agrees = meta.last_frame.is_none_or(|m| m == last)
+                && (!unfinished || tally.newest_frame == tally.last_frame);
             (tally.last_frame != i32::MIN && agrees).then_some(tally)
         })
         .ok_or(ReplayError::Truncated)?;
@@ -420,6 +445,49 @@ pub fn parse_head_tail(head: &[u8], tail: &[u8], file_len: u64) -> Result<QuickF
         facts: tally.facts(start, meta.codes),
         start_at: meta.start_at,
     })
+}
+
+/// Whether `file` is a replay whose writer never finished it: the `raw` element's length is
+/// still 0, as the recorder leaves it until the game is over. Slippi's own readers then take
+/// the rest of the file as the event stream.
+pub fn is_unfinished(file: &[u8]) -> bool {
+    file.strip_prefix(raw::RAW_HEADER)
+        .and_then(|rest| rest.first_chunk::<4>())
+        .is_some_and(|len| *len == [0; 4])
+}
+
+/// Reads a replay its writer never finished ([`is_unfinished`]), as Slippi's own readers do:
+/// the event stream runs to the end of the file, and a last event the writer did not complete
+/// is dropped. Such a file has no metadata (`codes` is empty, no start time), and usually no
+/// Game End, so [`winner_port`] gives `None`. It must hold Game Start and at least one frame.
+///
+/// Only for readers that show a player's history ([`parse`] stays strict for everything else):
+/// an unfinished file is not a finished game.
+pub fn parse_unfinished(file: &[u8]) -> Result<ReplayFacts, ReplayError> {
+    if !is_unfinished(file) {
+        return Err(ReplayError::NotSlp);
+    }
+    let mut events = Events::new(&file[RAW_START..])?;
+    let start = match events.next() {
+        Some(Ok((GAME_START, ev))) => {
+            events::game_start(ev).ok_or(ReplayError::MissingGameStart)?
+        }
+        Some(Err(e)) => return Err(e),
+        _ => return Err(ReplayError::MissingGameStart),
+    };
+    let mut tally = Tally::new(false);
+    for event in events {
+        // The writer stopped mid-event: the stream ends there.
+        let (code, ev) = match event {
+            Err(ReplayError::Truncated) => break,
+            other => other?,
+        };
+        tally.feed(code, ev)?;
+    }
+    if tally.last_frame == i32::MIN {
+        return Err(ReplayError::Truncated);
+    }
+    Ok(tally.facts(start, Vec::new()))
 }
 
 /// The engine's display hash of the replay's Gecko code list, as `slpcheck`

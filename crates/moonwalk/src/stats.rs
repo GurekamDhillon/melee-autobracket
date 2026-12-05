@@ -171,8 +171,9 @@ pub struct YearSummary {
     pub costumes: BTreeMap<u8, u8>,
     pub stages: Vec<(u16, Record)>,
     pub opponents: Vec<Opponent>,
-    /// Games per month: all twelve of `year`; for all time, every month that has a game.
-    pub months: Vec<(String, u32)>,
+    /// Games (and wins and losses) per month: all twelve of `year`; for all time, every month
+    /// that has a game.
+    pub months: Vec<(String, Record)>,
     pub busiest_month: Option<(String, u32)>,
     pub longest: Option<Longest>,
     pub best_streak: Option<Streak>,
@@ -264,7 +265,7 @@ pub fn summarize(games: &[GameFacts], code: &str, year: Option<i32>) -> YearSumm
     let mut costume_games: BTreeMap<(u8, u8), u32> = BTreeMap::new();
     let mut stages: BTreeMap<u16, Record> = BTreeMap::new();
     let mut opponents: BTreeMap<String, Opponent> = BTreeMap::new();
-    let mut months: BTreeMap<String, u32> = BTreeMap::new();
+    let mut months: BTreeMap<String, Record> = BTreeMap::new();
     let mut longest: Option<Longest> = None;
     let (mut best, mut run): (Option<Streak>, Option<Streak>) = (None, None);
 
@@ -280,7 +281,7 @@ pub fn summarize(games: &[GameFacts], code: &str, year: Option<i32>) -> YearSumm
         *costume_games.entry((me.character, me.costume)).or_default() += 1;
         stages.entry(g.stage).or_default().add(result);
         if let Some(m) = g.month() {
-            *months.entry(m.to_string()).or_default() += 1;
+            months.entry(m.to_string()).or_default().add(result);
         }
         let others: Vec<&Player> = g.players.iter().filter(|p| p.port != me.port).collect();
         let opp = match others[..] {
@@ -328,12 +329,12 @@ pub fn summarize(games: &[GameFacts], code: &str, year: Option<i32>) -> YearSumm
         }
     }
 
-    let months: Vec<(String, u32)> = match year {
+    let months: Vec<(String, Record)> = match year {
         Some(y) => (1..=12)
             .map(|m| {
                 let k = format!("{y:04}-{m:02}");
-                let n = months.get(&k).copied().unwrap_or(0);
-                (k, n)
+                let r = months.get(&k).cloned().unwrap_or_default();
+                (k, r)
             })
             .collect(),
         None => months.into_iter().collect(),
@@ -341,12 +342,12 @@ pub fn summarize(games: &[GameFacts], code: &str, year: Option<i32>) -> YearSumm
     // The earliest month wins a tie.
     let busiest_month = months
         .iter()
-        .filter(|(_, n)| *n > 0)
-        .fold(None::<&(String, u32)>, |acc, m| match acc {
-            Some(a) if a.1 >= m.1 => Some(a),
+        .filter(|(_, r)| r.games > 0)
+        .fold(None::<&(String, Record)>, |acc, m| match acc {
+            Some(a) if a.1.games >= m.1.games => Some(a),
             _ => Some(m),
         })
-        .cloned();
+        .map(|(m, r)| (m.clone(), r.games));
     let mut opponents: Vec<Opponent> = opponents.into_values().collect();
     opponents.sort_by(|a, b| {
         b.record
@@ -380,6 +381,102 @@ pub fn summarize(games: &[GameFacts], code: &str, year: Option<i32>) -> YearSumm
         longest,
         best_streak: best,
     }
+}
+
+// ---- local time -----------------------------------------------------------------------------
+
+/// The player's UTC offsets, one per day, so that months and years follow their clock rather
+/// than UTC (a game on the evening of 31 December in America is that year's, not the next).
+/// The page fills it from the browser's time zone; empty means UTC.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Offsets {
+    /// Days since 1970-01-01 (UTC) of `minutes[0]`.
+    pub first_day: i64,
+    /// Minutes east of UTC on each day from `first_day`; days outside take the nearest end.
+    pub minutes: Vec<i16>,
+}
+
+impl Offsets {
+    /// `start_at` (the metadata's UTC time, `2026-03-07T18:04:05Z`, fractions allowed) as local
+    /// time, `2026-03-07T10:04:05`. Unchanged when there are no offsets or it does not read as
+    /// a time.
+    pub fn local(&self, start_at: &str) -> String {
+        let (Some(&first), Some(&last)) = (self.minutes.first(), self.minutes.last()) else {
+            return start_at.to_string();
+        };
+        let Some(secs) = utc_seconds(start_at) else {
+            return start_at.to_string();
+        };
+        let day = secs.div_euclid(86_400);
+        let off = match day - self.first_day {
+            i if i < 0 => first,
+            i => self.minutes.get(i as usize).copied().unwrap_or(last),
+        };
+        let t = secs + i64::from(off) * 60;
+        let (y, m, d) = civil_from_days(t.div_euclid(86_400));
+        let s = t.rem_euclid(86_400);
+        format!(
+            "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}",
+            s / 3600,
+            s / 60 % 60,
+            s % 60
+        )
+    }
+}
+
+/// Seconds since 1970-01-01 of `YYYY-MM-DDTHH:MM:SS…` read as UTC.
+fn utc_seconds(s: &str) -> Option<i64> {
+    let b = s.as_bytes();
+    if b.len() < 19
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || b[10] != b'T'
+        || b[13] != b':'
+        || b[16] != b':'
+    {
+        return None;
+    }
+    let n = |a: usize, z: usize| -> Option<i64> {
+        let t = s.get(a..z)?;
+        t.bytes()
+            .all(|c| c.is_ascii_digit())
+            .then(|| t.parse().ok())?
+    };
+    let (y, mo, d, h, mi, se) = (
+        n(0, 4)?,
+        n(5, 7)?,
+        n(8, 10)?,
+        n(11, 13)?,
+        n(14, 16)?,
+        n(17, 19)?,
+    );
+    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || se > 60 {
+        return None;
+    }
+    Some(days_from_civil(y, mo, d) * 86_400 + h * 3600 + mi * 60 + se)
+}
+
+/// Days since 1970-01-01 of a proleptic Gregorian date (H. Hinnant's algorithm).
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// The date of a day since 1970-01-01.
+fn civil_from_days(z: i64) -> (i64, i64, i64) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (yoe + era * 400 + i64::from(m <= 2), m, d)
 }
 
 // ---- JSON, by hand (the wasm carries no serde) ----------------------------------------------
@@ -492,7 +589,7 @@ impl YearSummary {
                 js(&o.name),
                 record_js(&o.record)
             )),
-            list(&self.months, |(m, n)| format!("{{\"month\":{},\"games\":{n}}}", js(m))),
+            list(&self.months, |(m, r)| format!("{{\"month\":{},{}}}", js(m), record_js(r))),
             busiest,
             longest,
             streak
@@ -629,7 +726,15 @@ mod tests {
             }
         );
         assert_eq!(s.months.len(), 12);
-        assert_eq!(s.months[0], ("2026-01".to_string(), 2));
+        assert_eq!(s.months[0].0, "2026-01");
+        assert_eq!(
+            s.months[0].1,
+            Record {
+                games: 2,
+                wins: 1,
+                losses: 1
+            }
+        );
         assert_eq!(s.busiest_month, Some(("2026-03".to_string(), 4)));
         let l = s.longest.unwrap();
         assert_eq!((l.seconds, l.stage, l.result), (120, 31, Some(false)));
@@ -773,5 +878,78 @@ mod tests {
         assert_eq!(g.winner, Some(1));
         assert_eq!(g.seconds(), 10);
         assert_eq!(g.start_at.as_deref(), Some("2026-11-15T20:00:00Z"));
+    }
+
+    /// Offsets for every day of 2020 to 2030: `minutes(day)`.
+    fn offsets(minutes: impl Fn(i64) -> i16) -> Offsets {
+        let first_day = days_from_civil(2020, 1, 1);
+        let last = days_from_civil(2030, 12, 31);
+        Offsets {
+            first_day,
+            minutes: (first_day..=last).map(minutes).collect(),
+        }
+    }
+
+    #[test]
+    fn local_time_moves_month_and_year_edges() {
+        // A player seven hours west of UTC: the last evening of May is May's, and New Year's
+        // Eve is the old year's.
+        let west = offsets(|_| -420);
+        assert_eq!(west.local("2026-06-01T00:10:40Z"), "2026-05-31T17:10:40");
+        assert_eq!(west.local("2027-01-01T03:00:00Z"), "2026-12-31T20:00:00");
+        assert_eq!(
+            west.local("2026-05-01T00:00:00.123Z"),
+            "2026-04-30T17:00:00"
+        );
+        // East of UTC, the other way.
+        let east = offsets(|_| 540);
+        assert_eq!(east.local("2026-12-31T16:30:00Z"), "2027-01-01T01:30:00");
+        // Leap day.
+        assert_eq!(east.local("2028-02-28T20:00:00Z"), "2028-02-29T05:00:00");
+        // Day by day: the offset of the game's own day.
+        let dst_from = days_from_civil(2026, 3, 8);
+        let dst = offsets(|d| if d >= dst_from { -420 } else { -480 });
+        assert_eq!(dst.local("2026-03-07T12:00:00Z"), "2026-03-07T04:00:00");
+        assert_eq!(dst.local("2026-03-09T12:00:00Z"), "2026-03-09T05:00:00");
+        // Outside the table: the nearest end.
+        assert_eq!(dst.local("2019-01-01T12:00:00Z"), "2019-01-01T04:00:00");
+        assert_eq!(dst.local("2031-06-01T12:00:00Z"), "2031-06-01T05:00:00");
+        // No offsets, or not a time: unchanged.
+        assert_eq!(
+            Offsets::default().local("2026-06-01T00:10:40Z"),
+            "2026-06-01T00:10:40Z"
+        );
+        assert_eq!(west.local("2026-13-01T00:00:00Z"), "2026-13-01T00:00:00Z");
+        assert_eq!(west.local("soon"), "soon");
+        // Round trip of the calendar helpers over a long span.
+        for d in -800_000..800_000 {
+            let (y, m, dd) = civil_from_days(d);
+            assert_eq!(days_from_civil(y, m, dd), d);
+        }
+    }
+
+    #[test]
+    fn local_months_follow_the_player() {
+        // Two games on the evening of 31 May, local, west of UTC: May's.
+        let west = offsets(|_| -420);
+        let games: Vec<GameFacts> = [
+            "2026-06-01T00:10:40Z",
+            "2026-06-01T05:31:59Z",
+            "2026-06-02T12:00:00Z",
+        ]
+        .iter()
+        .map(|at| GameFacts {
+            start_at: Some(west.local(at)),
+            ..g(at, 31, 2, ("AA#1", "Ann"), Some(1), 600)
+        })
+        .collect();
+        let s = summarize(&games, "ME#1", Some(2026));
+        assert_eq!(s.months[4].1.games, 2, "May");
+        assert_eq!(s.months[5].1.games, 1, "June");
+        assert_eq!(s.busiest_month, Some(("2026-05".to_string(), 2)));
+        assert_eq!(
+            s.best_streak.unwrap().from.as_deref(),
+            Some("2026-05-31T17:10:40")
+        );
     }
 }

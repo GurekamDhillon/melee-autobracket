@@ -489,6 +489,7 @@ mod tests {
             "mw_summary",
             "mw_result_len",
             "mw_reset",
+            "mw_set_offsets",
             "memory",
         ] {
             assert!(

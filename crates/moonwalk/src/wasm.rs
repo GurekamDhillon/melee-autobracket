@@ -10,11 +10,19 @@
 //!    all time. The document is `{"overview":…,"summary":…}` (see [`crate::stats`]).
 //! 4. `mw_reset()` forgets every game.
 //!
+//! Before adding games, `mw_set_offsets(ptr, len, first_day)` may give the player's UTC offset
+//! per day (`len` bytes of little-endian `i16` minutes east of UTC, the first for `first_day`
+//! days after 1970-01-01), so months and years follow their clock ([`stats::Offsets`]). Start
+//! times in the JSON are then local (`2026-05-31T17:10:40`, no `Z`). Without it they are UTC.
+//!
+//! An unfinished replay (its writer never set the `raw` length; Slippi's readers take the rest
+//! of the file) is read too: [`replay::parse_unfinished`]. It has no metadata, so no start time.
+//!
 //! Nothing here does I/O: the bytes come from the page and the JSON goes back to it.
 
 use std::sync::Mutex;
 
-use crate::stats::{self, GameFacts};
+use crate::stats::{self, GameFacts, Offsets};
 
 pub const ADDED: i32 = 0;
 pub const NEED_WHOLE: i32 = 1;
@@ -22,12 +30,17 @@ pub const UNREADABLE: i32 = 2;
 
 struct State {
     games: Vec<GameFacts>,
+    offsets: Offsets,
     unreadable: u32,
     out: Vec<u8>,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
     games: Vec::new(),
+    offsets: Offsets {
+        first_day: 0,
+        minutes: Vec::new(),
+    },
     unreadable: 0,
     out: Vec::new(),
 });
@@ -86,9 +99,9 @@ pub fn add_game(head: &[u8], tail: &[u8], file_len: u64) -> i32 {
     let whole = head.len() as u64 >= file_len;
     match replay::parse_head_tail(head, tail, file_len) {
         Ok(q) => {
-            state()
-                .games
-                .push(GameFacts::from_replay(&q.facts, q.start_at));
+            let mut st = state();
+            let start_at = q.start_at.map(|s| st.offsets.local(&s));
+            st.games.push(GameFacts::from_replay(&q.facts, start_at));
             ADDED
         }
         Err(_) if !whole => NEED_WHOLE,
@@ -133,6 +146,24 @@ pub unsafe extern "C" fn mw_summary(code_ptr: *const u8, code_len: usize, year: 
 #[no_mangle]
 pub extern "C" fn mw_result_len() -> usize {
     state().out.len()
+}
+
+/// The player's UTC offsets (see the module docs); for the games added after it.
+///
+/// # Safety
+/// `ptr` must be valid for reads of `len` bytes (or null with length 0).
+#[no_mangle]
+pub unsafe extern "C" fn mw_set_offsets(ptr: *const u8, len: usize, first_day: i32) {
+    set_offsets(bytes(ptr, len), first_day);
+}
+
+/// [`mw_set_offsets`] on a slice.
+pub fn set_offsets(le_minutes: &[u8], first_day: i32) {
+    let (pairs, _) = le_minutes.as_chunks::<2>();
+    state().offsets = Offsets {
+        first_day: i64::from(first_day),
+        minutes: pairs.iter().map(|&p| i16::from_le_bytes(p)).collect(),
+    };
 }
 
 #[no_mangle]
