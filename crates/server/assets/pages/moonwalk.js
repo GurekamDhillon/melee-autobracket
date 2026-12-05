@@ -774,7 +774,8 @@
         const o = openingsOf();
         const c = [el("div", "mw-label", "Openings · " + yearLabel()), big(num(o.n))];
         const grid = el("div", "mw-grid mw-small");
-        grid.append(stat("vs expected", overOf(o), "mw-acc"), stat("Actual", dmg(o.actual)), stat("Expected", dmg(o.expected)));
+        grid.append(stat("vs expected", overOf(o), "mw-acc"), stat("Avg actual", avgOf(o.actual, o)),
+          stat("Avg expected", avgOf(o.expected, o)));
         c.push(grid);
         return c;
       },
@@ -1007,7 +1008,8 @@
     return (v > 0 ? "+" : v < 0 ? MINUS : "") + Math.abs(v) + "%";
   };
 
-  // Time in danger per month as labelled bars: each bar's percent above it, its month below.
+  // Time in danger per month as labelled bars (full height 100%): each bar's percent above it,
+  // its month below.
   // One year shows its twelve months (an empty month has no bar).
   function dangerChart(rows, W, H) {
     const byMonth = new Map(rows.map((m) => [m.month, m]));
@@ -1021,11 +1023,11 @@
     const s = svg("svg", { viewBox: "0 0 " + W + " " + H, class: "mw-wide-chart", role: "img", "aria-label": "Time in danger" });
     s.append(svg("line", { x1: 0, y1: base + 0.5, x2: W, y2: base + 0.5, stroke: "#2a3038" }));
     const slot = W / Math.max(1, list.length), bw = Math.min(54, slot * 0.62);
-    const max = Math.max(0.01, ...list.map((m) => m.time_share));
     list.forEach((m, i) => {
       const x = i * slot + (slot - bw) / 2;
       if (m.games) {
-        const hh = Math.max(3, ((base - top) * m.time_share) / max);
+        // A share: the full height is 100%.
+        const hh = Math.max(3, (base - top) * Math.min(1, m.time_share));
         s.append(svg("rect", { x: x.toFixed(1), y: (base - hh).toFixed(1), width: bw.toFixed(1), height: hh.toFixed(1), rx: 3, fill: CHART }));
         s.append(svgText(x + bw / 2, base - hh - 7, pctOf0(m.time_share), { class: "mw-chart-n" }));
       }
@@ -1039,21 +1041,25 @@
       m.danger_by_month.map((r) => [monthLabel(r.month), num(r.games), pctOf0(r.time_share)]), [1, 2]);
   }
 
+  // Per opening: the year's sums over its openings.
+  const avgOf = (sum, o) => (o.n ? (sum / o.n).toFixed(1) + "%" : "–");
+
   function openingsTable(o) {
-    return table(["Openings", "Actual", "Expected", "vs expected"], [[num(o.n), dmg(o.actual), dmg(o.expected), overOf(o)]], [0, 1, 2, 3]);
+    return table(["Openings", "Actual", "Expected", "Avg actual", "Avg expected", "vs expected"],
+      [[num(o.n), dmg(o.actual), dmg(o.expected), avgOf(o.actual, o), avgOf(o.expected, o), overOf(o)]], [0, 1, 2, 3, 4, 5]);
   }
 
-  // Actual against expected damage as two labelled bars.
+  // Actual against expected damage per opening as two labelled bars.
   function openingsBars(o) {
     const box = el("div", "mw-wrank mw-obars");
-    const top = Math.max(1, o.actual, o.expected);
-    [["Actual", o.actual, true], ["Expected", o.expected, false]].forEach(([label, v, hot]) => {
+    const top = Math.max(o.actual, o.expected, 1e-9);
+    [["Avg actual", o.actual, true], ["Avg expected", o.expected, false]].forEach(([label, v, hot]) => {
       const row = el("div", "mw-wrank-row" + (hot ? " first" : ""));
       const track = el("div", "mw-wrank-track");
       const fill = el("div", "mw-wrank-fill" + (hot ? "" : " mw-fill-exp"));
       fill.style.width = ((100 * Math.max(0, v)) / top).toFixed(1) + "%";
       track.append(fill);
-      row.append(el("div", "mw-wrank-name", label), track, el("span", "mw-mono mw-wrank-n", dmg(v)));
+      row.append(el("div", "mw-wrank-name", label), track, el("span", "mw-mono mw-wrank-n", avgOf(v, o)));
       box.append(row);
     });
     return box;
@@ -1412,8 +1418,8 @@
           facts([
             ["Openings", num(o.n), ""],
             ["vs expected", overOf(o), "", "mw-acc"],
-            ["Actual", dmg(o.actual), ""],
-            ["Expected", dmg(o.expected), ""],
+            ["Avg actual", avgOf(o.actual, o), dmg(o.actual)],
+            ["Avg expected", avgOf(o.expected, o), dmg(o.expected)],
           ], "mw-facts-4"),
         ];
       },

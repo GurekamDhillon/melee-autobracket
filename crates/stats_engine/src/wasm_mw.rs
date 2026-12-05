@@ -62,7 +62,8 @@ pub const UNREADABLE: i32 = 2;
 /// The frame pass's progress on one game.
 enum Frames {
     Pending,
-    Done(GameFrames),
+    /// Boxed: with the site models a game's frames are large.
+    Done(Box<GameFrames>),
     Failed,
 }
 
@@ -185,7 +186,7 @@ pub fn summary_json(code: &str, year: i32) -> String {
         .iter()
         .zip(&st.frames)
         .filter_map(|(g, f)| match f {
-            Frames::Done(f) => Some((g, f)),
+            Frames::Done(f) => Some((g, &**f)),
             _ => None,
         })
         .collect();
@@ -347,7 +348,7 @@ pub fn add_frames(index: u32, file: &[u8]) -> i32 {
         return UNREADABLE;
     };
     let ok = read.is_some();
-    *slot = read.map_or(Frames::Failed, Frames::Done);
+    *slot = read.map_or(Frames::Failed, |g| Frames::Done(Box::new(g)));
     if ok {
         ADDED
     } else {
@@ -391,7 +392,7 @@ pub fn put_frames(index: u32, b: &[u8]) -> i32 {
     };
     match GameFrames::from_bytes(b) {
         Some(g) => {
-            *slot = Frames::Done(g);
+            *slot = Frames::Done(Box::new(g));
             ADDED
         }
         None => {

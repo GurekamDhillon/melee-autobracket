@@ -13,7 +13,8 @@
 //!
 //!     cargo run -p stats_engine --example synthetic -- <out dir> weights
 //!
-//! writes the synthetic site models for it (`danger.bin`, `punish.bin`, `habits_pop.json`).
+//! writes the synthetic site models for it (`danger.bin`, `punish.bin`, `habits_pop.json`), and
+//! random ones at the shipped sizes for timing (`danger-640.bin`, `punish-128.bin`).
 
 use replay::testkit::SlpBuilder;
 use replay::PlayerKind;
@@ -51,8 +52,6 @@ const MINE: [u8; 4] = [2, 20, 9, 19];
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let out = std::path::PathBuf::from(args.get(1).expect("out dir"));
-    let count: u32 = args.get(2).map_or(400, |s| s.parse().unwrap());
-    let seed: u64 = args.get(3).map_or(7, |s| s.parse().unwrap());
     std::fs::create_dir_all(&out).unwrap();
     if args.get(2).map(String::as_str) == Some("weights") {
         // The synthetic site models for that year: hand-made danger and punish weights and a
@@ -64,8 +63,13 @@ fn main() {
             .flat_map(|&a| [9u8, 2, 20, 19, 15, 0, 12, 13].map(|b| (INTERNAL[a as usize], INTERNAL[b as usize])))
             .collect();
         std::fs::write(out.join("habits_pop.json"), stats_engine::testkit::demo_habits_pop(&pairs)).unwrap();
+        // Random weights at the shipped sizes (danger mlp h=640, punish mlp h=128), for timing.
+        std::fs::write(out.join("danger-640.bin"), stats_engine::testkit::site_danger_weights("mlp", 640, 9)).unwrap();
+        std::fs::write(out.join("punish-128.bin"), stats_engine::testkit::site_punish_weights(128, 5)).unwrap();
         return;
     }
+    let count: u32 = args.get(2).map_or(400, |s| s.parse().unwrap());
+    let seed: u64 = args.get(3).map_or(7, |s| s.parse().unwrap());
     if args.get(4).map(String::as_str) == Some("models") {
         let mut n = 0;
         year_models_each(count, seed, |file| {
