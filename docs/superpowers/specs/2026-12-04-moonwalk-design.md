@@ -44,3 +44,11 @@ Owner, 2026-12-04. The name "Moonwalk" is owner-approved. Every other piece of p
 - **The stats themselves are a host-testable Rust module.** It takes a list of per-game facts and returns the year summary, so the unit tests run natively.
 - **The page** (`moonwalk.html` and `moonwalk.js`) is served by the existing server's page pipeline, with the CSP hash-pinned. The wasm file is served as a static asset, and the CSP allows `wasm-unsafe-eval` on this page only.
 - **Built on top of the `ladder` branch** (it shares the replay crate and the recap styling) in its own `moonwalk` branch and worktree.
+
+## Character art slots (owner, 2026-12-04)
+
+The panels show a character's CSS portrait and stock icon (for the costume played) when an **art pack** is present. Without one, they fall back to text labels and the palette.
+
+- **The owner produces the pack** from their own copy of the game with their own tools. Agents don't extract or render character art. The pack is never committed to the public repo; the server serves it from a configured path.
+- **Format:** `art/<internal char id>/<costume index>/{css.png,stock.png}` plus `art/manifest.json` (`{"version":1,"chars":{"<id>":{"name":"…","costumes":[…]}}}`). Sizes are free; the page scales them. If a costume is missing, the page uses costume 0.
+- This goes into v1.1, after v1 lands.
