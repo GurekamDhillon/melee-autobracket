@@ -119,7 +119,7 @@
         fig.append(el("span", "t-label", p.name));
         hero.append(fig);
       }
-      document.querySelector(".ld-head").prepend(hero);
+      document.querySelector(".ld-head").before(hero);
     }
     creditIfArt($("main"));
     $("main").removeAttribute("aria-busy");
