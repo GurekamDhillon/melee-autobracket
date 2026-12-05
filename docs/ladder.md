@@ -145,6 +145,8 @@ account's Spectator ID. Its **Spectate Remote Control** feature (Launcher settin
 | GET | `/ladder/api/leaderboard` | public | season, players, finished sets, players queued, the top 200 rated players plus the signed-in viewer's row (each with rank, last 10, rating trend, last change), latest sets |
 | GET | `/ladder/api/players/{account}` | public | rating, rank, last change, the season's rating line, history, recent sets (each with change and win% line; the recap `share_id` only for the player themselves, signed in) |
 | GET | `/ladder/api/sets/{id}` | public | set (each player's rating before/after; the signed-in viewer's own recap `share_id`, never the opponent's) and every game with state, reason, client, replay hash |
+| GET | `/ladder/api/sets/{id}/frames/{game_no}` | public | a counted game's frames as the engine's binary blob (no names or codes), for a finished set only; `ETag` is the replay's sha, `If-None-Match` gets 304 |
+| GET | `/ladder/api/models` | public | the id of each servable site model (`danger`, `punish`, `habits`), `null` when not loaded or not approved |
 | GET | `/ladder/api/me` | signed in | membership, code, proven, Spectator ID, queue status |
 | POST | `/ladder/api/link` `{"code"}` | signed-in member | 204; refusals carry `code`: 400 `bad_code`; 403 `not_member`; 409 `code_in_use` or `in_set` (+`set_id`) |
 | GET/POST/DELETE | `/ladder/api/queue` | signed in | status / join (204; refusals carry `code`: 403 `not_member`, 409 `no_code`, `in_set` (+`set_id`), `cooldown` (+`until`)) / leave |
@@ -234,6 +236,17 @@ Win% on recaps is computed from a weights file, which is not in the repository (
 model_path = "/etc/autobracket/evalbar-noskill.bin"   # absent: recaps are built without win%
 every_frames = 10                                      # frames between win% samples
 image_cache_dir = "/var/lib/autobracket/recap-img"     # absent: recap-img beside the database
+```
+
+Site models (the danger, punish and habits files) are read once at start-up from `[models] dir`.
+Only the ids listed in `approved` are served (`GET /models/{file}?v={id}`) or used by the worker.
+`serve_unapproved_locally` lifts that for local development; it is refused unless `bind` is
+loopback and `trusted_proxies` is empty:
+
+```toml
+[models]
+dir = "/var/lib/autobracket/models"   # danger.bin, punish.bin, habits_pop.json
+approved = ["<12-hex model id>"]       # absent: no site models
 ```
 
 A recap's share images (`/r/{share_id}/{panel}.png`, 1080×1350; `?size=unfurl` gives the

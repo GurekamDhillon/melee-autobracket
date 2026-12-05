@@ -171,13 +171,13 @@ const RecapModels = (function () {
   }
 
   // The model tabs this recap has now, in order. Danger and Openings need their model's id;
-  // Habits needs none.
+  // Habits needs the habits table (a danger-only load has no Habits tab).
   function tabs(R, M) {
     const out = [];
     if (ids(R).danger && danger(M).rows.length) out.push("danger");
     if (ids(R).punish && openings(M).rows.length) out.push("openings");
     const s = M.habits && M.habits.splits;
-    if (s && GROUPS.some((g) => Array.isArray(s[g.key]))) out.push("habits");
+    if (hasPop(M) && s && GROUPS.some((g) => Array.isArray(s[g.key]))) out.push("habits");
     return out;
   }
 

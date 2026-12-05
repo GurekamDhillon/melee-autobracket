@@ -24,7 +24,7 @@ pub enum Card {
         set_series: Option<Vec<f32>>,
         /// The viewer's peak danger in each counted game the danger model charted, in game
         /// order. `None` without any. Recaps stored before the models pass lack it.
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         set_danger: Option<Vec<f32>>,
     },
     Turning {

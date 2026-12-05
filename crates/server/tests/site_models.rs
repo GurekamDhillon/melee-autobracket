@@ -244,6 +244,11 @@ async fn set_state(app: &TestApp, state: &str) {
 
 // ---- the frames route ----
 
+async fn res_etag(app: &TestApp) -> String {
+    let res = get(app, "/ladder/api/sets/1/frames/1").await;
+    res.headers()["etag"].to_str().unwrap().to_owned()
+}
+
 #[tokio::test]
 async fn frames_route_blob_roundtrips() {
     let app = app().await;
@@ -257,6 +262,17 @@ async fn frames_route_blob_roundtrips() {
     assert_eq!(stats_engine::blob::from_blob(&body).unwrap(), want);
     assert!(!body.windows(8).any(|w| w == b"TEST#001" || w == b"TEST#002"), "no connect codes");
     assert!(!body.windows(6).any(|w| w == b"Tester"), "no names");
+    // The sha is the ETag: a repeat with it is a 304 and no body.
+    let etag = res_etag(&app).await;
+    let again = reqwest::Client::new()
+        .get(format!("{}/ladder/api/sets/1/frames/1", app.url))
+        .header("if-none-match", &etag)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(again.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(again.headers()["etag"], etag.as_str());
+    assert!(again.bytes().await.unwrap().is_empty());
     // The second game is its own blob.
     assert_eq!(get(&app, "/ladder/api/sets/1/frames/2").await.status(), StatusCode::OK);
 }
@@ -574,6 +590,27 @@ async fn startup_refresh_drops_old_model_numbers_before_inference() {
     assert_eq!(before, after);
     // A second pass has nothing to rewrite.
     assert_eq!(worker::refresh_all(&state, 7).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn refresh_without_models_leaves_pre_branch_recaps_alone() {
+    // A recap stored before this branch has no `set_danger` key. With no site models the
+    // startup refresh must neither rewrite it nor bump its version.
+    let app = app().await;
+    rated_set(&app).await;
+    let rows: Vec<(i64, String)> = sqlx::query_as("SELECT id, cards_json FROM recaps").fetch_all(&app.state.db).await.unwrap();
+    assert!(!rows.is_empty());
+    for (id, json) in &rows {
+        let old = json.replace(r#","set_danger":null"#, "");
+        assert!(!old.contains("set_danger"), "{old}");
+        sqlx::query("UPDATE recaps SET cards_json = ? WHERE id = ?").bind(old).bind(id).execute(&app.state.db).await.unwrap();
+    }
+    let before: Vec<(i64, i64, String)> =
+        sqlx::query_as("SELECT id, version, cards_json FROM recaps ORDER BY id").fetch_all(&app.state.db).await.unwrap();
+    assert_eq!(worker::refresh_all(&app.state, 9).await.unwrap(), 0);
+    let after: Vec<(i64, i64, String)> =
+        sqlx::query_as("SELECT id, version, cards_json FROM recaps ORDER BY id").fetch_all(&app.state.db).await.unwrap();
+    assert_eq!(before, after);
 }
 
 #[tokio::test]

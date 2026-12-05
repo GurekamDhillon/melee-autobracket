@@ -42,18 +42,19 @@ function noModels() {
   const keys = RecapModels.tabs(R, M);
   assert.ok(!keys.includes("danger"), "no danger tab without a danger model: " + keys);
   assert.ok(!keys.includes("openings"), "no openings tab without a punish model: " + keys);
-  assert.deepEqual(keys, ["habits"], "habits still shows");
+  assert.deepEqual(keys, [], "no habits tab without the habits table");
   // A recap from before the models pass has no `models` at all.
   const old = { frames: ["/f/1"], ports: [1], cards: [card(1)] };
-  assert.deepEqual(RecapModels.tabs(old, M), ["habits"]);
+  assert.deepEqual(RecapModels.tabs(old, M), []);
   // No Population column until the habits table has loaded (an id alone is not enough).
   assert.equal(RecapModels.hasPop(M), false);
   // With the models, all three, in order.
   const withM = { ...R, models: MODELS };
-  assert.deepEqual(RecapModels.tabs(withM, M), ["danger", "openings", "habits"]);
+  assert.deepEqual(RecapModels.tabs(withM, M), ["danger", "openings"]);
   assert.equal(RecapModels.hasPop(M), false, "the id is there, the table failed to load");
   M.pop = { version: "t", bands: [1, 2, 3], min_n: 10, cells: {} };
   assert.equal(RecapModels.hasPop(M), true);
+  assert.deepEqual(RecapModels.tabs(withM, M), ["danger", "openings", "habits"]);
   // Nothing analysed yet: no model tab.
   assert.deepEqual(RecapModels.tabs(withM, RecapModels.state()), []);
 }

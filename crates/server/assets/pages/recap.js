@@ -1016,7 +1016,7 @@
             M.pop = null;
           }
         }
-        pool = await Engine.pool(1, Object.keys(files).map((k) => ["sm_set_model", k, files[k]]));
+        pool = await Engine.pool(1, Object.keys(files).map((k) => ["sm_set_model", k, files[k]]), { noMain: true });
         await Promise.all(js.map(async (j) => {
           try {
             const res = await fetch(j.url);

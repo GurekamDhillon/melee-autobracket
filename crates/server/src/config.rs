@@ -406,6 +406,11 @@ impl Config {
     fn parse(text: &str) -> anyhow::Result<Self> {
         let cfg: Config = toml::from_str(text)?;
         cfg.validate()?;
+        // A loopback bind behind a reverse proxy is still public. Checked for a config file
+        // only: the test app and the demo run behind a stand-in proxy on purpose.
+        if cfg.models.serve_unapproved_locally && !cfg.trusted_proxies.is_empty() {
+            bail!("models.serve_unapproved_locally cannot be used with trusted_proxies (a reverse proxy makes the server public)");
+        }
         Ok(cfg)
     }
 
@@ -817,6 +822,20 @@ mod tests {
             assert!(err.contains("trusted_proxies"), "{bad}: {err}");
             assert!(err.contains(bad), "the entry is named: {err}");
         }
+    }
+
+    #[test]
+    fn serve_unapproved_refused_behind_a_proxy() {
+        let err = rejection("trusted_proxies = [\"127.0.0.1/32\"]
+bind = \"127.0.0.1:8080\"
+[models]
+serve_unapproved_locally = true");
+        assert!(err.contains("trusted_proxies"), "{err}");
+        Config::parse(&format!("to_keys = [\"{KEY}\"]
+bind = \"127.0.0.1:8080\"
+[models]
+serve_unapproved_locally = true
+")).unwrap();
     }
 
     #[test]

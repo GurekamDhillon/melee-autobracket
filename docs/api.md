@@ -64,7 +64,7 @@ Contents:
 
 There are no accounts or passwords. A participant is an Ed25519 key pair; the public key is
 their identity. Every route except the public ones (`GET /`, `GET /events/{id}`,
-`GET /schedule`, `GET /history`, `GET /players`, `GET /players/{tag}`, `GET /assets/fonts/{file}`, `GET /moonwalk`, `GET /assets/moonwalk.wasm`, `GET /assets/stats_engine.wasm`, `GET /v1/events`, `GET /v1/events/{id}`, `GET /v1/history`,
+`GET /schedule`, `GET /history`, `GET /players`, `GET /players/{tag}`, `GET /assets/fonts/{file}`, `GET /moonwalk`, `GET /assets/moonwalk.wasm`, `GET /assets/stats_engine.wasm`, `GET /models/{file}`, `GET /v1/events`, `GET /v1/events/{id}`, `GET /v1/history`,
 `GET /v1/players`, `GET /v1/players/{tag}`, `GET /live/{event}/{set}`, `GET /v1/live`, `GET /v1/live/{event}/{set}`) must be signed with four headers:
 
 | Header | Value |

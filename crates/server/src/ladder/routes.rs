@@ -3,7 +3,7 @@
 //! Every route answers 404 when `[ladder]` is not configured.
 
 use axum::extract::{Path, State};
-use axum::http::{header, HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -79,10 +79,12 @@ async fn models(State(state): State<AppState>) -> Result<Json<Value>, ApiError> 
 /// `GET /ladder/api/sets/{id}/frames/{game_no}`: the counted game's frames as the engine's
 /// blob (`stats_engine::blob`), for the page's worker. Public: no names or codes are in it.
 /// Only for a finished set (not void or disputed); 404 for anything else, and for a replay the
-/// engine cannot read. Cached for a day.
+/// engine cannot read. Cached for a day. The blob is fixed by the replay's sha, so the sha is
+/// its `ETag` and a repeat request is answered 304 without reading the replay.
 async fn frames(
     State(state): State<AppState>,
     Path((id, game_no)): Path<(i64, i64)>,
+    req: HeaderMap,
 ) -> Result<Response, ApiError> {
     cfg(&state)?;
     let not_found = || ApiError::new(StatusCode::NOT_FOUND, "no such game");
@@ -96,6 +98,14 @@ async fn frames(
     .fetch_optional(&state.db)
     .await?;
     let sha = sha.ok_or_else(not_found)?;
+    let etag = format!("\"{sha}\"");
+    let revalidate = [
+        (header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=86400")),
+        (header::ETAG, HeaderValue::from_str(&etag).map_err(|_| not_found())?),
+    ];
+    if req.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()).is_some_and(|v| v.split(',').any(|t| t.trim() == etag)) {
+        return Ok((StatusCode::NOT_MODIFIED, revalidate).into_response());
+    }
     let path = state.cfg.replay_dir.join("ladder").join(id.to_string()).join(format!("{sha}.slp"));
     let bytes = tokio::fs::read(&path).await.map_err(|_| not_found())?;
     let blob = tokio::task::spawn_blocking(move || {
@@ -107,10 +117,10 @@ async fn frames(
     .ok_or_else(not_found)?;
     Ok((
         [
-            (header::CONTENT_TYPE, "application/octet-stream"),
-            (header::CACHE_CONTROL, "public, max-age=86400"),
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::CONTENT_TYPE, HeaderValue::from_static("application/octet-stream")),
+            (header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff")),
         ],
+        revalidate,
         blob,
     )
         .into_response())
