@@ -264,7 +264,7 @@ h1 {
   font-size: var(--t-display);
   line-height: 0.95;
 }
-.meta { max-width: 48rem; margin: var(--sp-3) 0 0; color: var(--c-muted); font: 400 13px/1.5 var(--f-mono); }
+.meta { max-width: 48rem; margin: var(--sp-3) 0 0; color: var(--c-muted); font: 400 13px/1.5 var(--f-mono); font-variant-ligatures: none; }
 .meta .champion { color: var(--c-text); }
 /* Every page draws its own title row (`.ld-head`); the shell's heading stays for assistive tech. */
 header.top { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); margin: 0; }
@@ -294,7 +294,7 @@ footer.site {
 .foot-nav a { color: var(--c-text-2); text-decoration: none; white-space: nowrap; }
 .foot-nav a:hover, .foot-nav a:focus-visible { color: var(--c-text); }
 .foot-nav a[aria-current] { color: var(--c-text); }
-.foot-credit { margin: 0 0 0 auto; font: 500 11px var(--f-mono); letter-spacing: 0.04em; color: var(--c-muted); }
+.foot-credit { margin: 0 0 0 auto; font: 500 11px var(--f-mono); font-variant-ligatures: none; letter-spacing: 0.04em; color: var(--c-muted); }
 @media (max-width: 40rem) {
   .bar { flex-wrap: wrap; column-gap: 18px; }
   .nav { order: 3; width: 100%; gap: 18px; }
@@ -442,8 +442,8 @@ select:focus-visible, .board:focus-visible { outline: 3px solid var(--focus); ou
   overflow: hidden;
 }
 .strip-bar::-webkit-progress-bar { background: var(--surface); border-radius: 999px; }
-.strip-bar::-webkit-progress-value { background: var(--outline); border-radius: 999px; }
-.strip-bar::-moz-progress-bar { background: var(--outline); border-radius: 999px; }
+.strip-bar::-webkit-progress-value { background: var(--c-text-2); border-radius: 999px; }
+.strip-bar::-moz-progress-bar { background: var(--c-text-2); border-radius: 999px; }
 /* The stamp sits in the line, never over the pips. */
 .strip .stamp.big {
   position: static;
@@ -498,11 +498,11 @@ select:focus-visible, .board:focus-visible { outline: 3px solid var(--focus); ou
   flex: none;
   width: 0.8rem; height: 0.8rem;
   box-sizing: border-box;
-  border: 2px solid var(--outline);
+  border: 2px solid var(--c-line);
   border-radius: 50%;
   background: var(--surface);
 }
-.key.done::before { background: var(--outline); }
+.key.done::before { background: var(--c-text-2); border-color: var(--c-text-2); }
 .key.now::before {
   background: var(--p1-face);
   box-shadow: 0 0 0 2px var(--accent), 0 0 0 3.5px var(--outline);
@@ -525,7 +525,7 @@ select:focus-visible, .board:focus-visible { outline: 3px solid var(--focus); ou
   line-height: 1;
   color: var(--on-surface);
   background: var(--surface);
-  border: var(--edge-pill) solid var(--outline);
+  border: var(--edge-pill) solid var(--c-line);
   border-radius: 50%;
   box-shadow: none;
   cursor: pointer;
@@ -535,7 +535,8 @@ select:focus-visible, .board:focus-visible { outline: 3px solid var(--focus); ou
 .hop::after { content: ""; position: absolute; inset: -6px; }
 .hop:hover { translate: 0 -2px; box-shadow: none; }
 .hop:focus-visible { outline: 3px solid var(--outline); outline-offset: 3px; }
-.hop.done { background: var(--outline); color: var(--surface); }
+/* A played round: a filled disc in the secondary text colour, plain against the panel. */
+.hop.done { background: var(--c-text-2); border-color: var(--c-text-2); color: var(--c-raised); }
 .hop.now {
   background: var(--p1-face);
   color: var(--surface);
@@ -565,7 +566,7 @@ select:focus-visible, .board:focus-visible { outline: 3px solid var(--focus); ou
 .marks { display: flex; align-items: center; gap: 0.6rem; min-height: 1.75rem; }
 .mark { display: block; flex: none; width: 1.25rem; height: 1.25rem; border-radius: 50%; }
 .mark.disc { background: var(--c-raised); border: var(--edge) solid var(--outline); }
-.mark.disc.done { background: var(--outline); }
+.mark.disc.done { background: var(--c-text-2); border-color: var(--c-text-2); }
 .mark.now { margin: 0 5px; box-shadow: 0 0 0 2.5px var(--accent), 0 0 0 5px var(--outline); }
 .mark.disc.now { background: var(--p1); border-width: var(--edge-pill); }
 .mark.star { width: 2rem; height: 2rem; }
@@ -1124,6 +1125,7 @@ a.tag:hover, a.tag:focus-visible, a.champ-tag:hover, a.champ-tag:focus-visible {
   border-radius: 6px;
   padding: 1px 8px;
   font: 500 12px var(--f-mono);
+  font-variant-ligatures: none;
   color: var(--c-text-2);
   white-space: nowrap;
 }
@@ -1150,7 +1152,7 @@ a.tag:hover, a.tag:focus-visible, a.champ-tag:hover, a.champ-tag:focus-visible {
 .ld-table td.q { color: var(--c-text-2); }
 .ld-table td.r, .ld-table th.r { text-align: right; }
 .ld-table .ld-rank { color: var(--c-muted); width: 3rem; }
-.ld-table .ld-rating { font: 600 14px var(--f-mono); }
+.ld-table .ld-rating { font: 500 14px var(--f-mono); font-variant-ligatures: none; }
 .ld-table .ld-rating .delta-up, .ld-table .ld-rating .delta-down { margin-left: 8px; font-size: 12px; font-weight: 400; }
 .ld-table tr.me td { background: var(--c-rule); }
 .ld-table tr.me .ld-rank { color: var(--c-accent); }

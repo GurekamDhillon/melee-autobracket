@@ -9,6 +9,9 @@ use replay::testkit::SlpBuilder;
 use replay::PlayerKind;
 use sqlx::SqlitePool;
 
+#[path = "common/copy_rule.rs"]
+mod copy_rule;
+
 async fn app() -> TestApp {
     TestApp::spawn_identity(|cfg| {
         cfg.ladder = Some(LadderConfig { members_only: false, one_sided: OneSided::Accept, ..LadderConfig::default() })
@@ -750,7 +753,7 @@ async fn recap_page_has_og_tags() {
     let page = res.text().await.unwrap();
     let head = page.split("</head>").next().unwrap();
     for needle in [
-        format!(r#"<meta property="og:title" content="player {a} beat player {b} 2–1">"#),
+        format!(r#"<meta property="og:title" content="player {a} 2–1 player {b}">"#),
         format!(r#"<meta property="og:image" content="https://melee.rs/r/{share}/0.png?size=unfurl&amp;v=1">"#),
         r#"<meta name="twitter:card" content="summary_large_image">"#.to_owned(),
         r#"<meta property="og:image:width" content="1200">"#.to_owned(),
@@ -759,10 +762,10 @@ async fn recap_page_has_og_tags() {
     ] {
         assert!(head.contains(&needle), "head has {needle}\n{head}");
     }
-    // The loser's recap says so.
+    // The loser's recap has the same title: the winner comes first.
     let (b_share, _, _) = recap_for(&app, set, b).await;
     let page = get(&app, &format!("/r/{b_share}")).await.text().await.unwrap();
-    assert!(page.contains(&format!(r#"content="player {b} lost to player {a} 1–2""#)), "{page}");
+    assert!(page.contains(&format!(r#"content="player {a} 2–1 player {b}""#)), "{page}");
     // A name is escaped where it lands in an attribute.
     sqlx::query("INSERT INTO players (key, tag, created_at, account_id) VALUES ('k', 'A\"<b>&', 1, ?)")
         .bind(a)
@@ -770,8 +773,33 @@ async fn recap_page_has_og_tags() {
         .await
         .unwrap();
     let page = get(&app, &format!("/r/{share}")).await.text().await.unwrap();
-    assert!(page.contains("A&quot;&lt;b&gt;&amp; beat"), "escaped");
+    assert!(page.contains("A&quot;&lt;b&gt;&amp; 2–1"), "escaped");
     assert!(!page.contains("A\"<b>&"), "no raw name");
+}
+
+/// The per-request head of a recap page (the tab title and the link-unfurl titles) is labels:
+/// the players' names, the score and separators, never a sentence ("A beat B 2–1").
+#[tokio::test]
+async fn recap_head_titles_are_labels() {
+    // The rule catches the old sentence title.
+    assert_eq!(copy_rule::title_words("player 1 beat player 2 2–1", &["player 1", "player 2"]), vec!["beat"]);
+    assert_eq!(copy_rule::title_words("player 2 lost to player 1 1–2", &["player 1", "player 2"]), vec!["lost", "to"]);
+    let app = app().await;
+    let (a, b, set, share) = shared_set(&app).await;
+    let (b_share, _, _) = recap_for(&app, set, b).await;
+    let (na, nb) = (format!("player {a}"), format!("player {b}"));
+    for s in [share, b_share] {
+        let page = get(&app, &format!("/r/{s}")).await.text().await.unwrap();
+        let titles = copy_rule::head_titles(&page);
+        assert!(titles.len() >= 3, "{titles:?}");
+        for t in &titles {
+            let extra: Vec<String> = copy_rule::title_words(t, &[&na, &nb])
+                .into_iter()
+                .filter(|w| w != "Recap")
+                .collect();
+            assert!(extra.is_empty(), "{t:?} adds {extra:?}");
+        }
+    }
 }
 
 #[tokio::test]

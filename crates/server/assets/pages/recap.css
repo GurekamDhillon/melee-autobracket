@@ -166,7 +166,7 @@
 .rc-table td.rc-acc { color: var(--c-accent); }
 .rc-scroll { overflow-x: auto; }
 .rc-narrow { display: none; }
-.rc-credit { margin: 24px 0 0; font: 500 10px var(--f-mono); letter-spacing: 0.06em; color: var(--c-muted); }
+.rc-credit { margin: 24px 0 0; font: 500 10px var(--f-mono); font-variant-ligatures: none; letter-spacing: 0.06em; color: var(--c-muted); }
 
 /* ---- narrow: the card fills the screen; Story/Table switch ---- */
 @media (max-width: 1023px) {

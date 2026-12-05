@@ -816,186 +816,9 @@ async fn refusals_carry_a_code() {
 
 // ---- the copy rule: every page carries labels and numbers, no sentences -------------------
 
-/// The strings of three or more words a page may show: the owner's approved strings, and
-/// labels that are names (a character, a stage, a round) rather than copy.
-const LABELS: &[&str] = &[
-    // approved by the owner
-    "Moonwalk",
-    "Data from Lunar Melee (lunarmelee.com)",
-    "Character renders and stock icons: Melee CSProject",
-    // names
-    "Mr. Game & Watch",
-    "Fountain of Dreams",
-    "Grand final reset",
-    "Head to head",
-];
-
-/// The words of `s`: whitespace-separated tokens of two or more letters (an apostrophe may sit
-/// inside), once quotes and brackets around them and a sentence's closing punctuation are
-/// trimmed. Separators (`·`, `–`, `→`, `▸`), numbers, codes, class names (`ld-num`, and the
-/// one-letter `n`, `q`), selectors (`.nav`), flags (`--tag`) and URLs are not words.
-fn words(s: &str) -> Vec<&str> {
-    s.split_whitespace()
-        .map(|w| w.trim_start_matches(|c: char| "(\"“‘".contains(c)))
-        .map(|w| w.trim_end_matches(|c: char| ".,:;!?)\"”’…".contains(c)))
-        .filter(|w| {
-            w.chars().count() >= 2
-                && w.chars().all(|c| c.is_alphabetic() || c == '\'' || c == '’')
-                && w.chars().next().is_some_and(char::is_alphabetic)
-        })
-        .collect()
-}
-
-/// Whether `s` reads as copy rather than a label: three or more words that are not on the
-/// [`LABELS`] list, or two or more that end like a sentence (`.`, `!`, `?`, not an ellipsis).
-fn sentence_like(s: &str) -> bool {
-    let s = s.trim();
-    if LABELS.contains(&s) {
-        return false;
-    }
-    let w = words(s);
-    let ends = (s.ends_with('.') && !s.ends_with("..")) || s.ends_with('!') || s.ends_with('?');
-    w.len() >= 3 || (ends && w.len() >= 2)
-}
-
-/// The text a page shows from its HTML: text between tags, and the `aria-label`,
-/// `placeholder`, `title`, `alt`, `value` and `content` attributes. Scripts and styles are
-/// skipped.
-fn html_text(html: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut rest = html;
-    for skip in ["<script", "<style"] {
-        while let Some(i) = rest.find(skip) {
-            let end = rest[i..].find(&format!("</{}>", &skip[1..])).map_or(rest.len(), |j| i + j);
-            out.extend(html_text(&rest[..i]));
-            rest = &rest[end..];
-        }
-    }
-    let mut text = String::new();
-    let mut in_tag = false;
-    let mut tag = String::new();
-    for c in rest.chars() {
-        match c {
-            '<' => {
-                in_tag = true;
-                if !text.trim().is_empty() {
-                    out.push(text.trim().to_owned());
-                }
-                text.clear();
-                tag.clear();
-            }
-            '>' if in_tag => {
-                in_tag = false;
-                for attr in ["aria-label", "placeholder", "title", "alt", "value", "content"] {
-                    for at in tag.match_indices(&format!(" {attr}=\"")).map(|(i, m)| i + m.len()) {
-                        let v = &tag[at..];
-                        out.push(v[..v.find('"').unwrap_or(v.len())].to_owned());
-                    }
-                }
-            }
-            _ if in_tag => tag.push(c),
-            _ => text.push(c),
-        }
-    }
-    out
-}
-
-/// A script's string literals in order, each with its byte span, comments skipped.
-fn js_literals(js: &str) -> Vec<(usize, usize, String)> {
-    let mut out = Vec::new();
-    let cs: Vec<(usize, char)> = js.char_indices().collect();
-    let mut i = 0;
-    while i < cs.len() {
-        let c = cs[i].1;
-        let next = cs.get(i + 1).map(|x| x.1);
-        if c == '/' && next == Some('/') {
-            while i < cs.len() && cs[i].1 != '\n' {
-                i += 1;
-            }
-        } else if c == '/' && next == Some('*') {
-            i += 2;
-            while i + 1 < cs.len() && !(cs[i].1 == '*' && cs[i + 1].1 == '/') {
-                i += 1;
-            }
-            i += 2;
-        } else if c == '"' || c == '\'' || c == '`' {
-            let start = cs[i].0;
-            let mut lit = String::new();
-            i += 1;
-            while i < cs.len() && cs[i].1 != c {
-                if cs[i].1 == '\\' {
-                    i += 1;
-                }
-                if i < cs.len() {
-                    lit.push(cs[i].1);
-                }
-                i += 1;
-            }
-            let end = cs.get(i).map_or(js.len(), |x| x.0 + 1);
-            out.push((start, end, lit));
-            i += 1;
-        } else {
-            i += 1;
-        }
-    }
-    out
-}
-
-/// The string literals of a script, comments skipped.
-fn js_strings(js: &str) -> Vec<String> {
-    js_literals(js).into_iter().map(|(_, _, s)| s).collect()
-}
-
-/// Text a script builds out of pieces: each run of literals joined by `+` (`"Game " + n +
-/// " is over"` reads "Game  is over"; the values between add no words), and every `.join`
-/// whose separator holds a letter (`.join(" and ")`) or that joins an array literal with a
-/// space (`[…].join(" ")`). A join of computed values with a space (SVG points) is not text.
-fn js_built(js: &str) -> Vec<String> {
-    let lits = js_literals(js);
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < lits.len() {
-        let mut text = lits[i].2.clone();
-        let mut j = i;
-        while j + 1 < lits.len() {
-            let between = js[lits[j].1..lits[j + 1].0].trim();
-            let joined = between.starts_with('+')
-                && between.ends_with('+')
-                && between.len() < 120
-                && !between.contains([';', '{', '}', ',']);
-            if !joined {
-                break;
-            }
-            text.push_str(&lits[j + 1].2);
-            j += 1;
-        }
-        if j > i {
-            out.push(text);
-        }
-        i = j + 1;
-    }
-    for (start, _, sep) in &lits {
-        if !js[..*start].ends_with(".join(") {
-            continue;
-        }
-        let before = js[..*start - ".join(".len()].trim_end();
-        if sep.chars().any(char::is_alphabetic) || (sep == " " && before.ends_with(']')) {
-            out.push(format!(".join({sep:?})"));
-        }
-    }
-    out
-}
-
-/// The copy of a served page: its HTML text, its whole script's literals (site.js included)
-/// that read as sentences, and any text the script builds from pieces.
-fn prose_in(page: &str) -> Vec<String> {
-    let script = page.split("<script>").nth(1).and_then(|s| s.split("</script>").next()).unwrap_or("");
-    let mut texts = html_text(page);
-    texts.extend(js_strings(script));
-    let mut out: Vec<String> = texts.into_iter().filter(|t| sentence_like(t)).collect();
-    out.extend(js_built(script).into_iter().filter(|t| t.starts_with(".join(") || sentence_like(t)));
-    out
-}
+#[path = "common/copy_rule.rs"]
+mod copy_rule;
+use copy_rule::{js_built, prose_in, sentence_like};
 
 #[test]
 fn the_prose_check_catches_a_sentence() {
@@ -1019,14 +842,32 @@ fn the_prose_check_catches_a_sentence() {
     assert_eq!(prose_in(page), vec![".join(\" \")".to_owned()]);
     let page = "<body><script>p.textContent = names.join(\" and \");</script></body>";
     assert_eq!(prose_in(page), vec![".join(\" and \")".to_owned()]);
-    // Labels pass, and so do computed joins and label pieces.
+    // One-letter and hyphenated words count: a three-word sentence is caught.
+    let page = "<body><p>Watch a set</p><script></script></body>";
+    assert_eq!(prose_in(page), vec!["Watch a set".to_owned()]);
+    let page = "<body><p>Sign-ups open soon</p><script></script></body>";
+    assert_eq!(prose_in(page), vec!["Sign-ups open soon".to_owned()]);
+    // A sentence a ternary puts together: caught, whichever branch is taken.
+    let js = "t.textContent = a + (won ? \" beat \" : \" lost to \") + b;";
+    assert_eq!(js_built(js), vec!["\" beat \" : \" lost to \"".to_owned()]);
+    let page = format!("<body><script>{js}</script></body>");
+    assert_eq!(prose_in(&page), vec!["\" beat \" : \" lost to \"".to_owned()]);
+    // Labels pass, and so do computed joins, label pieces, label ternaries and the page's own
+    // class lists.
     for label in ["Locked · until ", "Recap ▸", "Members only", "Rating · last 10", "vs Five",
-        "Data from Lunar Melee (lunarmelee.com)", "Best of 3", "Error 500", "ld-box ld-below ld-full",
-        "autobracket-client register --server", "Sign-ups open", "Grand final reset"] {
+        "Data from Lunar Melee (lunarmelee.com)", "Best of 3", "Error 500",
+        "autobracket-client register --server", "Sign-ups open", "Grand final reset", "W 2–1"] {
         assert!(!sentence_like(label), "{label}");
     }
-    let page = "<body><script>a.textContent = \"Season · \" + s + \" · \" + n; pts.map(f).join(\" \"); k.join(\",\");</script></body>";
+    let page = "<body><script>a.textContent = \"Season · \" + s + \" · \" + n; pts.map(f).join(\" \"); k.join(\",\"); \
+        u.textContent = n === 1 ? \"Set\" : \"Sets\"; v.textContent = n + (one ? \" set\" : \" sets\");</script></body>";
     assert_eq!(prose_in(page), Vec::<String>::new());
+    let page = "<html><style>.ld-box {} .ld-below {} .ld-full {} .n, .q {} .wide {}</style><body><script>\
+        el(\"div\", \"ld-box ld-below ld-full\"); el(\"td\", \"n q wide\");</script></body></html>";
+    assert_eq!(prose_in(page), Vec::<String>::new());
+    // A class list only passes when the page defines every class in it.
+    let page = "<html><style>.ld-box {}</style><body><script>el(\"div\", \"ld-box is here\");</script></body></html>";
+    assert_eq!(prose_in(page).len(), 1);
 }
 
 /// Every page the server can serve, site.js and the shell included, is labels and numbers.

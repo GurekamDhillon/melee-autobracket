@@ -473,6 +473,8 @@ fn fact_short(label: &str) -> &str {
     match label {
         "Longest game" => "Longest",
         "Damage taken \u{b7} win" => "Dmg taken \u{b7} win",
+        // Recaps built before the label became one.
+        "Most damage taken in a win" => "Dmg taken \u{b7} win",
         l => l,
     }
 }

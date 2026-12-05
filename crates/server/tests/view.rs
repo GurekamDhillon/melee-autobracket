@@ -974,3 +974,14 @@ fn lockup_gap_matches_the_brand_kit() {
     assert!(footer.contains("class=\"brand foot-brand\""), "the footer is a lockup: {footer}");
     assert!(footer.contains(r##"<use href="#i-mark"/>"##), "{footer}");
 }
+
+/// A notice ends a page's loading: every error path shows one, and showing one clears the main
+/// region's `aria-busy`, so a page whose data never came is not left busy.
+#[tokio::test]
+async fn a_notice_clears_aria_busy() {
+    let app = TestApp::spawn(|_| {}).await;
+    let page = fetch(&app, "/schedule").await.text().await.unwrap();
+    let notice = page.split("function setNotice").nth(1).unwrap();
+    let notice = notice.split("\n  }\n").next().unwrap();
+    assert!(notice.contains(r#"if (text && main) main.removeAttribute("aria-busy");"#), "{notice}");
+}

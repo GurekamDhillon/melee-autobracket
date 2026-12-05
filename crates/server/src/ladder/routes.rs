@@ -572,7 +572,7 @@ async fn load_recap(
     Ok((r, names))
 }
 
-/// `GET /r/{share_id}`: the recap viewer, with link-unfurl tags: the title ("A beat B 2–1"),
+/// `GET /r/{share_id}`: the recap viewer, with link-unfurl tags: the title ("A 2–1 B"),
 /// the first panel's 1200×630 image (versioned, so a rebuilt recap unfurls afresh) and a
 /// large card.
 async fn recap_page(

@@ -5,6 +5,8 @@
 (function () {
   const { el, getJson, setNotice, stat, charName } = AB;
   const $ = (id) => document.getElementById(id);
+  // A port's colour class: p1 … p4.
+  const portClass = (port) => "p" + (port + 1);
   const m = location.pathname.match(/^\/live\/(\d+)\/(\d+)$/);
   if (!m) {
     setNotice("status", "Error 404");
@@ -110,7 +112,7 @@
       ctx.stroke();
     });
     hud.replaceChildren(...shown.map(([port, pl], i) => {
-      const li = el("li", "ld-box ld-hud-card p" + (port + 1));
+      const li = el("li", "ld-box ld-hud-card " + portClass(port));
       const head = el("div", "ld-row");
       head.append(el("span", "ld-who", tags[i] || "P" + (port + 1)), el("span", "t-label", "P" + (port + 1)));
       const facts = el("dl", "ld-facts");

@@ -146,7 +146,7 @@
     return row;
   }
 
-  // The set as labels, for a screen reader: "maple 2 · zest 0 · Winner maple".
+  // The set as labels, for a screen reader: "Player One 2 · Player Two 0 · Winner Player One".
   function setWords(set, score, decided, tagOf) {
     const names = set.slots.map((s) => (slotEntrant(s) === null ? null : tagOf(slotEntrant(s))));
     if (names[0] === null && names[1] === null) return "Waiting";
@@ -305,9 +305,12 @@
       if (!rounds.length) continue;
       const name = b.format === "SingleElim" ? "Rounds" : label;
       const grp = el("div", "grp");
-      const grpName = el("span", "grp-name", name);
-      grpName.setAttribute("aria-hidden", "true");
-      grp.append(grpName);
+      // One side needs no name: the count beside the bar already says Rounds.
+      if (b.format !== "SingleElim") {
+        const grpName = el("span", "grp-name", name);
+        grpName.setAttribute("aria-hidden", "true");
+        grp.append(grpName);
+      }
       const marks = el("span", "marks");
       let nextTaken = false;
       rounds.forEach((r, n) => {

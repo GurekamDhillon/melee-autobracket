@@ -96,6 +96,8 @@
   const canReport = () => me !== null && Array.isArray(R.players) && R.players.includes(me);
   const where = () => (R.season ? "Ladder · " + R.season : "Ladder");
   const scoreText = (s) => s[0] + dash + s[1];
+  // A game's number as the pages write it: G3.
+  const gameNo = (n) => "G" + n;
   const lowOf = (g) => (g.series && g.series.length ? Math.min(...g.series.map((x) => x[1])) : null);
 
   function label(text, cls) {
@@ -556,7 +558,7 @@
   function turningTab() {
     const c = turning();
     const g = gameOf(c.game_no);
-    const out = [panelHead("Turning point · G" + c.game_no + " " + clock(c.frame), "← →")];
+    const out = [panelHead("Turning point · " + gameNo(c.game_no) + " " + clock(c.frame), "← →")];
     if (charted(g)) out.push(gameChart(g, 300, { moment: { frame: c.frame, p: c.p_winner } }));
     const foot = el("div", "rd-foot");
     const big = el("div", "rd-foot-num");
@@ -700,7 +702,7 @@
       const line = el("div", "rd-foot-num");
       line.append(display(pct(t.p_winner), "rd-n56 rc-acc"));
       if (t.stocks_behind > 0) line.append(chip(minus + t.stocks_behind + (t.stocks_behind === 1 ? " stock" : " stocks")));
-      b.append(label("Turning point · G" + t.game_no + " " + clock(t.frame)), line, clipSlot());
+      b.append(label("Turning point · " + gameNo(t.game_no) + " " + clock(t.frame)), line, clipSlot());
       side.append(b);
     }
     const sw = R.cards.filter((c) => c.type === "swing");
@@ -925,7 +927,10 @@
     R = data;
     const t = result();
     if (t) {
-      const title = name(R.viewer) + (t.won ? " beat " : " lost to ") + name(t.opponent) + " " + scoreText(t.score);
+      // A label: the winner, the score, the loser ("A 2–1 B").
+      const [w, l] = t.won ? [R.viewer, t.opponent] : [t.opponent, R.viewer];
+      const s = t.won ? t.score : [t.score[1], t.score[0]];
+      const title = name(w) + " " + scoreText(s) + " " + name(l);
       document.title = title;
       $("title").textContent = title;
     }

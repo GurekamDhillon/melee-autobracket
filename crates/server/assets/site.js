@@ -31,10 +31,14 @@ const AB = (function () {
   }
 
   // A notice shows `text`, or is hidden when there is none.
+  // Shows (or, with no text, hides) a notice. A notice ends the page's loading, so the main
+  // region stops being busy even when its data never came.
   function setNotice(id, text) {
     const s = $(id);
     s.textContent = text;
     s.hidden = !text;
+    const main = document.getElementById("main");
+    if (text && main) main.removeAttribute("aria-busy");
   }
 
   // ---- words ------------------------------------------------------------------------------
@@ -109,7 +113,7 @@ const AB = (function () {
   const SIDES = ["Winners", "Losers", "GrandFinal"];
 
   // Every ready set of an event's view, in bracket order: its id, the two tags, the round, the
-  // games won so far, and the whole set in words ("Maple vs Zest, Winners semis, 1–0") for a
+  // games won so far, and the whole set in words ("Player One vs Player Two, Winners semis, 1–0") for a
   // screen reader; none when the event has no bracket yet.
   function liveSetLines(view) {
     if (!view.bracket) return [];

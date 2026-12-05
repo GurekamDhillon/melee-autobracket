@@ -127,21 +127,19 @@ pub fn panels(cards: &[Card]) -> Vec<Panel> {
     .collect()
 }
 
-/// The link title of a set recap: "{viewer} beat {opponent} 2–1" or "… lost to …", from the
-/// Result card. `None` when the recap has none.
+/// The link title of a set recap, a label: the winner, the score, the loser ("A 2–1 B"), from
+/// the Result card. `None` when the recap has none.
 pub fn share_title(recap: &Recap, names: &HashMap<i64, String>) -> Option<String> {
     let Some(Card::Result { won, score, opponent, .. }) = recap.cards.first() else {
         return None;
     };
     let name = |id: i64| names.get(&id).cloned().unwrap_or_else(|| format!("player {id}"));
-    Some(format!(
-        "{} {} {} {}\u{2013}{}",
-        name(recap.viewer),
-        if *won { "beat" } else { "lost to" },
-        name(*opponent),
-        score[0],
-        score[1],
-    ))
+    let (winner, loser, w, l) = if *won {
+        (recap.viewer, *opponent, score[0], score[1])
+    } else {
+        (*opponent, recap.viewer, score[1], score[0])
+    };
+    Some(format!("{} {w}\u{2013}{l} {}", name(winner), name(loser)))
 }
 
 /// What sits behind a set recap: the set, its players `(a, b)`, its season's name, and the id
