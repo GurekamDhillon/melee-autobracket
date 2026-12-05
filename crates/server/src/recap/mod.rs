@@ -151,6 +151,8 @@ pub struct SetInfo {
     pub players: (i64, i64),
     pub season: Option<String>,
     pub game_ids: Vec<i64>,
+    /// Each game's length in frames, one per entry of `game_ids`, in the same order.
+    pub game_frames: Vec<i64>,
 }
 
 /// The [`SetInfo`] of the set recap `share_id`; `None` for an unknown id or another scope.
@@ -168,13 +170,15 @@ pub async fn set_info(
     .await?;
     let Some((set_id, a, b, season)) = row else { return Ok(None) };
     // The same games, in the same order, as the cards builder reads them.
-    let game_ids = sqlx::query_scalar(
-        "SELECT id FROM ladder_games WHERE set_id = ? AND state <> 'pending' ORDER BY game_no, id",
+    let games: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT id, last_frame FROM ladder_games WHERE set_id = ? AND state <> 'pending'
+         ORDER BY game_no, id",
     )
     .bind(set_id)
     .fetch_all(&mut *conn)
     .await?;
-    Ok(Some(SetInfo { set_id, players: (a, b), season, game_ids }))
+    let (game_ids, game_frames) = games.into_iter().unzip();
+    Ok(Some(SetInfo { set_id, players: (a, b), season, game_ids, game_frames }))
 }
 
 /// A share id as the builder makes them: 32 lowercase hex digits.

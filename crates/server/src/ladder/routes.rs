@@ -457,7 +457,8 @@ async fn recap_page(
 
 /// `GET /ladder/api/recaps/{share_id}`: the recap for the viewer page. `cards` are as stored
 /// (viewer-first); `panels` groups them (indexes into `cards`); `game_ids` holds one game id
-/// per Game card, in card order; `players` are the set's two accounts, who may report a game.
+/// per Game card, in card order, and `game_frames` each one's length in frames; `players` are
+/// the set's two accounts, who may report a game.
 async fn recap_json(
     State(state): State<AppState>,
     Path(share_id): Path<String>,
@@ -476,6 +477,7 @@ async fn recap_json(
         "season": info.as_ref().and_then(|i| i.season.clone()),
         "players": info.as_ref().map(|i| [i.players.0, i.players.1]),
         "game_ids": info.as_ref().map(|i| i.game_ids.clone()).unwrap_or_default(),
+        "game_frames": info.as_ref().map(|i| i.game_frames.clone()).unwrap_or_default(),
         "panels": recap::panels(&r.cards),
         "cards": r.cards,
     })))

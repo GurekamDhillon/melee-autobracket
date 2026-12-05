@@ -4,8 +4,29 @@
     <span class="rc-actions-end">
       <a class="rc-btn" id="rc-png" href="#" download>PNG</a>
       <button type="button" class="rc-btn" id="rc-share">Share</button>
-      <a class="rc-btn rc-btn-acc" href="/ladder/queue">Queue again</a>
+      <a class="rc-btn rc-btn-acc" id="rc-queue" href="/ladder/queue" hidden>Queue again</a>
     </span>
+  </div>
+  <div class="rd" id="rd">
+    <div class="rd-head" id="rd-head">
+      <div class="rd-title">
+        <div class="rc-label" id="rd-where"></div>
+        <div class="rd-result">
+          <div class="rc-display rd-score" id="rd-score"></div>
+          <span class="rc-display rc-t2 rd-vs" id="rd-vs"></span>
+        </div>
+      </div>
+      <dl class="rd-stats" id="rd-stats"></dl>
+    </div>
+    <div class="rd-tabs" id="rd-tabs" role="tablist" aria-label="Recap"></div>
+    <div class="rd-stage" id="rd-stage">
+      <section class="rd-panel" id="rd-panel" role="tabpanel"></section>
+      <aside class="rd-side" id="rd-side" aria-label="At a glance"></aside>
+    </div>
+    <section class="rd-box rd-below" id="rd-below" aria-label="Games">
+      <div class="rc-scroll"><table class="rc-table rd-table" id="rd-games"></table></div>
+      <p class="rc-credit" id="rd-credit" hidden>Data from Lunar Melee (lunarmelee.com)</p>
+    </section>
   </div>
   <div class="rc-stage">
     <button type="button" class="rc-arrow" id="rc-prev" aria-label="Previous">‹</button>

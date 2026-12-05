@@ -1291,3 +1291,47 @@ async fn stale_tmp_files_are_cleaned() {
     assert!(fresh.exists(), "one that may be mid-write stays");
     assert!(other.exists(), "another share's is left to its own writes");
 }
+
+#[tokio::test]
+async fn recap_api_has_game_frames() {
+    let app = app().await;
+    let (a, b) = (account(&app.state.db, "a").await, account(&app.state.db, "b").await);
+    let set = done_set(&app.state.db, a, b, 2, 1).await;
+    for (no, side, last) in [(1, 1, 15120), (2, 0, 10680), (3, 0, 19200)] {
+        game(&app.state.db, set, &G { last_frame: last, ..g(no, side) }).await;
+    }
+    build(&app, set).await;
+    let (share, _, _) = recap_for(&app, set, a).await;
+    let v: Value = get(&app, &format!("/ladder/api/recaps/{share}")).await.json().await.unwrap();
+    // One game length per game id, in the same order, for the Time column.
+    assert_eq!(v["game_frames"], json!([15120, 10680, 19200]));
+    assert_eq!(v["game_ids"].as_array().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn recap_page_ships_desktop_tabs() {
+    let app = app().await;
+    let (_, _, _, share) = shared_set(&app).await;
+    let page = get(&app, &format!("/r/{share}")).await.text().await.unwrap();
+    // The wide view: title row, tab list, main panel, side column, game table.
+    for id in ["rd-head", "rd-tabs", "rd-panel", "rd-side", "rd-games"] {
+        assert!(page.contains(&format!("id=\"{id}\"")), "{id} in the page");
+    }
+    assert!(page.contains("role=\"tablist\""), "the tabs are a tablist");
+    assert!(page.contains("role=\"tabpanel\""), "the panel is its tabpanel");
+    // No inline script beyond the one hashed block: no handlers, no javascript: URLs.
+    assert_eq!(page.matches("<script").count(), 1, "one script block");
+    let lower = page.to_ascii_lowercase();
+    assert!(!lower.contains("javascript:"), "no javascript: URL");
+    let handler = lower.split(|c: char| c.is_ascii_whitespace()).any(|w| {
+        w.strip_prefix("on").is_some_and(|rest| {
+            let name = rest.split('=').next().unwrap();
+            rest.contains('=') && !name.is_empty() && name.bytes().all(|b| b.is_ascii_lowercase())
+        })
+    });
+    assert!(!handler, "no inline event handler");
+    // Task 6's narrow story view is still there.
+    for id in ["rc-card", "rc-bars", "rc-games"] {
+        assert!(page.contains(&format!("id=\"{id}\"")), "{id} still in the page");
+    }
+}

@@ -228,3 +228,97 @@ body[data-page="recap"] {
   .rc[data-view="table"] .rc-side { display: block; }
   .rc[data-view="story"] .rc-credit-story:not([hidden]) { display: block; text-align: center; }
 }
+
+/* ---- wide (≥ 1024 px): the recap as a page. Title row, tabs, a wide panel beside a side
+   column, the game table below (recap-desktop-v2). The story card is for narrow screens. ---- */
+.rd { display: none; }
+@media (min-width: 1024px) {
+  [data-page="recap"] .page { padding-inline: 48px; }
+  .rd { display: block; }
+  .rc-actions { margin-bottom: 8px; }
+  .rc-stage, .rc-credit-story { display: none; }
+}
+.rd-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; }
+.rd-result { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 22px; margin-top: 8px; }
+.rd-score { font-size: 72px; }
+.rd-vs { font-size: 40px; }
+.rd dl, .rd dd { margin: 0; }
+.rd-stats { display: flex; gap: 36px; align-items: flex-end; flex-shrink: 0; }
+.rd-stats dd { font-size: 52px; margin-top: 2px; }
+.rd-tabs { display: flex; gap: 4px; margin-top: 22px; border-bottom: 1px solid var(--c-rule); }
+.rc .rd-tab {
+  padding: 10px 16px;
+  margin-bottom: -1px;
+  border-bottom: 2px solid transparent;
+  color: var(--c-text2);
+  font: 600 14px var(--f-sans);
+}
+.rc .rd-tab:hover { color: var(--c-text); }
+.rc .rd-tab[aria-selected="true"] { color: var(--c-text); border-bottom-color: var(--c-accent); }
+.rd-stage { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 28px; margin-top: 22px; }
+.rd-stage.rd-full { grid-template-columns: minmax(0, 1fr); }
+.rd-stage.rd-full .rd-side { display: none; }
+.rd-panel {
+  min-width: 0;
+  min-height: 440px;
+  padding: 28px 32px;
+  background: var(--c-raised);
+  border: 1px solid var(--c-rule);
+  border-radius: 16px;
+}
+.rd-panel.rd-in { animation: rd-in var(--rc-move) ease-out; }
+@keyframes rd-in { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .rd-panel.rd-in { animation: none; }
+}
+.rd-panel-head { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; }
+.rd-hint { font-size: 12px; }
+.rd-chart { display: block; width: 100%; height: auto; margin-top: 18px; overflow: visible; }
+.rd-chart text { font: 11px var(--f-mono); }
+.rd-chart text.rd-dot { font-size: 13px; }
+.rd-games-row { display: grid; margin-top: 14px; }
+.rd-g { font-size: 22px; }
+.rd-n56 { font-size: 56px; }
+.rd-n52 { font-size: 52px; }
+.rd-n34 { font-size: 34px; }
+.rd-row { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.rd-foot { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 28px; margin-top: 22px; }
+.rd-foot-num { display: flex; align-items: baseline; gap: 14px; margin-top: 8px; }
+.rd-foot-num .rc-chips { margin-top: 0; }
+.rd-clip {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 64px;
+  margin-top: 12px;
+  border-radius: 10px;
+  background: repeating-linear-gradient(135deg, #171c23 0 9px, #13171d 9px 18px);
+}
+.rd-foot .rd-clip { margin-top: 0; }
+.rd-swing + .rd-swing { border-top: 1px solid var(--c-rule); margin-top: 22px; padding-top: 22px; }
+.rd-swing:first-of-type { margin-top: 18px; }
+.rd-swing .rd-chart { margin-top: 10px; }
+.rd-who { font-weight: 600; }
+.rd-gstats { display: flex; flex-wrap: wrap; gap: 16px 40px; margin-top: 22px; }
+.rd-gstats dd { font-size: 34px; margin-top: 2px; white-space: nowrap; }
+.rd-gstats .rd-gtext dd { white-space: normal; }
+.rd-side { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.rd-box { background: var(--c-raised); border: 1px solid var(--c-rule); border-radius: 14px; padding: 18px 20px; }
+.rd-swing-row { margin-top: 10px; }
+.rd-swing-row + .rd-swing-row { margin-top: 6px; }
+.rd-facts { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.rd-facts dd { font-size: 30px; margin-top: 2px; }
+.rd-below { margin-top: 24px; }
+.rd-table { margin-top: 0; }
+.rd-panel .rd-table { margin-top: 18px; }
+.rd-table td:last-child { white-space: nowrap; }
+.rd .rc-report { font: 400 12px var(--f-sans); letter-spacing: 0; text-transform: none; text-decoration: none; }
+.rd .rc-report:hover:not(:disabled) { color: var(--c-text); text-decoration: underline; }
+.rd .rc-credit { margin-top: 14px; font-size: 9px; letter-spacing: 0.12em; text-transform: uppercase; }
+@media (min-width: 1024px) and (max-width: 1279px) {
+  .rd-stage { grid-template-columns: minmax(0, 1fr) 320px; gap: 20px; }
+  .rd-score { font-size: 60px; }
+  .rd-vs { font-size: 32px; }
+  .rd-stats { gap: 24px; }
+  .rd-stats dd { font-size: 44px; }
+}

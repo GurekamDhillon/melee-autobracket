@@ -1,7 +1,7 @@
-//! A local server holding one synthetic rated set and its two recaps, for looking at the recap
-//! viewer: `cargo run -p autobracket-server --example recap_demo`, then open the printed
-//! links. Everything lives in a temporary directory that goes when the process ends. Names,
-//! codes and numbers are made up.
+//! A local server holding two synthetic rated sets (one charted, one without win%) and their
+//! recaps, for looking at the recap viewer: `cargo run -p autobracket-server --example
+//! recap_demo`, then open the printed links. Everything lives in a temporary directory that goes
+//! when the process ends. Names, codes and numbers are made up.
 
 use autobracket_server::ladder::{LadderConfig, OneSided};
 use autobracket_server::recap;
@@ -47,7 +47,7 @@ async fn main() {
     .await;
     let db = &app.state.db;
     exec(db, "INSERT INTO ladder_seasons (id, name, started_at) VALUES (1, 'S1', 1)").await;
-    for (id, sub, tag) in [(1, "one", "Player One"), (2, "five", "Player Five")] {
+    for (id, sub, tag) in [(1, "one", "Player One"), (2, "five", "Player Five"), (3, "three", "Player Three")] {
         exec(db, &format!("INSERT INTO accounts (id, sub, created_at, last_seen_at) VALUES ({id}, '{sub}', 1, 1)")).await;
         exec(db, &format!("INSERT INTO players (key, tag, created_at, account_id) VALUES ('k{id}', '{tag}', 1, {id})")).await;
     }
@@ -115,15 +115,47 @@ async fn main() {
         .await
         .unwrap();
     }
+    // A second set with no win% at all (no charts): Player Three beats Player One 2–0.
+    exec(
+        db,
+        "INSERT INTO ladder_sets (id, season_id, a, b, code_a, code_b, best_of, state, wins_a, wins_b,
+             winner, reason, created_at, last_activity_at, ended_at)
+         VALUES (2, 1, 1, 3, 'TEST#001', 'TEST#003', 3, 'done', 0, 2, 3, 'played', 2, 2, 2)",
+    )
+    .await;
+    for (acc, before, after) in [(1, 1642.0, 1629.0), (3, 1590.0, 1603.0)] {
+        exec(
+            db,
+            &format!(
+                "INSERT INTO ladder_rating_history (account_id, season_id, set_id, rating_before, rd_before,
+                     rating_after, rd_after, at) VALUES ({acc}, 1, 2, {before}, 78, {after}, 77, 2)"
+            ),
+        )
+        .await;
+    }
+    for (no, stage, last, (sa, sb), (da, db_)) in [(1, 32, 13500, (0, 1), (122.0, 87.0)), (2, 2, 11040, (0, 2), (131.0, 64.0))] {
+        exec(
+            db,
+            &format!(
+                "INSERT INTO ladder_games (set_id, game_key, game_no, state, first_seen_at, stage, char_a,
+                     char_b, winner_side, stocks_a, stocks_b, last_frame, client, replay_sha256,
+                     damage_a, damage_b, port_a, port_b)
+                 VALUES (2, 'm{no}', {no}, 'counted', 2, {stage}, 2, 20, 1, {sa}, {sb}, {last}, 'test', 'y', {da}, {db_}, 1, 2)"
+            ),
+        )
+        .await;
+    }
     let mut conn = db.acquire().await.unwrap();
     recap::build_set_recaps(&mut conn, 1, 1).await.unwrap();
+    recap::build_set_recaps(&mut conn, 2, 1).await.unwrap();
     drop(conn);
-    let shares: Vec<(i64, String)> = sqlx::query_as("SELECT account_id, share_id FROM recaps ORDER BY account_id")
-        .fetch_all(db)
-        .await
-        .unwrap();
-    for (acc, share) in shares {
-        println!("account {acc}: {}/r/{share}", app.url);
+    let shares: Vec<(i64, i64, String)> =
+        sqlx::query_as("SELECT subject_id, account_id, share_id FROM recaps ORDER BY subject_id, account_id")
+            .fetch_all(db)
+            .await
+            .unwrap();
+    for (set, acc, share) in shares {
+        println!("set {set} account {acc}: {}/r/{share}", app.url);
     }
     std::future::pending::<()>().await;
 }
