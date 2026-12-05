@@ -73,6 +73,12 @@ async fn ranked(
             }
         })
         .collect();
+    // A removed user is "player {id}" here too, as on every public page.
+    let ids: Vec<i64> = rows.iter().map(|r| r.account_id).collect();
+    let hidden = crate::anonymise::anonymised_among(conn, &ids).await?;
+    for r in rows.iter_mut().filter(|r| hidden.contains(&r.account_id)) {
+        r.name = format!("player {}", r.account_id);
+    }
     rows.sort_by(|x, y| {
         x.provisional
             .cmp(&y.provisional)

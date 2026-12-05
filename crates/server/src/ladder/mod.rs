@@ -114,8 +114,12 @@ pub async fn start_season(state: &AppState, name: &str, now: i64) -> Result<i64,
 }
 
 /// The name a page shows for an account: its player tag, else its Discord name, else
-/// `player <id>`.
+/// `player <id>`. An anonymised player (a removed user) is always `player <id>`, as on recaps
+/// and overlays.
 pub async fn display_name(conn: &mut SqliteConnection, account: i64) -> Result<String, sqlx::Error> {
+    if crate::anonymise::is_anonymised(conn, account).await? {
+        return Ok(format!("player {account}"));
+    }
     let name: Option<String> =
         sqlx::query_scalar(concat!("SELECT ", name_sql!(), " FROM accounts a WHERE a.id = ?"))
     .bind(account)

@@ -125,8 +125,11 @@ async fn leaderboard(
     .bind(season)
     .fetch_all(&mut *conn)
     .await?;
+    let ids: Vec<i64> = latest.iter().flat_map(|l| [l.1, l.2]).collect();
+    let hidden = crate::anonymise::anonymised_among(&mut conn, &ids).await?;
     let named = |id: i64, name: Option<String>| {
-        json!({"account_id": id, "name": name.unwrap_or_else(|| format!("player {id}"))})
+        let name = name.filter(|_| !hidden.contains(&id)).unwrap_or_else(|| format!("player {id}"));
+        json!({"account_id": id, "name": name})
     };
     let recent: Vec<Value> = latest
         .into_iter()

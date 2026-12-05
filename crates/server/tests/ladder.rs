@@ -750,6 +750,49 @@ async fn signed_in_ladder_json_is_never_cached() {
     }
 }
 
+/// A removed user (their `sub` tombstoned) is "player {id}" in the leaderboard, player and set
+/// JSON, as on recaps and overlays.
+#[tokio::test]
+async fn anonymised_players_are_hidden_in_ladder_json() {
+    let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(base_ladder())).await;
+    let (set, a, b) = finished_set(&app).await;
+    let hidden = format!("player {b}");
+    for (key, tag, id) in [("ka", "Player One", a), ("kb", "Player Two", b)] {
+        sqlx::query("INSERT INTO players (key, tag, created_at, account_id) VALUES (?, ?, 1, ?)")
+            .bind(key)
+            .bind(tag)
+            .bind(id)
+            .execute(&app.state.db)
+            .await
+            .unwrap();
+    }
+    let s = get_json(&app, &format!("/ladder/api/sets/{set}")).await;
+    assert_ne!(s["b"]["name"], hidden, "named before removal");
+    let sub: String = sqlx::query_scalar("SELECT sub FROM accounts WHERE id = ?")
+        .bind(b)
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO account_tombstones (sub_sha256, removed_at) VALUES (?, 1)")
+        .bind(autobracket_server::identity::sha256_hex(&sub))
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+
+    let s = get_json(&app, &format!("/ladder/api/sets/{set}")).await;
+    assert_eq!(s["b"]["name"], hidden);
+    assert_ne!(s["a"]["name"], format!("player {a}"), "the other player keeps their name");
+    let pa = get_json(&app, &format!("/ladder/api/players/{a}")).await;
+    assert_eq!(pa["sets"][0]["opponent"], hidden);
+    let pb = get_json(&app, &format!("/ladder/api/players/{b}")).await;
+    assert_eq!(pb["name"], hidden);
+    let board = get_json(&app, "/ladder/api/leaderboard").await;
+    let row = board["players"].as_array().unwrap().iter().find(|r| r["account_id"] == b).unwrap();
+    assert_eq!(row["name"], hidden);
+    assert_eq!(board["recent"][0]["b"]["name"], hidden);
+    assert_ne!(board["recent"][0]["a"]["name"], format!("player {a}"));
+}
+
 #[tokio::test]
 async fn player_api_rows_without_a_recap_have_no_share_id() {
     let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(base_ladder())).await;
