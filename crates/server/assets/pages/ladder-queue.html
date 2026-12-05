@@ -26,9 +26,11 @@
         </div>
         <div class="ld-code" id="code-state">–</div>
         <div class="ld-field">
-          <input id="code" placeholder="ABCD#123" autocomplete="off" maxlength="12" aria-label="Connect code">
+          <input id="code" placeholder="ABCD#123" autocomplete="off" maxlength="12" aria-label="Connect code" aria-describedby="code-error">
           <button id="save-code" class="btn" type="button">Save</button>
+          <a id="sign-in" class="btn btn-accent" href="/oauth2/sign_in?rd=/ladder/queue" hidden>Sign in</a>
         </div>
+        <div class="ld-chip ld-err" id="code-error" role="status" aria-live="polite" hidden></div>
       </section>
       <section class="ld-box" aria-labelledby="ld-spec-label">
         <div class="t-label" id="ld-spec-label">Spectator ID</div>

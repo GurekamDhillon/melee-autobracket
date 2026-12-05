@@ -1184,6 +1184,8 @@ a.tag:hover, a.tag:focus-visible, a.champ-tag:hover, a.champ-tag:focus-visible {
   font-variant-ligatures: none;
 }
 .ld-field input:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.ld-field input:disabled, .ld-field .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.ld-err { margin-top: 10px; color: var(--danger); border-color: var(--danger); }
 .ld-spec { font: 400 13px var(--f-mono); font-variant-ligatures: none; margin-top: 8px; overflow-wrap: anywhere; color: var(--c-text); }
 
 @media (min-width: 1024px) and (max-width: 1279px) {
