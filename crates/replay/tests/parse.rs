@@ -724,3 +724,49 @@ fn frames_skips_follower_updates_and_incomplete_frames() {
 fn frames_reports_replay_errors() {
     assert!(matches!(frames(b"nope"), Err(FramesError::Replay(_))));
 }
+
+/// A file a recorder wrote two games into: game one (port 1 wins at frame 5400, as
+/// `simple_game(1, ..)`), then game two (port 2 wins).
+fn two_game_file() -> Vec<u8> {
+    replay::testkit::two_games(&simple_game(1, "t"), &simple_game(2, "t"))
+}
+
+/// The judge and ladder ingest read with `parse`: a file holding two games is refused, so they
+/// can never verify one game and rate another.
+#[test]
+fn parse_refuses_a_file_with_two_games() {
+    let file = two_game_file();
+    assert_eq!(parse(&file), Err(ReplayError::UnexpectedEvent));
+    assert_eq!(frames(&file).err(), Some(FramesError::Replay(ReplayError::UnexpectedEvent)));
+}
+
+/// Moonwalk's reader takes the first game and stops at its Game End.
+#[test]
+fn parse_lenient_reads_the_first_game_of_two() {
+    let file = two_game_file();
+    let f = replay::parse_lenient(&file).unwrap();
+    assert_eq!(f, parse(&simple_game(1, "t")).unwrap());
+    assert_eq!(winner_port(&f), Some(1));
+    // One game alone reads as `parse` reads it.
+    let one = simple_game(2, "t");
+    assert_eq!(replay::parse_lenient(&one).unwrap(), parse(&one).unwrap());
+    // A second Game Start before the first Game End is skipped, not read as a new game.
+    let mid = SlpBuilder::new()
+        .player(1, 2, PlayerKind::Human)
+        .player(2, 9, PlayerKind::Human)
+        .event(0x36, vec![0; game_start_size()])
+        .frame(10, 1, 4, 0.0)
+        .frame(10, 2, 3, 0.0)
+        .end(2, None)
+        .build();
+    let f = replay::parse_lenient(&mid).unwrap();
+    assert_eq!(f.last_frame, 10);
+    assert_eq!(f.players.len(), 2);
+}
+
+#[test]
+fn frames_lenient_stops_at_the_first_game_end() {
+    let file = two_game_file();
+    let fr = replay::frames_lenient(&file).unwrap();
+    assert_eq!(fr, frames(&simple_game(1, "t")).unwrap());
+}

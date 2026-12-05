@@ -93,9 +93,10 @@ pub fn analyse(frames: &[FrameState], model: Option<&WinProb>) -> GameFrames {
     }
 }
 
-/// [`analyse`] on a whole replay file; `None` unless it is a 1v1 with per-frame data.
+/// [`analyse`] on a whole replay file; `None` unless it is a 1v1 with per-frame data. A file
+/// holding more than one game is read up to its first Game End ([`replay::frames_lenient`]).
 pub fn analyse_file(file: &[u8], model: Option<&WinProb>) -> Option<GameFrames> {
-    let frames = replay::frames(file).ok()?;
+    let frames = replay::frames_lenient(file).ok()?;
     if frames.is_empty() {
         return None;
     }

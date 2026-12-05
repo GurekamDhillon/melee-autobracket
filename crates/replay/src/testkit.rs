@@ -466,3 +466,27 @@ pub fn unfinished(file: &[u8], cut: usize) -> Vec<u8> {
     out.extend_from_slice(&stream);
     out
 }
+
+/// `first` and `second` ([`SlpBuilder`] replays) as one file, the way a recorder that never
+/// closed the first game writes it: `first`'s stream, then `second`'s from its Game Start on,
+/// then `first`'s metadata. Both must declare the same event sizes.
+pub fn two_games(first: &[u8], second: &[u8]) -> Vec<u8> {
+    let header = crate::raw::RAW_HEADER.len();
+    let raw = |f: &[u8]| {
+        let len = u32::from_be_bytes(f[header..header + 4].try_into().expect("raw length"));
+        (header + 4, header + 4 + len as usize)
+    };
+    let (a0, a1) = raw(first);
+    let (b0, b1) = raw(second);
+    let a = &first[a0..a1];
+    let b = &second[b0..b1];
+    let payloads = 1 + usize::from(b[1]);
+    assert_eq!(a[..payloads], b[..payloads], "the two games declare other event sizes");
+    let mut stream = a.to_vec();
+    stream.extend_from_slice(&b[payloads..]);
+    let mut out = first[..header].to_vec();
+    out.extend_from_slice(&u32::try_from(stream.len()).expect("raw length").to_be_bytes());
+    out.extend_from_slice(&stream);
+    out.extend_from_slice(&first[a1..]);
+    out
+}

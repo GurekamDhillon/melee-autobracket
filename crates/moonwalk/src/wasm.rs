@@ -18,6 +18,7 @@
 //!
 //! An unfinished replay (its writer never set the `raw` length; Slippi's readers take the rest
 //! of the file) is read too: [`replay::parse_unfinished`]. It has no metadata, so no start time.
+//! A whole file holding two games is read up to its first Game End ([`replay::parse_lenient`]).
 //!
 //! The frame pass (v2), after the fast pass:
 //!
@@ -132,7 +133,18 @@ pub unsafe extern "C" fn mw_add_game(
 /// [`mw_add_game`] on slices.
 pub fn add_game(head: &[u8], tail: &[u8], file_len: u64) -> i32 {
     let whole = head.len() as u64 >= file_len;
-    match replay::parse_head_tail(head, tail, file_len) {
+    // A whole file the strict reader refuses may hold two games (a recorder that never closed
+    // the first): Moonwalk reads the first, as slippi-js does.
+    let read = replay::parse_head_tail(head, tail, file_len).or_else(|e| match e {
+        replay::ReplayError::UnexpectedEvent if whole => replay::parse_lenient(head).map(|facts| {
+            replay::QuickFacts {
+                start_at: replay::metadata_start_at(head),
+                facts,
+            }
+        }),
+        e => Err(e),
+    });
+    match read {
         Ok(q) => {
             let mut st = state();
             let start_at = q.start_at.map(|s| st.offsets.local(&s));

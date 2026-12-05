@@ -168,7 +168,17 @@ pub enum FramesError {
 /// frame on which both players have an update. Under rollback the last copy of a frame
 /// wins. Needs Slippi [`FRAMES_MIN_VERSION`] or newer.
 pub fn frames(file: &[u8]) -> Result<Vec<FrameState>, FramesError> {
-    let facts = parse(file)?;
+    frames_of(file, parse(file)?, false)
+}
+
+/// [`frames`] for the first game of a file, as [`parse_lenient`] reads it: everything after the
+/// first Game End is left out. Only for Moonwalk (a player's own history).
+pub fn frames_lenient(file: &[u8]) -> Result<Vec<FrameState>, FramesError> {
+    frames_of(file, parse_lenient(file)?, true)
+}
+
+/// The frames of `file`, whose facts are `facts`; `first_game`: stop at the first Game End.
+fn frames_of(file: &[u8], facts: ReplayFacts, first_game: bool) -> Result<Vec<FrameState>, FramesError> {
     if facts.slippi_version < FRAMES_MIN_VERSION {
         return Err(FramesError::TooOld(facts.slippi_version));
     }
@@ -181,6 +191,9 @@ pub fn frames(file: &[u8]) -> Result<Vec<FrameState>, FramesError> {
     // `parse` already walked the stream once, so it is well-formed here.
     for event in Events::new(raw_element(file)?)? {
         let (code, ev) = event?;
+        if first_game && code == GAME_END {
+            break;
+        }
         if code != POST_FRAME {
             continue;
         }
@@ -226,6 +239,36 @@ pub fn parse(file: &[u8]) -> Result<ReplayFacts, ReplayError> {
     for event in events {
         let (code, ev) = event?;
         tally.feed(code, ev)?;
+    }
+    Ok(tally.facts(start, metadata_codes(file)))
+}
+
+/// [`parse`] for a file that may hold more than one game, as slippi-js reads it: the first
+/// game only. Reading stops at the first Game End (whatever follows is not read), and a
+/// second Game Start before it is skipped.
+///
+/// Only for Moonwalk, a player's view of their own history. The bracket judge and ladder ingest
+/// use [`parse`], which refuses such a file: the engine keeps the *last* Game Start, so a reader
+/// that stopped at the first Game End could verify one game and rate another.
+pub fn parse_lenient(file: &[u8]) -> Result<ReplayFacts, ReplayError> {
+    let mut events = Events::new(raw_element(file)?)?;
+    let start = match events.next() {
+        Some(Ok((GAME_START, ev))) => {
+            events::game_start(ev).ok_or(ReplayError::MissingGameStart)?
+        }
+        Some(Err(e)) => return Err(e),
+        _ => return Err(ReplayError::MissingGameStart),
+    };
+    let mut tally = Tally::new(true);
+    for event in events {
+        let (code, ev) = event?;
+        if code == GAME_START {
+            continue;
+        }
+        tally.feed(code, ev)?;
+        if tally.seen_end {
+            break;
+        }
     }
     Ok(tally.facts(start, metadata_codes(file)))
 }
