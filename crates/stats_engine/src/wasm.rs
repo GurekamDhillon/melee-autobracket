@@ -4,7 +4,7 @@
 //! 1. `sm_alloc(n)` a buffer, copy bytes in, pass it, `sm_free(ptr, n)` it.
 //! 2. `sm_set_model(kind_ptr, kind_len, ptr, len)` loads `danger` or `punish` weights
 //!    (`GMSITE01`) or the `habits` population table (JSON): 1 when they load, else 0 (and the
-//!    model loaded before stays).
+//!    model loaded before stays; the result, `sm_result_len()` long, is then `{"error":"…"}`).
 //! 3. `sm_analyse_slp(ptr, len)` (a whole `.slp`) or `sm_analyse_blob(ptr, len)` (a
 //!    [`crate::blob`]) writes the JSON of [`GameModels`], or `{"error":"…"}`, and returns a
 //!    pointer to it; `sm_result_len()` is its length.
@@ -84,14 +84,25 @@ fn error_json(e: &str) -> String {
     serde_json::json!({ "error": e }).to_string()
 }
 
-/// [`sm_set_model`] on slices: 1 when the model loads, else 0.
+/// [`sm_set_model`] on slices: 1 when the model loads, else 0 with the reason as the result.
 pub fn set_model(kind: &str, b: &[u8]) -> i32 {
     let mut m = (*models()).clone();
-    let ok = m.set(kind, b).is_ok();
-    if ok {
-        state().models = Some(Arc::new(m));
+    match m.set(kind, b) {
+        Ok(_) => {
+            state().models = Some(Arc::new(m));
+            1
+        }
+        Err(e) => {
+            result(error_json(&format!("{kind}: {e}")));
+            0
+        }
     }
-    i32::from(ok)
+}
+
+/// The last result as text (for tests).
+#[doc(hidden)]
+pub fn last_result() -> String {
+    String::from_utf8_lossy(&state().out).into_owned()
 }
 
 /// # Safety

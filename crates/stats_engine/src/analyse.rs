@@ -213,6 +213,9 @@ impl Models {
                 Ok(id)
             }
             "habits" => {
+                if bytes.len() > crate::weights::MAX_BYTES {
+                    return Err(format!("population table is {} bytes, over the 2 MiB cap", bytes.len()));
+                }
                 let t = PopTable::from_json(bytes)?;
                 let id = t.version.clone();
                 self.pop = Some(t);

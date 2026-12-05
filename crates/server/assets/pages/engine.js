@@ -2,12 +2,17 @@
 // by the pages that run models in the browser. Pages keep only their own rendering.
 //
 //   Engine.load()             -> Promise<{wasm, module}>: the exports and the compiled module, fetched once
-//   Engine.pool(n, init)      -> Promise<pool>: up to n workers (at most hardwareConcurrency - 1),
+//   Engine.pool(n, init, opts) -> Promise<pool>: up to n workers (at most hardwareConcurrency - 1),
 //                                each with its own instance; init is a list of calls run first in
-//                                every instance, e.g. [["sm_set_model", "danger", bytes]]
-//   Engine.run(pool, jobs, onResult) -> Promise: jobs [{fn, args, out}] through the workers, one
-//                                job per worker at a time; onResult(index, result). Without
-//                                workers they run on the main thread.
+//                                every instance, e.g. [["sm_set_model", "danger", bytes]];
+//                                opts.jobTimeoutMs (default 60 s) bounds one job
+//   Engine.submit(pool, job)  -> Promise<result>: one job {fn, args, out}, queued for the next free
+//                                worker. It rejects when the job throws, its worker dies or the
+//                                job times out; that worker is then replaced. Without workers it
+//                                runs on the main thread.
+//   Engine.run(pool, jobs, onResult) -> Promise<[{ok, result|error}]>: every job through submit;
+//                                onResult(index, result, error) as each settles. It never rejects
+//                                and settles once every job has. Calls may overlap on one pool.
 //   Engine.models()           -> Promise<{kind: bytes}>: the servable model files
 //   Engine.call(wasm, fn, args, out) -> string (out "text", the default) | Uint8Array ("bytes")
 //                                | number ("int"): args are Uint8Arrays and strings (each passed
@@ -66,7 +71,8 @@ const Engine = (() => {
     return loading;
   }
 
-  // The worker: its own instance; runs the init calls, then each job it is sent.
+  // The worker: its own instance; runs the init calls, then each job it is sent. A job that
+  // throws answers with its error.
   const WORKER_SOURCE = `"use strict";
 const invoke = ${invoke.toString()};
 let w = null;
@@ -78,86 +84,158 @@ onmessage = async (e) => {
     postMessage({ type: "ready" });
     return;
   }
-  let result = null;
+  let result;
   try {
     result = invoke(w, m.job.fn, m.job.args, m.job.out);
-  } catch (_) { result = null; }
+  } catch (err) {
+    postMessage({ type: "job", error: String(err && err.message || err) });
+    return;
+  }
   const moved = result instanceof Uint8Array ? [result.buffer] : [];
-  postMessage({ type: "job", index: m.index, result }, moved);
+  postMessage({ type: "job", result }, moved);
 };`;
 
-  // A pool of up to n ready workers; with none (no Worker here, or none got ready within
-  // 10 s) jobs run on the main thread's instance.
-  async function pool(n, init) {
-    const { wasm, module } = await load();
-    for (const [fn, ...args] of init || []) invoke(wasm, fn, args, "int");
-    const p = { wasm, workers: [] };
-    if (typeof Worker === "undefined") return p;
-    let url;
-    try {
-      url = URL.createObjectURL(new Blob([WORKER_SOURCE], { type: "text/javascript" }));
-    } catch (_) {
-      return p;
-    }
-    const k = Math.max(1, Math.min(n || 1, (navigator.hardwareConcurrency || 2) - 1));
-    const made = await Promise.all(Array.from({ length: k }, () => new Promise((resolve) => {
+  const READY_MS = 10000;
+
+  // One ready worker in a slot {wk, task, timer, dead}, or null (none within READY_MS).
+  function spawn(p) {
+    return new Promise((resolve) => {
       let wk;
       try {
-        wk = new Worker(url);
+        wk = new Worker(p.src);
       } catch (_) {
         resolve(null);
         return;
       }
-      const timer = setTimeout(() => { wk.terminate(); resolve(null); }, 10000);
+      const s = { wk, task: null, timer: 0, dead: false };
+      const timer = setTimeout(() => {
+        try { wk.terminate(); } catch (_) { /* gone */ }
+        resolve(null);
+      }, READY_MS);
       wk.onerror = () => {
         clearTimeout(timer);
+        try { wk.terminate(); } catch (_) { /* gone */ }
         resolve(null);
       };
       wk.onmessage = (e) => {
-        if (e.data && e.data.type === "ready") {
-          clearTimeout(timer);
-          resolve(wk);
-        }
+        if (!e.data || e.data.type !== "ready") return;
+        clearTimeout(timer);
+        wk.onmessage = (ev) => done(p, s, ev.data);
+        wk.onerror = (ev) => {
+          if (ev && ev.preventDefault) ev.preventDefault();
+          fail(p, s, new Error("worker died" + (ev && ev.message ? ": " + ev.message : "")));
+        };
+        wk.onmessageerror = () => fail(p, s, new Error("worker message could not be read"));
+        resolve(s);
       };
-      wk.postMessage({ type: "init", module, init: init || [] });
-    })));
-    URL.revokeObjectURL(url);
-    p.workers = made.filter(Boolean);
+      wk.postMessage({ type: "init", module: p.module, init: p.init });
+    });
+  }
+
+  // A pool of up to n ready workers; with none (no Worker here, or none got ready within
+  // READY_MS) jobs run on the main thread's instance.
+  async function pool(n, init, opts) {
+    const { wasm, module } = await load();
+    init = init || [];
+    for (const [fn, ...args] of init) invoke(wasm, fn, args, "int");
+    const p = {
+      wasm, module, init, workers: [], queue: [], spawning: 0, src: null,
+      jobMs: (opts && opts.jobTimeoutMs) || 60000,
+    };
+    if (typeof Worker === "undefined") return p;
+    try {
+      // Kept for the life of the pool: a dead worker's replacement is made from it.
+      p.src = URL.createObjectURL(new Blob([WORKER_SOURCE], { type: "text/javascript" }));
+    } catch (_) {
+      return p;
+    }
+    const k = Math.max(1, Math.min(n || 1, (navigator.hardwareConcurrency || 2) - 1));
+    p.workers = (await Promise.all(Array.from({ length: k }, () => spawn(p)))).filter(Boolean);
     return p;
   }
 
-  // Jobs through the pool's workers, one job per worker at a time (or on the main thread).
-  function run(p, jobs, onResult) {
-    if (!p.workers.length) {
-      jobs.forEach((j, i) => {
-        let r = null;
-        try { r = invoke(p.wasm, j.fn, j.args, j.out); } catch (_) { r = null; }
-        onResult(i, r);
-      });
-      return Promise.resolve();
-    }
-    let next = 0;
-    let left = jobs.length;
-    if (!left) return Promise.resolve();
-    return new Promise((resolve) => {
-      const feed = (wk) => {
-        if (next >= jobs.length) return;
-        const i = next++;
-        wk.postMessage({ type: "job", index: i, job: jobs[i] });
-      };
-      for (const wk of p.workers) {
-        wk.onerror = null;
-        wk.onmessage = (e) => {
-          const m = e.data;
-          if (!m || m.type !== "job") return;
-          onResult(m.index, m.result);
-          left -= 1;
-          if (left === 0) resolve();
-          else feed(wk);
-        };
-        feed(wk);
+  function onMain(p, job) {
+    return new Promise((resolve, reject) => {
+      try {
+        resolve(invoke(p.wasm, job.fn, job.args, job.out));
+      } catch (err) {
+        reject(err);
       }
     });
+  }
+
+  function submit(p, job) {
+    if (!p.workers.length && !p.spawning) return onMain(p, job);
+    return new Promise((resolve, reject) => {
+      p.queue.push({ job, resolve, reject });
+      pump(p);
+    });
+  }
+
+  // Hands queued jobs to free workers, each under the job timeout.
+  function pump(p) {
+    for (const s of p.workers) {
+      if (s.task || s.dead || !p.queue.length) continue;
+      const t = p.queue.shift();
+      s.task = t;
+      s.timer = setTimeout(() => fail(p, s, new Error("job timed out")), p.jobMs);
+      s.wk.postMessage({ type: "job", job: t.job });
+    }
+  }
+
+  function done(p, s, m) {
+    if (s.dead || !m || m.type !== "job" || !s.task) return;
+    const t = s.task;
+    s.task = null;
+    clearTimeout(s.timer);
+    if (m.error !== undefined) {
+      t.reject(new Error(m.error));
+      replace(p, s); // a trap may have left the instance broken
+    } else {
+      t.resolve(m.result);
+      pump(p);
+    }
+  }
+
+  // The slot's job (if any) fails with `err`; the worker is replaced.
+  function fail(p, s, err) {
+    if (s.dead) return;
+    const t = s.task;
+    s.task = null;
+    clearTimeout(s.timer);
+    if (t) t.reject(err);
+    replace(p, s);
+  }
+
+  function replace(p, s) {
+    s.dead = true;
+    try { s.wk.terminate(); } catch (_) { /* gone */ }
+    p.workers = p.workers.filter((x) => x !== s);
+    p.spawning += 1;
+    spawn(p).then((fresh) => {
+      p.spawning -= 1;
+      if (fresh) p.workers.push(fresh);
+      if (!p.workers.length && !p.spawning) {
+        // No worker could be made: the rest run on the main thread.
+        for (const t of p.queue.splice(0)) onMain(p, t.job).then(t.resolve, t.reject);
+        return;
+      }
+      pump(p);
+    });
+  }
+
+  // Every job through submit; settles (never rejects) once all have.
+  function run(p, jobs, onResult) {
+    return Promise.all(jobs.map((j, i) => submit(p, j).then(
+      (result) => {
+        if (onResult) onResult(i, result, null);
+        return { ok: true, result };
+      },
+      (error) => {
+        if (onResult) onResult(i, null, error);
+        return { ok: false, error };
+      },
+    )));
   }
 
   // The model files the server may serve: {danger, punish, habits} -> bytes, for those it has.
@@ -183,5 +261,5 @@ onmessage = async (e) => {
     return got;
   }
 
-  return { load, pool, run, models, call: invoke };
+  return { load, pool, submit, run, models, call: invoke };
 })();

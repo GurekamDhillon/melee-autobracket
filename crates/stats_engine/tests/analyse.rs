@@ -5,7 +5,9 @@ use replay::testkit::SlpBuilder;
 use replay::{FrameState, PlayerKind};
 use stats_engine::analyse::{analyse, analyse_frames, danger_summary, GameModels, Models, DANGER_EVERY};
 use stats_engine::blob::{from_blob, to_blob};
-use stats_engine::testkit::{constant_danger, site_danger_weights, synthetic_game, synthetic_weights};
+use stats_engine::testkit::{
+    constant_danger, site_danger_weights, site_punish_weights, synthetic_game, synthetic_weights,
+};
 use stats_engine::{conversions, habits};
 
 fn slp(version: [u8; 4], ports: &[u8]) -> Vec<u8> {
@@ -139,6 +141,7 @@ fn models_set_checks_kind_and_model() {
     assert!(m.set("danger", &p).is_err(), "punish weights as danger");
     assert!(m.set("winprob", &d).is_err());
     assert!(m.set("habits", b"{").is_err());
+    assert!(m.set("habits", &vec![b' '; 3 << 20]).unwrap_err().contains("cap"));
     let id = m.set("danger", &d).unwrap();
     assert_eq!(id.len(), 12);
     let pop = br#"{"version":"abc123","bands":[0,1,2],"min_n":1,"cells":{}}"#;
@@ -155,6 +158,7 @@ fn wasm_api_natively() {
     let frames = synthetic_game(1200, 6);
     assert_eq!(wasm::set_model("danger", &synthetic_weights("danger", "mlp", &["p"], 2)), 1);
     assert_eq!(wasm::set_model("danger", b"nope"), 0);
+    assert!(wasm::last_result().contains("danger: bad magic"), "{}", wasm::last_result());
     let v: serde_json::Value = serde_json::from_str(&wasm::analyse_blob_json(&to_blob(&frames))).unwrap();
     assert!(v["danger"][0].as_array().unwrap().len() > 10, "{v}");
     assert_eq!(v["lower_port"], 1);
@@ -182,13 +186,17 @@ fn game_models_json_shape() {
     }
 }
 
-/// 3 synthetic 8,000-frame games with danger and punish weights of the trained size, natively.
-/// `SITE_SPEED_ARCH=gru` times the GRU candidate instead of the MLP.
+/// 3 synthetic 8,000-frame games with danger and punish weights of the shipped sizes (Task 10:
+/// danger mlp h=640; Task 11: punish mlp h=128 with the move embedding), natively.
+/// `SITE_SPEED_ARCH=gru` and `SITE_SPEED_H` time other candidates.
 #[test]
 #[ignore = "timing; run with --release -- --ignored"]
 fn speed_one_set() {
     let arch = std::env::var("SITE_SPEED_ARCH").unwrap_or_else(|_| "mlp".into());
-    let m = models(Some(site_danger_weights(&arch, 128, 9)), true);
+    let h: usize = std::env::var("SITE_SPEED_H").map_or(640, |v| v.parse().unwrap());
+    let mut m = Models::default();
+    m.set("danger", &site_danger_weights(&arch, h, 9)).unwrap();
+    m.set("punish", &site_punish_weights(128, 5)).unwrap();
     let games: Vec<Vec<FrameState>> = (0..3).map(|s| synthetic_game(8000 + 123, s)).collect();
     let t = std::time::Instant::now();
     for g in &games {
@@ -196,6 +204,6 @@ fn speed_one_set() {
         assert!(r.danger.is_some());
     }
     let ms = t.elapsed().as_secs_f64() * 1000.0;
-    eprintln!("speed_one_set ({arch}, h=128): {ms:.1} ms for 3 games");
+    eprintln!("speed_one_set ({arch}, h={h}, punish h=128): {ms:.1} ms for 3 games");
     assert!(ms < 250.0, "{ms:.1} ms");
 }

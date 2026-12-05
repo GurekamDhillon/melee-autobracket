@@ -164,6 +164,26 @@ pub fn site_danger_weights(arch: &str, h: usize, seed: u64) -> Vec<u8> {
     write_gmsite01("danger", 1, ENCODING_VERSION, arch, &["p"], &b.t)
 }
 
+/// A seeded random punish model in the `PunishMLP(h)` shapes: `e.mv`
+/// [8, 4], `trunk.{0,3,6}` (h, h/2, h/4), heads `dmg` and `kill` [1, h/4]. For the speed check.
+pub fn site_punish_weights(h: usize, seed: u64) -> Vec<u8> {
+    let mut b = Builder {
+        rng: Rng(seed),
+        t: Vec::new(),
+    };
+    b.add("e.act", &[ACT_VOCAB, 16]);
+    b.add("e.ch", &[CH_VOCAB, 8]);
+    b.add("e.st", &[ST_VOCAB, 4]);
+    b.add("e.mv", &[8, 4]);
+    let input = NNUM + 2 * 16 + 2 * 8 + 4 + 4;
+    b.linear("trunk.0", h, input);
+    b.linear("trunk.3", h / 2, h);
+    b.linear("trunk.6", h / 4, h / 2);
+    b.linear("dmg", 1, h / 4);
+    b.linear("kill", 1, h / 4);
+    write_gmsite01("punish", 1, ENCODING_VERSION, "mlp", &["dmg", "kill"], &b.t)
+}
+
 /// A one-layer danger `mlp` whose every weight is zero and whose logit is `bias`, so every
 /// frame gets danger `sigmoid(bias)`.
 pub fn constant_danger(bias: f32) -> Vec<u8> {

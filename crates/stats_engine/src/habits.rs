@@ -254,7 +254,7 @@ impl PopTable {
                     "getup" => &c.getup,
                     _ => return None,
                 };
-                (g.iter().sum::<u32>() >= self.min_n).then(|| g.to_vec())
+                (g.iter().map(|&n| u64::from(n)).sum::<u64>() >= u64::from(self.min_n)).then(|| g.to_vec())
             })
     }
 }
