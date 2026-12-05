@@ -130,3 +130,7 @@ Mockups: `2026-12-04-mockups/recap-full.html` (cards, phone size) and `recap-des
   - C, swing pop-up for a few seconds after a big swing.
   - D, recap card between sets, auto-advancing.
 - **Release 1 ships A, C (shown when a game's analysis lands, right after the game) and D.** B needs win% computed while the game is still being played, from the live spectate stream. That is release 2.
+
+## Report a game (owner, 2026-12-04)
+
+Each game on a recap has a small "Report" link, shown to signed-in players in that set only. It records a report for an admin to check (game, reporter, time) and changes nothing by itself: the rating stays, and the recap stays. One open report per player per game. Admins see the open reports in the existing admin view.
