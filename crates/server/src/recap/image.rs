@@ -576,30 +576,8 @@ fn game_result(state: &str, winner_side: Option<i64>) -> String {
 
 // ---- panels ----------------------------------------------------------------------------------
 
-/// How the Result panel draws the viewer's peak danger per game (from `set_danger`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DangerStyle {
-    /// A: a second line on the win% chart's own axis.
-    Line,
-    /// B: a thin strip of its own under the win% line.
-    Strip,
-}
-
-/// The style the share images use. Both are kept until the owner picks one.
-pub const DANGER_STYLE: DangerStyle = DangerStyle::Line;
-
 /// The SVG of one panel at `size`. `panel` comes from [`super::panels`] over `ctx.cards`.
 pub fn panel_svg(ctx: &ImageCtx, panel: &Panel, size: ImageSize) -> String {
-    panel_svg_styled(ctx, panel, size, DANGER_STYLE)
-}
-
-/// [`panel_svg`] with the danger drawn in `style`: for rendering both variants side by side.
-pub fn panel_svg_styled(
-    ctx: &ImageCtx,
-    panel: &Panel,
-    size: ImageSize,
-    style: DangerStyle,
-) -> String {
     let mut s = Svg::new(size);
     let story = size == ImageSize::Story;
     let cards: Vec<&Card> = panel
@@ -612,7 +590,7 @@ pub fn panel_svg_styled(
         _ => ctx.where_(),
     };
     let credit = match panel.kind {
-        PanelKind::Result => result_panel(ctx, &cards, &mut s, story, &seg, style),
+        PanelKind::Result => result_panel(ctx, &cards, &mut s, story, &seg),
         PanelKind::Turning => turning_panel(ctx, &cards, &mut s, story),
         PanelKind::Swings => swings_panel(ctx, &cards, &mut s, story),
         PanelKind::Openings => openings_panel(ctx, &cards, &mut s, story),
@@ -673,7 +651,6 @@ fn result_panel(
     s: &mut Svg,
     story: bool,
     seg: &str,
-    style: DangerStyle,
 ) -> Option<Credit> {
     let Some(Card::Result {
         won,
@@ -681,7 +658,6 @@ fn result_panel(
         opponent,
         rating_before,
         rating_after,
-        set_danger,
         ..
     }) = cards.first()
     else {
@@ -698,12 +674,6 @@ fn result_panel(
         .any(|g| matches!(g, Card::Game { series: Some(x), .. } if !x.is_empty()));
     let turning = ctx.turning();
     let vs = format!("vs {}", ctx.name(*opponent));
-    let danger: Option<&[f32]> = set_danger
-        .as_deref()
-        .filter(|d| !d.is_empty() && d.iter().all(|p| p.is_finite()));
-    // The chart's area: the win% box, and the danger strip under it in style B.
-    let strip = danger.is_some() && style == DangerStyle::Strip;
-    let drawn = charted || danger.is_some();
 
     let chart = |s: &mut Svg, b: Box2, stroke: f32, dot: f32, rule: f32| {
         let seg_w = b.w / games.len() as f32;
@@ -736,66 +706,6 @@ fn result_panel(
             }
         }
     };
-    // The viewer's peak danger per game: one point per value, at its game's slot when every
-    // game has one, else spread evenly. Style A on the chart's own axis; style B in `strip`.
-    let danger_line =
-        |s: &mut Svg, b: Box2, strip_box: Option<Box2>, stroke: f32, dot: f32, lsize: f32| {
-            let Some(d) = danger else { return };
-            // With a value for every game, this is the middle of each game's slot.
-            let n = d.len();
-            let slot = |i: usize| (i as f32 + 0.5) / n as f32;
-            let on = strip_box.unwrap_or(b);
-            if let Some(sb) = strip_box {
-                let seg_w = sb.w / games.len().max(1) as f32;
-                for i in 1..games.len() {
-                    let x = sb.x + i as f32 * seg_w;
-                    s.line(x, sb.y + 2.0, x, sb.y + sb.h - 2.0, RULE, 2.0, None);
-                }
-                sb.midline(s, 2.0, 6.0);
-                s.text(
-                    LABEL,
-                    lsize,
-                    sb.x + sb.w,
-                    sb.y + lsize * 0.8,
-                    MUTED,
-                    Anchor::End,
-                    "Danger",
-                );
-            } else {
-                s.text(
-                    LABEL,
-                    lsize,
-                    b.x + b.w,
-                    b.y - lsize * 0.55,
-                    ACCENT,
-                    Anchor::End,
-                    "Danger",
-                );
-            }
-            let pts: Vec<(f32, f32)> = d
-                .iter()
-                .enumerate()
-                .map(|(i, &p)| {
-                    (
-                        on.x + slot(i) * on.w,
-                        on.y + on.pad + (1.0 - p.clamp(0.0, 1.0)) * (on.h - 2.0 * on.pad),
-                    )
-                })
-                .collect();
-            if pts.len() > 1 {
-                let mut line = String::new();
-                for (x, y) in &pts {
-                    if !line.is_empty() {
-                        line.push(' ');
-                    }
-                    let _ = write!(line, "{x:.1},{y:.1}");
-                }
-                s.polyline(&line, ACCENT, stroke);
-            }
-            for p in pts {
-                s.circle(p, dot, ACCENT);
-            }
-        };
 
     if story {
         let label = LABEL.clip(30.0, &vs, iw);
@@ -811,30 +721,15 @@ fn result_panel(
             Anchor::Start,
             &score(*sc),
         );
-        if drawn {
+        if charted {
             let b = Box2 {
                 x: m,
-                y: if strip { 800.0 } else { 820.0 },
+                y: 820.0,
                 w: iw,
-                h: if strip { 156.0 } else { 190.0 },
+                h: 190.0,
                 pad: 10.0,
             };
             chart(s, b, 6.0, 13.0, 2.0);
-            let sb = strip.then_some(Box2 {
-                x: m,
-                y: 968.0,
-                w: iw,
-                h: 62.0,
-                pad: 6.0,
-            });
-            danger_line(
-                s,
-                b,
-                sb,
-                if strip { 3.5 } else { 4.5 },
-                if strip { 6.0 } else { 9.0 },
-                20.0,
-            );
             let seg_w = iw / games.len() as f32;
             for (i, g) in games.iter().enumerate() {
                 if let Card::Game { game_no, .. } = g {
@@ -857,7 +752,7 @@ fn result_panel(
         s.text(LABEL, 24.0, m, top + 56.0, BG, Anchor::Start, "Rating");
         s.text(DISP, 124.0, m - 4.0, s.h - 44.0, BG, Anchor::Start, &rating);
         s.text(DISP, 100.0, s.w - m, s.h - 44.0, BG, Anchor::End, &delta);
-        drawn.then_some(Credit {
+        charted.then_some(Credit {
             y: 1102.0,
             fill: MUTED,
         })
@@ -869,29 +764,19 @@ fn result_panel(
         let line = format!("{word} {}", score(*sc));
         let big = DISP.fit(230.0, &line, iw);
         s.text(DISP, big, m - 4.0, 300.0, TEXT, Anchor::Start, &line);
-        if drawn {
-            let b = Box2 {
-                x: m,
-                y: if strip { 330.0 } else { 340.0 },
-                w: iw,
-                h: if strip { 136.0 } else { 180.0 },
-                pad: 8.0,
-            };
-            chart(s, b, 6.0, 12.0, 2.0);
-            let sb = strip.then_some(Box2 {
-                x: m,
-                y: 476.0,
-                w: iw,
-                h: 58.0,
-                pad: 5.0,
-            });
-            danger_line(
+        if charted {
+            chart(
                 s,
-                b,
-                sb,
-                if strip { 3.0 } else { 4.0 },
-                if strip { 5.5 } else { 8.0 },
-                16.0,
+                Box2 {
+                    x: m,
+                    y: 340.0,
+                    w: iw,
+                    h: 180.0,
+                    pad: 8.0,
+                },
+                6.0,
+                12.0,
+                2.0,
             );
         }
         let top = 552.0;
@@ -900,7 +785,7 @@ fn result_panel(
         s.text(DISP, 62.0, m, base, BG, Anchor::Start, &rating);
         let x = m + DISP.width(62.0, &rating) + 28.0;
         s.text(DISP, 62.0, x, base, BG, Anchor::Start, &delta);
-        drawn.then_some(Credit {
+        charted.then_some(Credit {
             y: base - 8.0,
             fill: BG,
         })
