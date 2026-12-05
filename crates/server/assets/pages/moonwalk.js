@@ -124,6 +124,25 @@
     return JSON.parse(new TextDecoder().decode(new Uint8Array(wasm.memory.buffer, p, n)));
   }
 
+  // The player's UTC offset for every day from 2018 to next year (06:00 UTC of each day), so
+  // the parser puts games in the player's own months and years. Little-endian i16 minutes.
+  let offsetsSet = false;
+  function setOffsets() {
+    if (offsetsSet || !wasm.mw_set_offsets) return;
+    const DAY = 86400000;
+    const first = Date.UTC(2018, 0, 1) / DAY;
+    const last = Date.UTC(new Date().getFullYear() + 2, 0, 1) / DAY;
+    const bytes = new Uint8Array(2 * (last - first));
+    const dv = new DataView(bytes.buffer);
+    for (let d = 0; d < last - first; d++) {
+      dv.setInt16(2 * d, -new Date((first + d) * DAY + 6 * 3600000).getTimezoneOffset(), true);
+    }
+    const [p, n] = put(bytes);
+    wasm.mw_set_offsets(p, n, first);
+    wasm.mw_free(p, n);
+    offsetsSet = true;
+  }
+
   async function readOne(file) {
     const size = file.size;
     if (size > 0xffffffff) return -1;
@@ -160,6 +179,7 @@
     const started = performance.now();
     try {
       await loadWasm();
+      setOffsets();
     } catch (e) {
       busy = false;
       $("mw-count").textContent = "–";
@@ -216,7 +236,6 @@
     view.data = summary(view.code, view.year);
     $("mw-drop").hidden = true;
     $("mw-controls").hidden = false;
-    $("mw-stage").hidden = false;
     draw();
   }
 
@@ -490,6 +509,13 @@
   ];
 
   function draw() {
+    const wide = WIDE.matches;
+    $("mw-stage").hidden = wide;
+    $("mw-desk").hidden = !wide;
+    if (wide) {
+      drawDesk();
+      return;
+    }
     const d = view.data.summary;
     const ov = view.data.overview;
     const p = PANELS[view.card];
@@ -529,6 +555,317 @@
     view.card = Math.max(0, Math.min(PANELS.length - 1, i));
     draw();
   }
+
+  // ---- desktop (1024 px and wider): a title row with the big numbers, tabs, a wide panel, a
+  // side column, and the current tab's full table below. Narrower screens keep the cards.
+
+  const WIDE = window.matchMedia("(min-width: 1024px)");
+  const ACCENT = "#ff5a36", CHART = "#3a4250";
+  const TABS = [
+    { id: "year", label: "Year" },
+    { id: "characters", label: "Characters" },
+    { id: "stages", label: "Stages" },
+    { id: "opponents", label: "Opponents" },
+    { id: "months", label: "Months" },
+  ];
+  // The tab lives in the address (#characters), so a reload or a shared link keeps it.
+  view.tab = Math.max(0, TABS.findIndex((t) => "#" + t.id === location.hash));
+
+  function goTab(i) {
+    const next = Math.max(0, Math.min(TABS.length - 1, i));
+    if (next === view.tab && location.hash === "#" + TABS[next].id) return;
+    view.tab = next;
+    try {
+      history.replaceState(null, "", "#" + TABS[next].id);
+    } catch (_) { /* a file: page may refuse; the tab still changes */ }
+    drawDesk();
+    const on = document.getElementById("mw-tab-" + TABS[next].id);
+    if (on && document.activeElement && document.activeElement.getAttribute("role") === "tab") on.focus();
+  }
+
+  function display(text, cls) {
+    return el("div", "mw-display" + (cls ? " " + cls : ""), text);
+  }
+
+  function headNum(label, value, cls) {
+    const d = el("div", "mw-head-num");
+    d.append(el("div", "mw-label", label), display(value, cls));
+    return d;
+  }
+
+  function svgText(x, y, text, attrs) {
+    const t = svg("text", Object.assign({ x: x.toFixed(1), y: y.toFixed(1), "text-anchor": "middle" }, attrs || {}));
+    t.textContent = text;
+    return t;
+  }
+
+  // Games per month as a wide bar chart; `stacked` splits each bar into wins, losses and no
+  // result. The busiest month is in the accent unless the bars are stacked.
+  function wideMonths(months, stacked) {
+    const W = 900, H = 300, top = 26, base = H - 40;
+    const list = months.slice(-24);
+    const s = svg("svg", { viewBox: "0 0 " + W + " " + H, class: "mw-wide-chart", "aria-hidden": "true" });
+    const max = Math.max(1, ...list.map((m) => m.games));
+    const b = view.data.summary.busiestMonth;
+    const busiest = b && b.month;
+    const slot = W / Math.max(1, list.length);
+    const bw = Math.min(54, slot * 0.62);
+    for (const f of [0.5, 1]) {
+      const y = base - (base - top) * f;
+      s.append(svg("line", { x1: 0, y1: y.toFixed(1), x2: W, y2: y.toFixed(1), stroke: "#1b1f24", "stroke-dasharray": "4 6" }));
+    }
+    s.append(svg("line", { x1: 0, y1: base + 0.5, x2: W, y2: base + 0.5, stroke: "#2a3038" }));
+    list.forEach((m, i) => {
+      const x = i * slot + (slot - bw) / 2;
+      const scale = (n) => ((base - top) * n) / max;
+      const h = m.games ? Math.max(3, scale(m.games)) : 0;
+      const hot = m.month === busiest;
+      if (stacked) {
+        let y = base;
+        for (const [n, fill] of [[m.wins, ACCENT], [m.losses, "#5d6676"], [m.games - m.wins - m.losses, "#262b33"]]) {
+          if (!n) continue;
+          const hh = Math.max(1.5, scale(n));
+          y -= hh;
+          s.append(svg("rect", { x: x.toFixed(1), y: y.toFixed(1), width: bw.toFixed(1), height: hh.toFixed(1), fill }));
+        }
+      } else if (h) {
+        s.append(svg("rect", {
+          x: x.toFixed(1), y: (base - h).toFixed(1), width: bw.toFixed(1), height: h.toFixed(1), rx: 3,
+          fill: hot ? ACCENT : CHART,
+        }));
+      }
+      if (m.games) {
+        const label = stacked ? rate(m) : num(m.games);
+        s.append(svgText(x + bw / 2, base - h - 8, label, { class: "mw-chart-n" + (hot && !stacked ? " hot" : "") }));
+      }
+      const mo = Number(m.month.slice(5, 7));
+      s.append(svgText(x + bw / 2, base + 20, MONTHS[mo - 1], { class: "mw-chart-x" }));
+      if (!view.year && (i === 0 || mo === 1)) {
+        s.append(svgText(x + bw / 2, base + 36, m.month.slice(0, 4), { class: "mw-chart-x" }));
+      }
+    });
+    return s;
+  }
+
+  // A ranked list across the panel: name (and stock icon), a bar for games, games, W–L, rate.
+  function wideRank(items, name, icon, max, sub) {
+    const box = el("div", "mw-wrank");
+    const top = Math.max(1, ...items.map((i) => i.games));
+    items.slice(0, max).forEach((it, i) => {
+      const row = el("div", "mw-wrank-row" + (i === 0 ? " first" : ""));
+      const who = el("div", "mw-wrank-name");
+      const pic = icon && icon(it);
+      if (pic) who.append(pic);
+      const words = el("span", null, name(it));
+      who.append(words);
+      if (sub && sub(it)) who.append(el("span", "mw-wrank-sub", sub(it)));
+      const track = el("div", "mw-wrank-track");
+      const fill = el("div", "mw-wrank-fill");
+      fill.style.width = ((100 * it.games) / top).toFixed(1) + "%";
+      track.append(fill);
+      row.append(who, track, el("span", "mw-mono mw-wrank-n", num(it.games)),
+        el("span", "mw-mono mw-t2 mw-wrank-n", it.wins + "–" + it.losses), el("span", "mw-mono mw-wrank-n", rate(it)));
+      box.append(row);
+    });
+    if (!items.length) box.append(display("–"));
+    return box;
+  }
+
+  // A row of facts under a chart: big value, label line.
+  function facts(list) {
+    const row = el("div", "mw-facts");
+    for (const [label, value, sub, cls] of list) {
+      const f = el("div", "mw-fact");
+      f.append(el("div", "mw-label", label), display(value, cls), el("div", "mw-label mw-fact-sub", sub || ""));
+      row.append(f);
+    }
+    return row;
+  }
+
+  function panelHead(label, right) {
+    const h = el("div", "mw-panel-head");
+    h.append(el("div", "mw-label", label), right instanceof Node ? right : el("div", "mw-label", right || ""));
+    return h;
+  }
+
+  // The streak's first and last days; `short` drops the year when one year is shown.
+  const streakDays = (s, short) => {
+    if (!s) return "";
+    const f = (at) => (short && view.year && at ? at.slice(5, 10) : day(at));
+    return day(s.from) === day(s.to) ? f(s.from) : f(s.from) + " – " + f(s.to);
+  };
+  const pct = (n, total) => (total ? Math.round((100 * n) / total) + "%" : "–");
+
+  const DESK = {
+    year: {
+      panel(d) {
+        const b = d.busiestMonth, s = d.bestStreak, l = d.longest;
+        return [
+          panelHead("Games per month · " + yearLabel(), num(d.games)),
+          wideMonths(d.months, false),
+          facts([
+            ["Busiest month", b ? MONTHS[Number(b.month.slice(5, 7)) - 1] : "–", b ? b.month.slice(0, 4) + " · " + num(b.games) + " games" : "", "mw-acc"],
+            ["Best streak", s ? num(s.wins) : "0", streakDays(s)],
+            ["Longest game", l ? clock(l.seconds) : "–", l ? stageName(l.stage) + " · " + day(l.startAt) : ""],
+          ]),
+        ];
+      },
+      table(d, ov) {
+        return table(["Games", "Wins", "Losses", "No result", "Win rate", "Hours", "Characters", "Stages", "Opponents", "Replays", "No code", "Unreadable"],
+          [[num(d.games), num(d.wins), num(d.losses), num(d.noResult), rate(d), hours(d.seconds), num(d.characters.length),
+            num(d.stages.length), num(d.opponents.length), num(ov.replays), num(ov.noCode), num(failed)]],
+          [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+      },
+    },
+    characters: {
+      panel(d) {
+        const top = d.characters[0];
+        const body = el("div", "mw-panel-split");
+        body.append(wideRank(d.characters, (c) => charName(c.id), (c) => art(c.id, "stock", c.costume), 8));
+        const portrait = top && art(top.id, "css", top.costume);
+        if (portrait) {
+          const fig = el("div", "mw-panel-portrait");
+          fig.append(portrait);
+          body.append(fig);
+        } else body.classList.add("solo");
+        return [panelHead("Characters · " + yearLabel(), num(d.characters.length)), body];
+      },
+      table(d) {
+        const t = table(["Character", "Games", "Share", "W", "L", "Win rate"],
+          d.characters.map((c) => [charName(c.id), num(c.games), pct(c.games, d.games), num(c.wins), num(c.losses), rate(c)]), [1, 2, 3, 4, 5]);
+        t.querySelectorAll("tbody tr").forEach((tr, i) => {
+          const pic = art(d.characters[i].id, "stock", d.characters[i].costume);
+          if (pic) tr.firstChild.prepend(pic);
+        });
+        return t;
+      },
+    },
+    stages: {
+      panel(d) {
+        return [panelHead("Stages · " + yearLabel(), num(d.stages.length)), wideRank(d.stages, (s) => stageName(s.id), null, 8)];
+      },
+      table(d) {
+        return table(["Stage", "Games", "Share", "W", "L", "Win rate"],
+          d.stages.map((s) => [stageName(s.id), num(s.games), pct(s.games, d.games), num(s.wins), num(s.losses), rate(s)]), [1, 2, 3, 4, 5]);
+      },
+    },
+    opponents: {
+      panel(d) {
+        const top = d.opponents[0];
+        const body = el("div", "mw-panel-opps");
+        const fav = el("div", "mw-panel-fav");
+        fav.append(el("div", "mw-label", "Most played"));
+        if (top) {
+          fav.append(display(top.code || top.name || "–", "mw-acc mw-fav-big"), el("div", "mw-t2", top.name && top.code ? top.name : ""),
+            facts([["Games", num(top.games), ""], ["Record", top.wins + "–" + top.losses, rate(top)]]));
+        } else fav.append(display("–"));
+        body.append(fav, wideRank(d.opponents.slice(1), (o) => o.code || o.name || "–", null, 8, (o) => (o.code && o.name ? o.name : "")));
+        return [panelHead("Opponents · " + yearLabel(), num(d.opponents.length)), body];
+      },
+      table(d) {
+        return table(["Code", "Name", "Games", "W", "L", "Win rate"],
+          d.opponents.map((o) => [o.code || "–", o.name || "–", num(o.games), num(o.wins), num(o.losses), rate(o)]), [2, 3, 4, 5]);
+      },
+    },
+    months: {
+      panel(d) {
+        const played = d.months.filter((m) => m.games > 0);
+        // The best win rate among months with at least ten decided games.
+        const best = played.filter((m) => decided(m) >= 10).sort((a, b) => b.wins / decided(b) - a.wins / decided(a))[0];
+        const legend = el("div", "mw-legend");
+        for (const [label, cls] of [["W", "w"], ["L", "l"], ["No result", "n"]]) {
+          const k = el("span", "mw-label mw-key " + cls, label);
+          legend.append(k);
+        }
+        return [
+          panelHead("Months · " + yearLabel(), legend),
+          wideMonths(d.months, true),
+          facts([
+            ["Months played", num(played.length), ""],
+            ["Best win rate", best ? rate(best) : "–", best ? monthLabel(best.month) + " · " + best.wins + "–" + best.losses : "", "mw-acc"],
+            ["Busiest month", d.busiestMonth ? monthLabel(d.busiestMonth.month) : "–", d.busiestMonth ? num(d.busiestMonth.games) + " games" : ""],
+          ]),
+        ];
+      },
+      table(d) {
+        return table(["Month", "Games", "W", "L", "No result", "Win rate"],
+          d.months.map((m) => [monthLabel(m.month), num(m.games), num(m.wins), num(m.losses), num(m.games - m.wins - m.losses), rate(m)]), [1, 2, 3, 4, 5]);
+      },
+    },
+  };
+
+  function sideBox(cls) {
+    return el("div", "mw-box" + (cls ? " " + cls : ""));
+  }
+
+  function deskSide(d) {
+    const out = [];
+    const ch = d.characters[0];
+    const c = sideBox("mw-side-char");
+    const portrait = ch && art(ch.id, "css", ch.costume);
+    const words = el("div", "mw-side-words");
+    words.append(el("div", "mw-label", "Top character"));
+    const name = display(ch ? charName(ch.id) : "–", "mw-side-name");
+    const stock = ch && art(ch.id, "stock", ch.costume);
+    if (stock) name.prepend(stock);
+    words.append(name, el("div", "mw-label mw-fact-sub", ch ? num(ch.games) + " games · " + rate(ch) : ""));
+    if (portrait) {
+      const fig = el("div", "mw-side-portrait");
+      fig.append(portrait);
+      c.append(fig);
+    }
+    c.append(words);
+    out.push(c);
+    const st = d.stages[0];
+    const s = sideBox();
+    s.append(el("div", "mw-label", "Top stage"), display(st ? stageName(st.id) : "–", "mw-side-name"),
+      el("div", "mw-label mw-fact-sub", st ? num(st.games) + " games · " + rate(st) : ""));
+    out.push(s);
+    const pair = sideBox("mw-side-pair");
+    const bs = d.bestStreak, lg = d.longest;
+    const a = el("div"), b = el("div");
+    a.append(el("div", "mw-label", "Best streak"), display(bs ? num(bs.wins) : "0", "mw-acc mw-side-num"), el("div", "mw-label mw-fact-sub", streakDays(bs, true)));
+    b.append(el("div", "mw-label", "Longest game"), display(lg ? clock(lg.seconds) : "–", "mw-side-num"),
+      el("div", "mw-label mw-fact-sub", lg ? stageName(lg.stage) : ""));
+    pair.append(a, b);
+    out.push(pair);
+    return out;
+  }
+
+  function drawDesk() {
+    const d = view.data.summary;
+    const ov = view.data.overview;
+    const tab = TABS[view.tab];
+    $("mw-head-label").textContent = "Moonwalk · " + (d.code || "–") + " · " + yearLabel();
+    const title = $("mw-head-title");
+    title.replaceChildren(display(num(d.games), "mw-head-big"), display("Games", "mw-head-unit mw-t2"));
+    $("mw-head-nums").replaceChildren(headNum("Hours", hours(d.seconds)), headNum("Win rate", rate(d), "mw-acc"),
+      headNum("Record", d.wins + "–" + d.losses));
+    const tabs = $("mw-tabs");
+    tabs.replaceChildren(...TABS.map((t, i) => {
+      const b = el("button", i === view.tab ? "on" : null, t.label);
+      b.type = "button";
+      b.id = "mw-tab-" + t.id;
+      b.setAttribute("role", "tab");
+      b.setAttribute("aria-selected", String(i === view.tab));
+      b.tabIndex = i === view.tab ? 0 : -1;
+      b.addEventListener("click", () => goTab(i));
+      return b;
+    }), el("span", "mw-tabs-keys mw-mono", "← →"));
+    const panel = $("mw-panel");
+    panel.dataset.tab = tab.id;
+    panel.replaceChildren(...DESK[tab.id].panel(d));
+    const side = $("mw-desk-side");
+    side.replaceChildren(...deskSide(d));
+    if (panel.querySelector("img") || side.querySelector("img")) side.append(credit());
+    const below = $("mw-desk-table");
+    below.replaceChildren(DESK[tab.id].table(d, ov));
+    if (below.querySelector("img")) below.append(credit());
+  }
+
+  WIDE.addEventListener("change", () => {
+    if (view.data) draw();
+  });
 
   // ---- share image ----------------------------------------------------------------------------
 
@@ -709,9 +1046,12 @@
   $("mw-next").addEventListener("click", () => go(view.card + 1));
   $("mw-share").addEventListener("click", share);
   document.addEventListener("keydown", (e) => {
-    if ($("mw-stage").hidden || e.altKey || e.ctrlKey || e.metaKey) return;
+    if (!view.data || e.altKey || e.ctrlKey || e.metaKey) return;
     if (e.target && /^(SELECT|INPUT|TEXTAREA)$/.test(e.target.tagName)) return;
-    if (e.key === "ArrowLeft") go(view.card - 1);
-    else if (e.key === "ArrowRight") go(view.card + 1);
+    if (!view.data) return;
+    const step = e.key === "ArrowLeft" ? -1 : e.key === "ArrowRight" ? 1 : 0;
+    if (!step) return;
+    if (WIDE.matches) goTab(view.tab + step);
+    else go(view.card + step);
   });
 })();
