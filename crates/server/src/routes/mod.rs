@@ -38,6 +38,8 @@ pub fn router() -> Router<AppState> {
         .route("/players", get(view::players))
         .route("/players/{tag}", get(view::player))
         .route("/assets/fonts/{file}", get(view::font))
+        .route("/moonwalk", get(view::moonwalk))
+        .route("/assets/moonwalk.wasm", get(view::moonwalk_wasm))
         .route("/v1/stream", get(stream::stream))
         .route("/v1/players", post(players::register))
         .route("/v1/players/slippi", post(players::set_slippi_code))

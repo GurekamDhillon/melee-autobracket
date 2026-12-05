@@ -698,7 +698,7 @@ async fn documented_routes_exist() {
         }
     }
     // Exact: a route added to the section 4 router must be added to its table too.
-    assert_eq!(section_4, 38, "routes in the section 4 table");
+    assert_eq!(section_4, 40, "routes in the section 4 table");
 }
 
 /// The final-review fixes that live in page scripts, pinned as text.
@@ -750,4 +750,42 @@ async fn final_review_page_fixes() {
     let history = fetch(&app, "/history").await.text().await.unwrap();
     assert!(history.contains("const hidden = result.placings.length - rows.childElementCount;"));
     assert!(!history.contains("ev.entrants - PLACES_SHOWN"));
+}
+
+/// Moonwalk: the page's policy is every page's plus `'wasm-unsafe-eval'`, and the parser is
+/// served as wasm.
+#[tokio::test]
+async fn moonwalk_page_and_wasm() {
+    use sha2::{Digest, Sha256};
+    let app = TestApp::spawn(|_| {}).await;
+    let res = fetch(&app, "/moonwalk").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let csp = res.headers()["content-security-policy"]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let page = res.text().await.unwrap();
+    let hash = base64(&Sha256::digest(inline_block(&page, "script").as_bytes()));
+    assert!(
+        csp.contains(&format!("script-src 'wasm-unsafe-eval' 'sha256-{hash}';")),
+        "{csp}"
+    );
+    for directive in [
+        "default-src 'none'",
+        "connect-src 'self';",
+        "form-action 'none'",
+    ] {
+        assert!(csp.contains(directive), "{directive} in {csp}");
+    }
+    assert!(!csp.contains("http") && !csp.contains('*'), "{csp}");
+    assert_eq!(csp.matches("unsafe").count(), 1, "{csp}");
+    assert!(page.contains("id=\"mw-dir\" webkitdirectory"));
+    let other = fetch(&app, "/schedule").await;
+    let other_csp = other.headers()["content-security-policy"].to_str().unwrap();
+    assert!(!other_csp.contains("wasm"), "{other_csp}");
+
+    let res = fetch(&app, "/assets/moonwalk.wasm").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()["content-type"], "application/wasm");
+    assert_eq!(&res.bytes().await.unwrap()[..4], b"\0asm");
 }

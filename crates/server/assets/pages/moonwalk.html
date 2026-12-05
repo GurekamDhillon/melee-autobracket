@@ -1,0 +1,35 @@
+<div class="mw" id="mw">
+  <div class="mw-bar">
+    <span class="mw-title">Moonwalk</span>
+    <div class="mw-controls" id="mw-controls" hidden>
+      <label class="mw-field"><span class="mw-label">Code</span><select id="mw-code"></select></label>
+      <label class="mw-field"><span class="mw-label">Year</span><select id="mw-year"></select></label>
+      <button type="button" class="mw-btn" id="mw-more">Choose folder</button>
+      <button type="button" class="mw-btn mw-primary" id="mw-share">Share</button>
+    </div>
+  </div>
+  <div class="mw-progress" id="mw-progress" hidden>
+    <div class="mw-track"><div class="mw-fill" id="mw-fill"></div></div>
+    <span class="mw-label" id="mw-count"></span>
+  </div>
+
+  <section class="mw-drop" id="mw-drop">
+    <div class="mw-drop-card">
+      <span class="mw-label">Replays</span>
+      <span class="mw-drop-icon" aria-hidden="true">.slp</span>
+      <div class="mw-drop-actions">
+        <button type="button" class="mw-btn mw-primary" id="mw-pick-dir">Choose folder</button>
+        <button type="button" class="mw-btn" id="mw-pick-files">Choose files</button>
+      </div>
+    </div>
+    <input type="file" id="mw-dir" webkitdirectory multiple hidden>
+    <input type="file" id="mw-files" accept=".slp" multiple hidden>
+  </section>
+
+  <section class="mw-stage" id="mw-stage" hidden>
+    <button type="button" class="mw-arrow" id="mw-prev" aria-label="Previous">‹</button>
+    <article class="mw-card" id="mw-card" aria-live="polite"></article>
+    <button type="button" class="mw-arrow" id="mw-next" aria-label="Next">›</button>
+    <div class="mw-side" id="mw-side"></div>
+  </section>
+</div>

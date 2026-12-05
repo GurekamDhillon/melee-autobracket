@@ -1,0 +1,717 @@
+// Moonwalk: /moonwalk. A player's year from their own replay folder, read in this browser.
+//
+// Privacy: the only request this script makes is for the parser itself (/assets/moonwalk.wasm).
+// Replays, codes and names stay in this tab: they are read with File.slice, parsed in wasm,
+// and drawn. The server's test (`moonwalk_page_sends_nothing`) holds this file to that.
+(function () {
+  const { el } = AB;
+  const $ = (id) => document.getElementById(id);
+
+  // How much of each file the fast pass reads: Game Start sits in the first bytes; the last
+  // frames, Game End and the metadata in the last. A file the wasm doubts is read whole.
+  const HEAD = 64 * 1024;
+  const TAIL = 128 * 1024;
+  const READERS = 6;
+  const ADDED = 0, NEED_WHOLE = 1;
+  const EMPTY = new Uint8Array(0);
+
+  // Melee external character ids.
+  const CHARACTERS = [
+    "Captain Falcon", "Donkey Kong", "Fox", "Mr. Game & Watch", "Kirby", "Bowser", "Link",
+    "Luigi", "Mario", "Marth", "Mewtwo", "Ness", "Peach", "Pikachu", "Ice Climbers",
+    "Jigglypuff", "Samus", "Yoshi", "Zelda", "Sheik", "Falco", "Young Link", "Dr. Mario", "Roy",
+    "Pichu", "Ganondorf",
+  ];
+  // Melee external stage ids.
+  const STAGES = {
+    2: "Fountain of Dreams", 3: "Pokémon Stadium", 4: "Princess Peach's Castle",
+    5: "Kongo Jungle", 6: "Brinstar", 7: "Corneria", 8: "Yoshi's Story", 9: "Onett",
+    10: "Mute City", 11: "Rainbow Cruise", 12: "Jungle Japes", 13: "Great Bay",
+    14: "Hyrule Temple", 15: "Brinstar Depths", 16: "Yoshi's Island", 17: "Green Greens",
+    18: "Fourside", 19: "Mushroom Kingdom I", 20: "Mushroom Kingdom II", 22: "Venom",
+    23: "Poké Floats", 24: "Big Blue", 25: "Icicle Mountain", 27: "Flat Zone",
+    28: "Dream Land N64", 29: "Yoshi's Island N64", 30: "Kongo Jungle N64", 31: "Battlefield",
+    32: "Final Destination",
+  };
+  const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+  // Optional art, only in a single-file build made with `--art`: keyed `<internal id>/<costume>`,
+  // a portrait ("css") and a stock icon ("stock") as data: URLs. Without it the page uses names
+  // alone.
+  const ART = (() => {
+    const holder = $("mw-art");
+    if (!holder) return null;
+    try {
+      return JSON.parse(holder.textContent);
+    } catch (_) {
+      return null;
+    }
+  })();
+  // External character id (Game Start) to the internal id the art is keyed by.
+  const INTERNAL = [2, 3, 1, 24, 4, 5, 6, 17, 0, 18, 16, 8, 9, 12, 10, 15, 13, 14, 19, 7, 22, 20, 21, 26, 23, 25];
+  // The costume played, else the default costume.
+  function art(id, kind, costume) {
+    if (!ART) return null;
+    const a = ART[INTERNAL[id] + "/" + (costume || 0)] || ART[INTERNAL[id] + "/0"];
+    const url = a && a[kind];
+    if (typeof url !== "string" || !/^data:image\/(png|webp);base64,/.test(url)) return null;
+    const img = el("img", "mw-" + kind);
+    img.alt = "";
+    img.src = url;
+    return img;
+  }
+
+  const charName = (id) => CHARACTERS[id] || "Character " + id;
+  const stageName = (id) => STAGES[id] || "Stage " + id;
+  const num = (n) => Number(n).toLocaleString("en-US");
+  const decided = (r) => r.wins + r.losses;
+  const rate = (r) => (decided(r) ? Math.round((100 * r.wins) / decided(r)) + "%" : "–");
+  const hours = (s) => (s < 36000 ? (s / 3600).toFixed(1) : num(Math.round(s / 3600)));
+  const clock = (s) => Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+  const day = (at) => (at ? at.slice(0, 10) : "–");
+  const monthLabel = (m) => MONTHS[Number(m.slice(5, 7)) - 1] + " " + m.slice(0, 4);
+  const result = (won) => (won === true ? "W" : won === false ? "L" : "–");
+
+  // ---- the parser ---------------------------------------------------------------------------
+
+  let wasm = null;
+  async function loadWasm() {
+    if (wasm) return wasm;
+    // The single-file build (tools/moonwalk_standalone.py) carries the parser as base64 and
+    // makes no request at all.
+    const embedded = $("mw-wasm");
+    if (embedded) {
+      const bin = atob(embedded.textContent.trim());
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      wasm = (await WebAssembly.instantiate(bytes, {})).instance.exports;
+      return wasm;
+    }
+    // The one request: the parser. Nothing is sent with it.
+    const res = await fetch("/assets/moonwalk.wasm");
+    if (!res.ok) throw new Error("wasm " + res.status);
+    let module;
+    try {
+      module = await WebAssembly.instantiateStreaming(res.clone(), {});
+    } catch (_) {
+      module = await WebAssembly.instantiate(await res.arrayBuffer(), {});
+    }
+    wasm = module.instance.exports;
+    return wasm;
+  }
+
+  function put(bytes) {
+    const n = bytes.byteLength;
+    const p = wasm.mw_alloc(n) >>> 0;
+    new Uint8Array(wasm.memory.buffer, p, n).set(bytes);
+    return [p, n];
+  }
+
+  function addGame(head, tail, size) {
+    const [hp, hl] = put(head);
+    const [tp, tl] = put(tail);
+    const status = wasm.mw_add_game(hp, hl, tp, tl, size);
+    wasm.mw_free(hp, hl);
+    wasm.mw_free(tp, tl);
+    return status;
+  }
+
+  function summary(code, year) {
+    const [cp, cl] = put(new TextEncoder().encode(code));
+    const p = wasm.mw_summary(cp, cl, year) >>> 0;
+    wasm.mw_free(cp, cl);
+    const n = wasm.mw_result_len() >>> 0;
+    return JSON.parse(new TextDecoder().decode(new Uint8Array(wasm.memory.buffer, p, n)));
+  }
+
+  async function readOne(file) {
+    const size = file.size;
+    if (size > 0xffffffff) return -1;
+    if (size <= HEAD + TAIL) return addGame(new Uint8Array(await file.arrayBuffer()), EMPTY, size);
+    const [h, t] = await Promise.all([
+      file.slice(0, HEAD).arrayBuffer(),
+      file.slice(size - TAIL).arrayBuffer(),
+    ]);
+    const status = addGame(new Uint8Array(h), new Uint8Array(t), size);
+    if (status !== NEED_WHOLE) return status;
+    return addGame(new Uint8Array(await file.arrayBuffer()), EMPTY, size);
+  }
+
+  // ---- reading a folder -----------------------------------------------------------------------
+
+  const seen = new Set();
+  let failed = 0;
+  let busy = false;
+  const queue = [];
+
+  const isReplay = (f) => /\.slp$/i.test(f.name);
+  const fileKey = (f) => (f.webkitRelativePath || f.name) + "|" + f.size + "|" + f.lastModified;
+
+  async function ingest(files) {
+    for (const f of files) {
+      const k = fileKey(f);
+      if (isReplay(f) && !seen.has(k)) {
+        seen.add(k);
+        queue.push(f);
+      }
+    }
+    if (busy || !queue.length) return;
+    busy = true;
+    const started = performance.now();
+    try {
+      await loadWasm();
+    } catch (e) {
+      busy = false;
+      $("mw-count").textContent = "–";
+      throw e;
+    }
+    const total = queue.length;
+    let done = 0;
+    let drawn = 0;
+    $("mw-progress").hidden = false;
+    const tick = () => {
+      $("mw-fill").style.width = ((100 * done) / total).toFixed(1) + "%";
+      $("mw-count").textContent = num(done) + " / " + num(total);
+      drawn = done;
+    };
+    tick();
+    let next = 0;
+    async function reader() {
+      while (next < queue.length) {
+        const f = queue[next++];
+        try {
+          if ((await readOne(f)) !== ADDED) failed += 1;
+        } catch (_) {
+          failed += 1;
+        }
+        done += 1;
+        if (done - drawn >= 25 || done === total) tick();
+      }
+    }
+    await Promise.all(Array.from({ length: READERS }, reader));
+    queue.length = 0;
+    busy = false;
+    tick();
+    $("mw-progress").hidden = true;
+    showResults(true);
+    document.body.dataset.mwFiles = String(total);
+    document.body.dataset.mwMs = String(Math.round(performance.now() - started));
+  }
+
+  // ---- what is shown --------------------------------------------------------------------------
+
+  const view = { code: "", year: 0, data: null, card: 0 };
+
+  function showResults(fresh) {
+    const first = summary(view.code, view.year);
+    const ov = first.overview;
+    if (fresh) {
+      if (!view.code && ov.codes.length) view.code = ov.codes[0].code;
+      if (fresh === true && view.year === 0 && !view.yearPicked) {
+        const now = new Date().getFullYear();
+        view.year = ov.years.includes(now) ? now : ov.years[0] || 0;
+      }
+      fillSelects(ov);
+    }
+    view.data = summary(view.code, view.year);
+    $("mw-drop").hidden = true;
+    $("mw-controls").hidden = false;
+    $("mw-stage").hidden = false;
+    draw();
+  }
+
+  function option(value, text, selected) {
+    const o = el("option", null, text);
+    o.value = String(value);
+    o.selected = selected;
+    return o;
+  }
+
+  function fillSelects(ov) {
+    const code = $("mw-code");
+    code.replaceChildren();
+    for (const c of ov.codes) code.append(option(c.code, c.code + " · " + num(c.games), c.code === view.code));
+    if (!ov.codes.length) code.append(option("", "–", true));
+    const year = $("mw-year");
+    year.replaceChildren();
+    for (const y of ov.years) year.append(option(y, String(y), y === view.year));
+    year.append(option(0, "All time", view.year === 0));
+  }
+
+  const yearLabel = () => (view.year ? String(view.year) : "All time");
+
+  function svg(tag, attrs) {
+    const e = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const k in attrs) e.setAttribute(k, attrs[k]);
+    return e;
+  }
+
+  function big(text, cls) {
+    return el("div", "mw-big" + (cls ? " " + cls : ""), text);
+  }
+
+  function stat(label, value, cls) {
+    const d = el("div", "mw-stat");
+    d.append(el("div", "mw-label", label), el("div", "mw-num" + (cls ? " " + cls : ""), value));
+    return d;
+  }
+
+  function band(left, leftLabel, right) {
+    const b = el("div", "mw-band");
+    const l = el("div");
+    l.append(el("div", "mw-band-label", leftLabel), el("div", "mw-band-num", left));
+    b.append(l, el("div", "mw-band-right", right));
+    return b;
+  }
+
+  function monthBars(months, h) {
+    const w = 360;
+    const s = svg("svg", { viewBox: "0 0 " + w + " " + h, class: "mw-chart", "aria-hidden": "true" });
+    const list = months.slice(-24);
+    const max = Math.max(1, ...list.map((m) => m.games));
+    const b = view.data.summary.busiestMonth;
+    const busiest = b && b.month;
+    const gap = 4;
+    const bw = (w - gap * (list.length - 1)) / Math.max(1, list.length);
+    list.forEach((m, i) => {
+      const bh = m.games ? Math.max(3, ((h - 4) * m.games) / max) : 2;
+      s.append(svg("rect", {
+        x: (i * (bw + gap)).toFixed(1), y: (h - bh).toFixed(1), width: bw.toFixed(1),
+        height: bh.toFixed(1), rx: 2, fill: m.month === busiest ? "#ff5a36" : "#3a4250",
+      }));
+    });
+    return s;
+  }
+
+  function rankRows(items, name, max, icon) {
+    const box = el("div", "mw-rank");
+    const top = Math.max(1, ...items.map((i) => i.games));
+    for (const it of items.slice(0, max)) {
+      const row = el("div", "mw-rank-row");
+      const head = el("div", "mw-rank-head");
+      const label = el("span", "mw-rank-name", name(it));
+      const pic = icon && icon(it);
+      if (pic) label.prepend(pic);
+      head.append(label, el("span", "mw-mono", num(it.games)));
+      const track = el("div", "mw-rank-track");
+      const fill = el("div", "mw-rank-fill");
+      fill.style.width = ((100 * it.games) / top).toFixed(1) + "%";
+      track.append(fill);
+      const sub = el("div", "mw-rank-sub mw-mono", it.wins + "–" + it.losses + " · " + rate(it));
+      row.append(head, track, sub);
+      box.append(row);
+    }
+    if (!items.length) box.append(big("–"));
+    return box;
+  }
+
+  function table(head, rows, numeric) {
+    const t = el("table", "mw-table");
+    const tr = el("tr");
+    head.forEach((h, i) => tr.append(el("th", numeric.includes(i) ? "n" : null, h)));
+    const thead = el("thead");
+    thead.append(tr);
+    const tb = el("tbody");
+    for (const r of rows) {
+      const row = el("tr");
+      r.forEach((c, i) => row.append(el("td", numeric.includes(i) ? "n" : null, c)));
+      tb.append(row);
+    }
+    t.append(thead, tb);
+    return t;
+  }
+
+  function sideHead(title, right) {
+    const h = el("div", "mw-side-head");
+    h.append(el("span", "mw-side-title", title), el("span", "mw-mono mw-t2", right || ""));
+    return h;
+  }
+
+  const recordCols = (r) => [num(r.games), num(r.wins), num(r.losses), rate(r)];
+
+  // Each panel: a label, the card and the table beside it.
+  const PANELS = [
+    {
+      label: "Games",
+      card(d) {
+        const c = [el("div", "mw-label", d.code + " · " + yearLabel()),
+          el("div", "mw-label mw-gap", "Games"), big(num(d.games))];
+        const grid = el("div", "mw-grid");
+        grid.append(stat("Hours", hours(d.seconds)), stat("Characters", num(d.characters.length)),
+          stat("No result", num(d.noResult)), stat("Opponents", num(d.opponents.length)));
+        c.push(grid);
+        const foot = el("div", "mw-foot mw-foot-band");
+        foot.append(el("div", "mw-label mw-sub", "Games · " + (view.year ? "Jan–Dec" : "Months")), monthBars(d.months, 56));
+        c.push(foot, band(d.wins + "–" + d.losses, "Record", rate(d)));
+        return c;
+      },
+      side(d, ov) {
+        return [
+          sideHead(d.code, yearLabel()),
+          table(["", ""], [
+            ["Games", num(d.games)], ["Wins", num(d.wins)], ["Losses", num(d.losses)],
+            ["No result", num(d.noResult)], ["Win rate", rate(d)], ["Hours", hours(d.seconds)],
+            ["Replays", num(ov.replays)], ["No code", num(ov.noCode)], ["Unreadable", num(failed)],
+          ], [1]),
+        ];
+      },
+    },
+    {
+      label: "Busiest month",
+      card(d) {
+        const b = d.busiestMonth;
+        const c = [el("div", "mw-label", "Busiest month · " + yearLabel())];
+        c.push(big(b ? MONTHS[Number(b.month.slice(5, 7)) - 1] : "–"));
+        c.push(el("div", "mw-label mw-sub", b ? b.month.slice(0, 4) + " · " + num(b.games) + " games" : ""));
+        const foot = el("div", "mw-foot");
+        foot.append(monthBars(d.months, 200));
+        if (view.year) {
+          const axis = el("div", "mw-axis mw-label");
+          axis.append(el("span", null, "Jan"), el("span", null, "Dec"));
+          foot.append(axis);
+        }
+        c.push(foot);
+        return c;
+      },
+      side(d) {
+        const rows = d.months.map((m) => [monthLabel(m.month), num(m.games)]);
+        return [sideHead("Months", yearLabel()), table(["Month", "Games"], rows, [1])];
+      },
+    },
+    {
+      label: "Top characters",
+      card(d) {
+        const c = [el("div", "mw-label", "Top characters · " + yearLabel()),
+          rankRows(d.characters, (c) => charName(c.id), ART ? 3 : 5, (c) => art(c.id, "stock", c.costume))];
+        const top = d.characters[0];
+        const portrait = top && art(top.id, "css", top.costume);
+        if (portrait) {
+          const foot = el("div", "mw-foot mw-portrait");
+          foot.append(portrait);
+          c.push(foot);
+        }
+        return c;
+      },
+      side(d) {
+        const rows = d.characters.map((c) => [charName(c.id), ...recordCols(c)]);
+        const t = table(["Character", "Games", "W", "L", "Win rate"], rows, [1, 2, 3, 4]);
+        t.querySelectorAll("tbody tr").forEach((tr, i) => {
+          const pic = art(d.characters[i].id, "stock", d.characters[i].costume);
+          if (pic) tr.firstChild.prepend(pic);
+        });
+        return [sideHead("Characters", num(d.characters.length)), t];
+      },
+    },
+    {
+      label: "Top stages",
+      card(d) {
+        return [el("div", "mw-label", "Top stages · " + yearLabel()),
+          rankRows(d.stages, (s) => stageName(s.id), 5)];
+      },
+      side(d) {
+        const rows = d.stages.map((s) => [stageName(s.id), ...recordCols(s)]);
+        return [sideHead("Stages", num(d.stages.length)),
+          table(["Stage", "Games", "W", "L", "Win rate"], rows, [1, 2, 3, 4])];
+      },
+    },
+    {
+      label: "Opponents",
+      card(d) {
+        const c = [el("div", "mw-label", "Opponents · " + yearLabel())];
+        const top = d.opponents[0];
+        c.push(big(num(d.opponents.length)));
+        if (top) {
+          const fav = el("div", "mw-fav");
+          fav.append(el("div", "mw-label", "Most played"), el("div", "mw-fav-code", top.code || top.name),
+            el("div", "mw-mono mw-t2", (top.name && top.code ? top.name + " · " : "") + num(top.games) + " · " + top.wins + "–" + top.losses));
+          c.push(fav);
+        }
+        const list = el("div", "mw-opps");
+        for (const o of d.opponents.slice(1, 5)) {
+          const r = el("div", "mw-opp");
+          r.append(el("span", null, o.code || o.name), el("span", "mw-mono mw-t2", num(o.games)));
+          list.append(r);
+        }
+        c.push(list);
+        return c;
+      },
+      side(d) {
+        const rows = d.opponents.slice(0, 14).map((o) => [o.code || "–", o.name || "–", ...recordCols(o)]);
+        return [sideHead("Opponents", num(d.opponents.length)),
+          table(["Code", "Name", "Games", "W", "L", "Win rate"], rows, [2, 3, 4, 5])];
+      },
+    },
+    {
+      label: "Longest game",
+      card(d) {
+        const l = d.longest;
+        const c = [el("div", "mw-label", "Longest game · " + yearLabel()), big(l ? clock(l.seconds) : "–")];
+        if (l) {
+          const grid = el("div", "mw-grid mw-small");
+          const who = stat("Character", charName(l.character));
+          const pic = art(l.character, "stock", l.costume);
+          if (pic) who.lastChild.prepend(pic);
+          grid.append(stat("Stage", stageName(l.stage)), who,
+            stat("Opponent", l.opponent || "–"), stat("Result", result(l.won)), stat("Date", day(l.startAt)));
+          c.push(grid);
+        }
+        return c;
+      },
+      side(d) {
+        const l = d.longest;
+        const rows = l ? [["Time", clock(l.seconds)], ["Stage", stageName(l.stage)],
+          ["Character", charName(l.character)], ["Opponent", l.opponent || "–"],
+          ["Date", day(l.startAt)], ["Result", result(l.won)]] : [];
+        return [sideHead("Longest game", yearLabel()), table(["", ""], rows, [])];
+      },
+    },
+    {
+      label: "Best streak",
+      card(d) {
+        const s = d.bestStreak;
+        const c = [el("div", "mw-label", "Best streak · " + yearLabel()), big(s ? num(s.wins) : "0", "mw-acc")];
+        c.push(el("div", "mw-label mw-sub", "Wins"));
+        if (s) {
+          const grid = el("div", "mw-grid mw-small");
+          grid.append(stat("From", day(s.from)), stat("To", day(s.to)));
+          c.push(grid);
+        }
+        c.push(band(num(d.wins), "Wins", rate(d)));
+        return c;
+      },
+      side(d) {
+        const s = d.bestStreak;
+        const rows = [["Best streak", s ? num(s.wins) : "0"], ["From", s ? day(s.from) : "–"],
+          ["To", s ? day(s.to) : "–"], ["Wins", num(d.wins)], ["Losses", num(d.losses)],
+          ["No result", num(d.noResult)]];
+        return [sideHead("Best streak", yearLabel()), table(["", ""], rows, [1])];
+      },
+    },
+  ];
+
+  function draw() {
+    const d = view.data.summary;
+    const ov = view.data.overview;
+    const p = PANELS[view.card];
+    const card = $("mw-card");
+    const bars = el("div", "mw-bars");
+    PANELS.forEach((panel, i) => {
+      const b = el("button", i === view.card ? "on" : null);
+      b.type = "button";
+      b.setAttribute("aria-label", panel.label);
+      b.addEventListener("click", () => go(i));
+      bars.append(b);
+    });
+    const body = el("div", "mw-card-body");
+    body.append(...p.card(d));
+    card.replaceChildren(bars, body);
+    card.dataset.panel = String(view.card);
+    const side = $("mw-side");
+    side.replaceChildren(...p.side(d, ov));
+    if (card.querySelector("img") || side.querySelector("img")) side.append(credit());
+    $("mw-prev").disabled = view.card === 0;
+    $("mw-next").disabled = view.card === PANELS.length - 1;
+  }
+
+  // The art's source, shown wherever its pictures are.
+  const CREDIT = "Character renders and stock icons: Melee CSProject";
+  function credit() {
+    const p = el("p", "mw-label mw-credit");
+    const a = el("a", null, CREDIT);
+    a.href = "https://github.com/AeonSSB/Melee-CSProject";
+    a.rel = "noreferrer";
+    a.target = "_blank";
+    p.append(a);
+    return p;
+  }
+
+  function go(i) {
+    view.card = Math.max(0, Math.min(PANELS.length - 1, i));
+    draw();
+  }
+
+  // ---- share image ----------------------------------------------------------------------------
+
+  async function share() {
+    const d = view.data.summary;
+    const W = 1080, H = 1350, X = 84;
+    const cv = document.createElement("canvas");
+    cv.width = W;
+    cv.height = H;
+    const g = cv.getContext("2d");
+    const DISPLAY = '"Bricolage Grotesque", "Autobracket Text", system-ui, sans-serif';
+    const TEXT = '"Autobracket Text", system-ui, sans-serif';
+    try {
+      await Promise.all([document.fonts.load('800 100px "Bricolage Grotesque"'), document.fonts.load('700 30px "Autobracket Text"')]);
+    } catch (_) { /* system fonts then */ }
+    g.fillStyle = "#0a0c0e";
+    g.fillRect(0, 0, W, H);
+    const label = (t, x, y, color, align) => {
+      g.font = "700 26px " + TEXT;
+      g.fillStyle = color || "#6b7480";
+      g.textAlign = align || "left";
+      if ("letterSpacing" in g) g.letterSpacing = "4px";
+      g.fillText(t.toUpperCase(), x, y);
+      if ("letterSpacing" in g) g.letterSpacing = "0px";
+    };
+    const value = (t, x, y, size, color, align) => {
+      g.font = "800 " + size + "px " + DISPLAY;
+      g.fillStyle = color || "#e9edf5";
+      g.textAlign = align || "left";
+      g.fillText(t, x, y);
+    };
+    const fit = (t, size, max) => {
+      g.font = "800 " + size + "px " + DISPLAY;
+      while (size > 20 && g.measureText(t).width > max) {
+        size -= 2;
+        g.font = "800 " + size + "px " + DISPLAY;
+      }
+      return size;
+    };
+    label("Moonwalk", X, 110, "#ff5a36");
+    label(d.code + " · " + yearLabel(), W - X, 110, "#8a93a6", "right");
+    const topChar = d.characters[0];
+    const portrait = topChar && art(topChar.id, "css", topChar.costume);
+    let room = W - 2 * X;
+    if (portrait) {
+      try {
+        await portrait.decode();
+        const h = 300, w = (portrait.naturalWidth / portrait.naturalHeight) * h;
+        g.drawImage(portrait, W - X - w, 170, w, h);
+        room -= w + 24;
+        // The art's credit, under the portrait.
+        g.font = "700 18px " + TEXT;
+        g.fillStyle = "#6b7480";
+        g.textAlign = "right";
+        g.fillText(CREDIT, W - X, 498);
+        g.textAlign = "left";
+      } catch (_) { /* no portrait then */ }
+    }
+    label("Games", X, 240);
+    value(num(d.games), X, 440, fit(num(d.games), 230, room));
+    const third = (W - 2 * X) / 3;
+    [["Hours", hours(d.seconds), "#e9edf5"], ["Win rate", rate(d), "#ff5a36"], ["Record", d.wins + "–" + d.losses, "#e9edf5"]]
+      .forEach(([l, v, c], i) => {
+        label(l, X + i * third, 540);
+        value(v, X + i * third, 630, fit(v, 84, third - 24), c);
+      });
+    g.fillStyle = "#1b1f24";
+    g.fillRect(X, 690, W - 2 * X, 2);
+    const ch = d.characters[0], st = d.stages[0], bm = d.busiestMonth, ss = d.bestStreak, lg = d.longest;
+    const rows = [
+      ["Top character", ch ? charName(ch.id) : "–", ch ? num(ch.games) + " · " + rate(ch) : ""],
+      ["Top stage", st ? stageName(st.id) : "–", st ? num(st.games) + " · " + rate(st) : ""],
+      ["Busiest month", bm ? monthLabel(bm.month) : "–", bm ? num(bm.games) : ""],
+      ["Best streak", ss ? num(ss.wins) : "0", ss ? day(ss.from) : ""],
+      ["Longest game", lg ? clock(lg.seconds) : "–", lg ? stageName(lg.stage) : ""],
+    ];
+    rows.forEach(([l, v, r], i) => {
+      const y = 760 + i * 74;
+      label(l, X, y + 30);
+      value(v, X + 330, y + 38, fit(v, 46, 420));
+      g.font = "700 28px " + TEXT;
+      g.fillStyle = "#8a93a6";
+      g.textAlign = "right";
+      g.fillText(r, W - X, y + 34);
+    });
+    // Months.
+    const months = d.months.slice(-24);
+    const max = Math.max(1, ...months.map((m) => m.games));
+    const cw = W - 2 * X, gap = 8, top = 1150, ch2 = 90;
+    const bw = (cw - gap * (months.length - 1)) / Math.max(1, months.length);
+    months.forEach((m, i) => {
+      const bh = m.games ? Math.max(4, (ch2 * m.games) / max) : 3;
+      g.fillStyle = bm && m.month === bm.month ? "#ff5a36" : "#3a4250";
+      g.fillRect(X + i * (bw + gap), top + ch2 - bh, bw, bh);
+    });
+    g.fillStyle = "#ff5a36";
+    g.fillRect(0, H - 80, W, 80);
+    g.textBaseline = "alphabetic";
+    value("MOONWALK", X, H - 24, 44, "#0a0c0e");
+    value("melee.rs", W - X, H - 24, 40, "#0a0c0e", "right");
+    cv.toBlob((blob) => {
+      if (!blob) return;
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "moonwalk-" + (d.code || "replays").replace(/[^A-Za-z0-9]+/g, "-") + "-" + (view.year || "all") + ".png";
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    }, "image/png");
+  }
+
+  // ---- inputs ---------------------------------------------------------------------------------
+
+  async function filesFromDrop(dt) {
+    const out = [];
+    const entries = [];
+    for (const item of Array.from(dt.items || [])) {
+      const entry = item.webkitGetAsEntry ? item.webkitGetAsEntry() : null;
+      if (entry) entries.push(entry);
+      else if (item.kind === "file") {
+        const f = item.getAsFile();
+        if (f) out.push(f);
+      }
+    }
+    async function walk(entry) {
+      if (entry.isFile) {
+        try {
+          out.push(await new Promise((res, rej) => entry.file(res, rej)));
+        } catch (_) {
+          failed += 1;
+        }
+      } else if (entry.isDirectory) {
+        const reader = entry.createReader();
+        for (;;) {
+          const batch = await new Promise((res, rej) => reader.readEntries(res, rej)).catch(() => []);
+          if (!batch.length) break;
+          for (const e of batch) await walk(e);
+        }
+      }
+    }
+    for (const e of entries) await walk(e);
+    return out;
+  }
+
+  const pickDir = () => $("mw-dir").click();
+  $("mw-pick-dir").addEventListener("click", pickDir);
+  $("mw-more").addEventListener("click", pickDir);
+  $("mw-pick-files").addEventListener("click", () => $("mw-files").click());
+  for (const id of ["mw-dir", "mw-files"]) {
+    $(id).addEventListener("change", (e) => {
+      ingest(Array.from(e.target.files || []));
+      e.target.value = "";
+    });
+  }
+  document.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    document.body.classList.add("mw-dragging");
+  });
+  document.addEventListener("dragleave", (e) => {
+    if (!e.relatedTarget) document.body.classList.remove("mw-dragging");
+  });
+  document.addEventListener("drop", async (e) => {
+    e.preventDefault();
+    document.body.classList.remove("mw-dragging");
+    if (e.dataTransfer) ingest(await filesFromDrop(e.dataTransfer));
+  });
+  $("mw-code").addEventListener("change", (e) => {
+    view.code = e.target.value;
+    showResults(false);
+  });
+  $("mw-year").addEventListener("change", (e) => {
+    view.year = Number(e.target.value);
+    view.yearPicked = true;
+    showResults(false);
+  });
+  $("mw-prev").addEventListener("click", () => go(view.card - 1));
+  $("mw-next").addEventListener("click", () => go(view.card + 1));
+  $("mw-share").addEventListener("click", share);
+  document.addEventListener("keydown", (e) => {
+    if ($("mw-stage").hidden || e.altKey || e.ctrlKey || e.metaKey) return;
+    if (e.target && /^(SELECT|INPUT|TEXTAREA)$/.test(e.target.tagName)) return;
+    if (e.key === "ArrowLeft") go(view.card - 1);
+    else if (e.key === "ArrowRight") go(view.card + 1);
+  });
+})();

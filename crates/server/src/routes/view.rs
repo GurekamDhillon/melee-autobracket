@@ -120,6 +120,12 @@ const SOURCES: &[(&str, &str, &str, &str)] = &[
         include_str!("../../assets/pages/ladder-set.html"),
         include_str!("../../assets/pages/ladder-set.js"),
     ),
+    (
+        "moonwalk",
+        "Moonwalk",
+        include_str!("../../assets/pages/moonwalk.html"),
+        include_str!("../../assets/pages/moonwalk.js"),
+    ),
 ];
 
 /// A finished page and the policy that pins its inline blocks.
@@ -266,6 +272,35 @@ pub async fn player(
     Ok(page("player"))
 }
 
+/// `GET /moonwalk`: a player's year from their own replays, parsed in the browser by
+/// [`MOONWALK_WASM`]. Its policy alone gains `'wasm-unsafe-eval'` (compiling wasm); it still
+/// connects to nothing but this server, and the page fetches nothing but the wasm.
+pub async fn moonwalk() -> Response {
+    page_with_csp("moonwalk", |p| moonwalk_csp(&p.csp))
+}
+
+fn moonwalk_csp(base: &str) -> String {
+    base.replacen("script-src ", "script-src 'wasm-unsafe-eval' ", 1)
+}
+
+/// The Moonwalk parser: `crates/moonwalk` built for `wasm32-unknown-unknown` and committed
+/// (`scripts/build-moonwalk-wasm.sh` rebuilds it; `crates/moonwalk/tests/wasm_fresh.rs` fails
+/// when its sources changed since).
+pub(crate) const MOONWALK_WASM: &[u8] = include_bytes!("../../assets/moonwalk/moonwalk.wasm");
+
+/// `GET /assets/moonwalk.wasm`.
+pub async fn moonwalk_wasm() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "application/wasm"),
+            (header::CACHE_CONTROL, "public, max-age=3600"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        MOONWALK_WASM,
+    )
+        .into_response()
+}
+
 /// The pages' fonts by file name (`assets/fonts/README.md` says where they come from).
 const FONTS: [(&str, &[u8]); 2] = [
     (
@@ -334,7 +369,7 @@ fn base64(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{base64, page_with_img_src, PAGES, SOURCES};
+    use super::{base64, moonwalk_csp, page_with_img_src, PAGES, SOURCES};
     use axum::http::header;
 
     #[test]
@@ -390,5 +425,76 @@ mod tests {
             "{csp}"
         );
         assert_eq!(csp.matches("img-src").count(), 1, "{csp}");
+    }
+
+    /// Only Moonwalk may compile wasm, and its policy is otherwise every page's.
+    #[test]
+    fn only_moonwalk_compiles_wasm() {
+        for (name, page) in PAGES.iter() {
+            assert!(!page.csp.contains("wasm"), "{name}: {}", page.csp);
+        }
+        let base = &PAGES["moonwalk"].csp;
+        let csp = moonwalk_csp(base);
+        assert!(
+            csp.starts_with("default-src 'none'; script-src 'wasm-unsafe-eval' 'sha256-"),
+            "{csp}"
+        );
+        assert_eq!(csp.replace("'wasm-unsafe-eval' ", ""), *base);
+        assert!(csp.contains("connect-src 'self';"), "{csp}");
+    }
+
+    /// The Moonwalk script sends nothing anywhere: its one network call fetches the parser.
+    #[test]
+    fn moonwalk_page_sends_nothing() {
+        let (_, _, html, js) = SOURCES.iter().find(|s| s.0 == "moonwalk").unwrap();
+        for needle in [
+            "XMLHttpRequest",
+            "WebSocket",
+            "sendBeacon",
+            "EventSource",
+            "RTCPeerConnection",
+            "getJson",
+            "postJson",
+            "AB.post",
+            "import(",
+            "<form",
+            "action=",
+            "new Image",
+            "src=",
+            "href=\"http",
+        ] {
+            assert!(!js.contains(needle), "moonwalk.js has {needle:?}");
+            assert!(!html.contains(needle), "moonwalk.html has {needle:?}");
+        }
+        let fetches: Vec<&str> = js.match_indices("fetch(").map(|(i, _)| &js[i..]).collect();
+        assert_eq!(fetches.len(), 1, "one fetch only");
+        assert!(
+            fetches[0].starts_with("fetch(\"/assets/moonwalk.wasm\")"),
+            "{}",
+            &fetches[0][..40]
+        );
+        // The page's words: labels only, never the word the owner ruled out.
+        let page = &PAGES["moonwalk"].html;
+        assert!(!page.to_lowercase().contains("wrapped"));
+    }
+
+    #[test]
+    fn moonwalk_wasm_is_a_module_with_the_exports() {
+        let w = super::MOONWALK_WASM;
+        assert_eq!(&w[..4], b"\0asm");
+        for name in [
+            "mw_alloc",
+            "mw_free",
+            "mw_add_game",
+            "mw_summary",
+            "mw_result_len",
+            "mw_reset",
+            "memory",
+        ] {
+            assert!(
+                w.windows(name.len()).any(|x| x == name.as_bytes()),
+                "no export {name}"
+            );
+        }
     }
 }
