@@ -17,14 +17,14 @@ async fn fetch(app: &TestApp, path: &str) -> reqwest::Response {
 /// Every public page, on a server with one event and one registered player.
 async fn all_pages(app: &TestApp) -> Vec<String> {
     let event = app.create_event(Format::SingleElim).await;
-    app.player("Mango").await;
+    app.player("Maple").await;
     vec![
         "/".to_owned(),
         "/stream".to_owned(),
         "/schedule".to_owned(),
         "/history".to_owned(),
         "/players".to_owned(),
-        "/players/Mango".to_owned(),
+        "/players/Maple".to_owned(),
         format!("/events/{event}"),
     ]
 }
@@ -74,8 +74,8 @@ async fn pages_serve_html() {
 #[tokio::test]
 async fn player_page_matches_tag_in_any_case_and_rejects_unknown() {
     let app = TestApp::spawn(|_| {}).await;
-    app.player("Mango").await;
-    for path in ["/players/MANGO", "/players/Ma%6Ego"] {
+    app.player("Maple").await;
+    for path in ["/players/MAPLE", "/players/Ma%70le"] {
         let res = fetch(&app, path).await;
         assert_eq!(res.status(), StatusCode::OK, "{path}");
         let ctype = res.headers()["content-type"].to_str().unwrap().to_owned();
@@ -94,12 +94,12 @@ async fn player_page_matches_tag_in_any_case_and_rejects_unknown() {
 #[tokio::test]
 async fn players_pages_fetch_their_data() {
     let app = TestApp::spawn(|_| {}).await;
-    app.player("Mango").await;
+    app.player("Maple").await;
     let body = fetch(&app, "/players").await.text().await.unwrap();
     assert!(body.contains("/v1/players"));
     assert!(body.contains(r#"type="search""#));
     assert!(body.contains("No players yet"));
-    let body = fetch(&app, "/players/Mango").await.text().await.unwrap();
+    let body = fetch(&app, "/players/Maple").await.text().await.unwrap();
     assert!(body.contains("/v1/players/"));
     assert!(body.contains("Head to head"));
     assert!(body.contains("playing since"));
@@ -439,7 +439,7 @@ async fn reduced_motion_removes_every_hover_lift() {
 async fn zero_start_time_is_unknown_everywhere() {
     let app = TestApp::spawn(|_| {}).await;
     let event = app.create_event(Format::SingleElim).await;
-    app.player("Mango").await;
+    app.player("Maple").await;
     let site = fetch(&app, "/").await.text().await.unwrap();
     assert!(
         site.contains("function knownTime(t) {\n    return typeof t === \"number\" && t > 0;\n  }")
@@ -449,7 +449,7 @@ async fn zero_start_time_is_unknown_everywhere() {
         "/".to_owned(),
         "/schedule".to_owned(),
         "/history".to_owned(),
-        "/players/Mango".to_owned(),
+        "/players/Maple".to_owned(),
         format!("/events/{event}"),
     ] {
         let body = fetch(&app, &path).await.text().await.unwrap();
@@ -470,19 +470,22 @@ async fn zero_start_time_is_unknown_everywhere() {
     }
 }
 
-/// Wide screens: the landing's three sections sit side by side (two when nothing is live),
-/// and row lists stop at a readable width.
+/// Wide screens: the landing puts its hero and the champion side by side over the run of
+/// events, every page sits in one centred column, and row lists fill it.
 #[tokio::test]
 async fn wide_layouts_use_the_width() {
     let app = TestApp::spawn(|_| {}).await;
     let css = fetch(&app, "/").await.text().await.unwrap();
     let wide = css.split("@media (min-width: 75rem)").nth(1).unwrap();
-    assert!(wide.contains(".home { grid-template-columns: repeat(3, minmax(0, 1fr)); }"));
     assert!(wide.contains(
-        ".home:has(#live[hidden]) { grid-template-columns: repeat(2, minmax(0, 1fr)); }"
+        r#".home { grid-template-columns: minmax(0, 1fr) 20rem; grid-template-areas: "lead side" "tally side" "run side"; }"#
     ));
-    assert!(wide.contains("#live { grid-column: auto; }"));
-    assert!(css.contains(".rows { display: grid; gap: var(--sp-2); max-width: 48rem;"));
+    // With no tally to show its row goes, leaving the main column over the side column.
+    assert!(wide.contains(
+        r#".home:has(> .tally-ribbon[hidden]) { grid-template-areas: "lead side" "run side"; grid-template-rows: auto 1fr; }"#
+    ));
+    assert!(css.contains(".wrap { width: 100%; max-width: 76rem; margin-inline: auto;"));
+    assert!(css.contains(".rows { display: grid; gap: var(--sp-2); max-width: 100%;"));
 }
 
 /// A description that ends in a full stop is not followed by a second one before "Champion".
@@ -588,6 +591,8 @@ fn round_names_match_the_doc() {
     let doc = std::fs::read_to_string(root.join("../../docs/api.md")).unwrap();
     let page = std::fs::read_to_string(root.join("assets/site.js")).unwrap();
     let section = doc.split_once("## 7. Round names").unwrap().1;
+    // Up to the next section.
+    let section = section.split_once("\n## ").map_or(section, |(s, _)| s);
     let rows: Vec<[&str; 3]> = section
         .lines()
         .filter_map(|line| {
@@ -631,21 +636,35 @@ fn round_names_match_the_doc() {
     }
 }
 
-/// Every route in the table of `docs/api.md` exists with its method.
+/// Every route in every route table of `docs/api.md` (section 4 and the section 8.x tables
+/// that continue it: every row whose first cell is an HTTP method) exists with its method.
 #[tokio::test]
 async fn documented_routes_exist() {
     let doc =
         std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/api.md"))
             .unwrap();
+    let tables = doc
+        .lines()
+        .filter(|l| l.starts_with("| Method | Path | Who |"))
+        .count();
+    assert_eq!(
+        tables, 8,
+        "section 4 and sections 8.1 to 8.7 each have a route table"
+    );
     let app = TestApp::spawn(|_| {}).await;
     let client = reqwest::Client::new();
-    let mut seen = 0;
+    // Rows of section 4's table, counted exactly; the section 8.x tables grow with their tasks.
+    let mut section_4 = 0;
+    let mut in_section_4 = false;
     for line in doc.lines() {
+        if line.starts_with("## ") {
+            in_section_4 = line.starts_with("## 4. ");
+        }
         let cells: Vec<&str> = line.split('|').map(str::trim).collect();
         let [_, method, path, ..] = cells[..] else {
             continue;
         };
-        if !["GET", "POST", "DELETE"].contains(&method) {
+        if !["GET", "POST", "DELETE", "PUT", "PATCH"].contains(&method) {
             continue;
         }
         // `{name}` placeholders become 1.
@@ -674,10 +693,12 @@ async fn documented_routes_exist() {
             !body.contains("no such route"),
             "{method} {concrete}: {body}"
         );
-        seen += 1;
+        if in_section_4 {
+            section_4 += 1;
+        }
     }
-    // Exact: a route added to the router must be added to the table too.
-    assert_eq!(seen, 38, "routes in the table");
+    // Exact: a route added to the section 4 router must be added to its table too.
+    assert_eq!(section_4, 38, "routes in the section 4 table");
 }
 
 /// The final-review fixes that live in page scripts, pinned as text.
@@ -716,8 +737,8 @@ async fn final_review_page_fixes() {
     assert!(bracket.contains("a.href = AB.playerHref(tag);"));
     assert_eq!(
         bracket.matches("tagLink(").count(),
-        4,
-        "defined once; set rows, entrants, champion"
+        5,
+        "defined once; set rows, entrants, champion banner, hero champion"
     );
     assert!(bracket.contains(r#"/^\/events\/(\d+)$/.exec(location.pathname)"#));
 

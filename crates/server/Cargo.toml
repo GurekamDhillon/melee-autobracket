@@ -46,6 +46,9 @@ reqwest.workspace = true
 tempfile = { workspace = true, optional = true }
 tracing.workspace = true
 tracing-subscriber.workspace = true
+hmac.workspace = true
+jsonwebtoken.workspace = true
+ed25519-dalek.workspace = true
 
 [dev-dependencies]
 replay = { workspace = true, features = ["testkit"] }
