@@ -22,6 +22,7 @@ proto.workspace = true
 bracket.workspace = true
 replay.workspace = true
 winprob.workspace = true
+stats_engine.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 serde.workspace = true
@@ -58,6 +59,7 @@ ladder_viewer = { path = "../ladder_viewer" }
 
 [dev-dependencies]
 replay = { workspace = true, features = ["testkit"] }
+stats_engine = { workspace = true, features = ["testkit"] }
 autobracket-server = { path = ".", features = ["testkit"] }
 reqwest.workspace = true
 tower.workspace = true

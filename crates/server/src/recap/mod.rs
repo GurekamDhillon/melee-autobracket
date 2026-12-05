@@ -13,6 +13,36 @@ pub mod worker;
 
 pub use cards::Card;
 
+/// A game's danger as the models pass stores it (`game_models.danger_json`): per side (the
+/// lower port is side 0), `(frame, danger)` points, the share of points at or above the
+/// danger line, and the first highest point.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct StoredDanger {
+    pub lower_port: u8,
+    pub series: [Vec<(i32, f32)>; 2],
+    pub time: [f32; 2],
+    pub peak: [(i32, f32); 2],
+}
+
+/// A game's conversions as the models pass stores them (`game_models.openings_json`).
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct StoredOpenings {
+    pub lower_port: u8,
+    pub openings: Vec<StoredOpening>,
+}
+
+/// One conversion: who attacked, from which frame, the damage it did and what was expected.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct StoredOpening {
+    /// The attacker's side (the lower port is side 0).
+    pub attacker: u8,
+    pub start_frame: i32,
+    pub damage: f32,
+    pub expected: Option<f32>,
+    pub p_kill: Option<f32>,
+    pub kill: bool,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Recap {
     pub share_id: String,
@@ -107,13 +137,14 @@ pub async fn names(
     Ok(out)
 }
 
-/// What a panel of the viewer shows. A set recap has at most five, in this order.
+/// What a panel of the viewer shows. A set recap has at most six, in this order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PanelKind {
     Result,
     Turning,
     Swings,
+    Openings,
     Games,
     Summary,
 }
@@ -126,7 +157,8 @@ pub struct Panel {
 }
 
 /// Groups a recap's cards into the panels the viewer, the table and the share images show.
-/// Result, Turning, Swings (both players' Swing cards), Games (every Game card) and Summary
+/// Result, Turning, Swings (both players' Swing cards), Openings (the Opening cards), Games
+/// (every Game card) and Summary
 /// (the Summary card, then the Fact cards); a kind with no cards gets no panel.
 pub fn panels(cards: &[Card]) -> Vec<Panel> {
     let of = |want: fn(&Card) -> bool| -> Vec<usize> {
@@ -138,6 +170,7 @@ pub fn panels(cards: &[Card]) -> Vec<Panel> {
         (PanelKind::Result, of(|c| matches!(c, Card::Result { .. }))),
         (PanelKind::Turning, of(|c| matches!(c, Card::Turning { .. }))),
         (PanelKind::Swings, of(|c| matches!(c, Card::Swing { .. }))),
+        (PanelKind::Openings, of(|c| matches!(c, Card::Opening { .. }))),
         (PanelKind::Games, of(|c| matches!(c, Card::Game { .. }))),
         (PanelKind::Summary, summary),
     ]

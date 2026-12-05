@@ -39,6 +39,8 @@ pub struct AppState {
     pub trusted: Arc<[Cidr]>,
     /// The identity provider's signing keys (used only with `cfg.identity`).
     pub jwks: Arc<Jwks>,
+    /// The site models loaded at start-up.
+    pub models: Arc<crate::models::ModelStore>,
 }
 
 /// Abort handles of spawned background tasks, so an embedder (e.g. a test) can stop them.

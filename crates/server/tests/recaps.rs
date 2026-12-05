@@ -145,7 +145,7 @@ async fn result_card_always_first() {
         assert_eq!(v, 1);
         assert_eq!(
             cards[0],
-            Card::Result { won, score, opponent: opp, rating_before: before, rating_after: after, set_series: None }
+            Card::Result { won, score, opponent: opp, rating_before: before, rating_after: after, set_series: None, set_danger: None }
         );
         assert!(matches!(cards.last(), Some(Card::Summary { .. })));
     }
@@ -716,7 +716,7 @@ fn panels_group_cards_into_five() {
         delta: 0.2,
     };
     let cards = vec![
-        Card::Result { won: true, score: [2, 0], opponent: 2, rating_before: 1500.0, rating_after: 1520.0, set_series: None },
+        Card::Result { won: true, score: [2, 0], opponent: 2, rating_before: 1500.0, rating_after: 1520.0, set_series: None, set_danger: None },
         Card::Turning { game_no: 1, frame: 60, p_winner: 0.2, stocks_behind: 1, viewer_won_game: true },
         swing(true),
         swing(false),
@@ -1086,6 +1086,7 @@ fn image_fixture(won: bool) -> (Vec<Card>, HashMap<i64, String>) {
             rating_before: before,
             rating_after: after,
             set_series: Some(vec![0.31, 0.42, 0.12]),
+            set_danger: None,
         },
         Card::Turning { game_no: 3, frame: low_f, p_winner: low_p, stocks_behind: 1, viewer_won_game: won },
         Card::Swing { game_no: 3, from_frame: low_f, to_frame: low_f + 1200, by_viewer: true, kind: winprob::SwingKind::Stock, delta: 0.31 },
@@ -1150,7 +1151,7 @@ fn svg_contains_score_and_delta() {
     let svg = image::panel_svg(&ctx(&cards, &names), &recap::panels(&cards)[0], ImageSize::Story);
     assert!(svg.contains("1–2") && svg.contains("−15"), "{svg}");
     let plain = vec![
-        Card::Result { won: true, score: [2, 0], opponent: 2, rating_before: 1500.0, rating_after: 1520.0, set_series: None },
+        Card::Result { won: true, score: [2, 0], opponent: 2, rating_before: 1500.0, rating_after: 1520.0, set_series: None, set_danger: None },
         game_card(1, 0, None),
         game_card(2, 0, None),
         Card::Summary { won: true, score: [2, 0], rating_after: 1520.0, delta: 20.0 },

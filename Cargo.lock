@@ -197,6 +197,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "sqlx",
+ "stats_engine",
  "tempfile",
  "thiserror 2.0.21",
  "tiny-skia",

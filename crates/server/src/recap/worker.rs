@@ -1,13 +1,15 @@
 //! The win% worker: for each counted ladder game with a stored replay it computes the
 //! win-probability series, the decisive moment and the win% swings, stores them in
 //! `game_winprob`, and rebuilds the set's recaps so the cards pick them up. Past games with
-//! a replay on disk are processed by the same loop, which is the backfill.
+//! a replay on disk are processed by the same loop, which is the backfill. A second pass,
+//! [`models_step`], stores the site models' danger and openings per game in `game_models`.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use sqlx::SqliteConnection;
 use tracing::{info, warn};
+use stats_engine::Models;
 use winprob::WinProb;
 
 use crate::db::now_unix;
@@ -26,13 +28,27 @@ const SWING_MIN_DELTA: f32 = 0.08;
 /// Runs until the task is aborted. Without a model nothing is processed: the loop logs once
 /// and ends, and recaps are built without win%.
 pub async fn run(state: AppState, model: Option<Arc<WinProb>>) {
-    let Some(model) = model else {
+    let models = state.models.analysis().clone();
+    let models_on = state.models.analysis_on();
+    if model.is_none() && !models_on {
         warn!("win% worker off: [recaps] model_path is not set or its weights did not load");
         return;
-    };
-    info!(model = %model.model_id(), "win% worker started");
+    }
+    info!(win = model.as_ref().map(|m| m.model_id().to_string()), models = models_on, "recap worker started");
     loop {
-        match step(&state, &model, now_unix()).await {
+        let now = now_unix();
+        let settled = async {
+            let mut n = 0;
+            if let Some(model) = &model {
+                n += step(&state, model, now).await?;
+            }
+            if models_on {
+                n += models_step(&state, &models, now).await?;
+            }
+            Ok::<usize, String>(n)
+        }
+        .await;
+        match settled {
             Ok(0) => tokio::time::sleep(IDLE_SLEEP).await,
             Ok(_) => {}
             Err(e) => {
@@ -104,6 +120,121 @@ pub async fn step(state: &AppState, model: &Arc<WinProb>, now: i64) -> Result<us
         }
     }
     Ok(waiting.len())
+}
+
+/// What one game's site-model pass produced.
+enum ModelsOutcome {
+    Done { ids: String, danger: Option<String>, openings: String },
+    Unusable(String),
+}
+
+/// The second pass: for each waiting counted game with a replay, runs the loaded site models
+/// (`models`: the approved ones) and stores danger and openings in `game_models`. Returns how
+/// many games it settled; each set that gained a result gets its recaps rebuilt. Without a
+/// danger or punish model nothing is processed.
+pub async fn models_step(state: &AppState, models: &Arc<Models>, now: i64) -> Result<usize, String> {
+    let db_err = |e: sqlx::Error| e.to_string();
+    if models.danger.is_none() && models.punish.is_none() {
+        return Ok(0);
+    }
+    let waiting: Vec<(i64, i64, String)> = sqlx::query_as(
+        "SELECT g.id, g.set_id, g.replay_sha256
+         FROM ladder_games g LEFT JOIN game_models m ON m.game_id = g.id
+         WHERE g.state = 'counted' AND m.game_id IS NULL
+         ORDER BY g.id LIMIT ?",
+    )
+    .bind(BATCH)
+    .fetch_all(&state.db)
+    .await
+    .map_err(db_err)?;
+    let mut rebuild: Vec<i64> = Vec::new();
+    for (game_id, set_id, sha) in &waiting {
+        let path = state
+            .cfg
+            .replay_dir
+            .join("ladder")
+            .join(set_id.to_string())
+            .join(format!("{sha}.slp"));
+        let outcome = match tokio::fs::read(&path).await {
+            Err(e) => ModelsOutcome::Unusable(format!("replay file unreadable: {e}")),
+            Ok(bytes) => {
+                let models = models.clone();
+                tokio::task::spawn_blocking(move || analyse_models(&models, &bytes))
+                    .await
+                    .unwrap_or_else(|e| ModelsOutcome::Unusable(format!("analysis panicked: {e}")))
+            }
+        };
+        let done = matches!(outcome, ModelsOutcome::Done { .. });
+        let mut conn = state.db.acquire().await.map_err(db_err)?;
+        store_models(&mut conn, *game_id, outcome, now).await.map_err(db_err)?;
+        if done && !rebuild.contains(set_id) {
+            rebuild.push(*set_id);
+        }
+    }
+    for set_id in rebuild {
+        let mut conn = state.db.acquire().await.map_err(db_err)?;
+        if let Err(e) = super::build_set_recaps(&mut conn, set_id, now).await {
+            warn!(set = set_id, error = %detail(&e), "models pass: rebuilding recaps failed");
+        }
+    }
+    Ok(waiting.len())
+}
+
+fn analyse_models(models: &Models, bytes: &[u8]) -> ModelsOutcome {
+    let g = match stats_engine::analyse(models, bytes) {
+        Ok(g) => g,
+        Err(e) => return ModelsOutcome::Unusable(format!("analyse: {e}")),
+    };
+    let danger = match (&g.danger, &g.danger_time, &g.danger_peak) {
+        (Some(d), Some(t), Some(p)) => Some(json(&super::StoredDanger {
+            lower_port: g.lower_port,
+            series: d.clone(),
+            time: *t,
+            peak: *p,
+        })),
+        _ => None,
+    };
+    let openings: Vec<super::StoredOpening> = g
+        .openings
+        .iter()
+        .map(|o| super::StoredOpening {
+            attacker: u8::try_from(o.conv.attacker).unwrap_or(0),
+            start_frame: o.conv.start_frame,
+            damage: o.conv.damage(),
+            expected: o.expected,
+            p_kill: o.p_kill,
+            kill: o.conv.did_kill,
+        })
+        .collect();
+    let openings = super::StoredOpenings { lower_port: g.lower_port, openings };
+    ModelsOutcome::Done { ids: json(&g.ids), danger, openings: json(&openings) }
+}
+
+async fn store_models(
+    conn: &mut SqliteConnection,
+    game_id: i64,
+    outcome: ModelsOutcome,
+    now: i64,
+) -> Result<(), sqlx::Error> {
+    let (state, reason, ids, danger, openings) = match outcome {
+        ModelsOutcome::Done { ids, danger, openings } => ("done", None, Some(ids), danger, Some(openings)),
+        ModelsOutcome::Unusable(reason) => ("unusable", Some(reason), None, None, None),
+    };
+    sqlx::query(
+        "INSERT INTO game_models (game_id, state, reason, ids_json, danger_json, openings_json, at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (game_id) DO NOTHING",
+    )
+    .bind(game_id)
+    .bind(state)
+    .bind(reason)
+    .bind(ids)
+    .bind(danger)
+    .bind(openings)
+    .bind(now)
+    .execute(conn)
+    .await?;
+    Ok(())
 }
 
 /// The CPU part: parse, series, moment, swings. A game with no usable winner port gets a

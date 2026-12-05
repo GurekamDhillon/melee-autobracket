@@ -92,6 +92,31 @@ pub struct Config {
     /// Win probability for recaps (docs/ladder.md).
     #[serde(default)]
     pub recaps: RecapsConfig,
+    /// The site models served to the pages (`/models/`) and used by the recap worker.
+    #[serde(default)]
+    pub models: ModelsConfig,
+}
+
+/// The `[models]` table.
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct ModelsConfig {
+    /// Where `danger.bin`, `punish.bin` and `habits_pop.json` are read from at start-up.
+    pub dir: Option<PathBuf>,
+    /// The model ids (12 lowercase hex digits; a table's `version`) the owner approved. Only
+    /// these are served or used.
+    pub approved: Vec<String>,
+    /// Serves and uses models that are not approved. For local development and screenshots
+    /// only: refused unless `bind` is a loopback address.
+    pub serve_unapproved_locally: bool,
+}
+
+/// Whether `bind` (`host:port`) names this machine only.
+fn bind_is_loopback(bind: &str) -> bool {
+    if let Ok(a) = bind.parse::<std::net::SocketAddr>() {
+        return a.ip().is_loopback();
+    }
+    bind.rsplit_once(':').is_some_and(|(host, _)| host.eq_ignore_ascii_case("localhost"))
 }
 
 /// The `[recaps]` table.
@@ -368,6 +393,7 @@ impl Config {
             site: SiteConfig::default(),
             ladder: None,
             recaps: RecapsConfig::default(),
+            models: ModelsConfig::default(),
         }
     }
 
@@ -385,6 +411,14 @@ impl Config {
 
     /// Rejects values the server cannot run with, naming the offending field.
     pub fn validate(&self) -> anyhow::Result<()> {
+        if self.models.serve_unapproved_locally && !bind_is_loopback(&self.bind) {
+            bail!("models.serve_unapproved_locally needs a loopback bind (127.0.0.1 or [::1]), not {:?}", self.bind);
+        }
+        if let Some(bad) = self.models.approved.iter().find(|id| {
+            id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.' || b == b'_')
+        }) {
+            bail!("models.approved: {bad:?} is not a model id");
+        }
         if let Some(l) = &self.ladder {
             l.validate()?;
             if l.members_only && self.identity.is_none() {

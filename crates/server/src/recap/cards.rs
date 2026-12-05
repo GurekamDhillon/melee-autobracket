@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use sqlx::SqliteConnection;
 use winprob::{Moment, Series, Swing, SwingKind};
 
+use super::{StoredDanger, StoredOpening, StoredOpenings};
+
 /// One card. Everything is oriented to the viewer: pairs are `[viewer, opponent]`, and
 /// `winner_side` is 0 when the viewer won the game, 1 when the opponent did.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -18,6 +20,10 @@ pub enum Card {
         /// The viewer's lowest win probability in each counted game that has a chart, in game
         /// order. `None` when no game has one.
         set_series: Option<Vec<f32>>,
+        /// The viewer's peak danger in each counted game the danger model charted, in game
+        /// order. `None` without any. Recaps stored before the models pass lack it.
+        #[serde(default)]
+        set_danger: Option<Vec<f32>>,
     },
     Turning {
         game_no: i64,
@@ -34,6 +40,16 @@ pub enum Card {
         by_viewer: bool,
         kind: SwingKind,
         delta: f32,
+    },
+    /// One of the viewer's conversions as the attacker, against what the punish model
+    /// expected: their best and their worst by `damage - expected`.
+    Opening {
+        game_no: i64,
+        frame: i32,
+        damage: f32,
+        expected: f32,
+        kill: bool,
+        best: bool,
     },
     Game {
         game_no: i64,
@@ -80,6 +96,9 @@ struct Row {
     moment_json: Option<String>,
     swings_json: Option<String>,
     wstate: Option<String>,
+    mstate: Option<String>,
+    danger_json: Option<String>,
+    openings_json: Option<String>,
 }
 
 struct GameRow {
@@ -96,6 +115,11 @@ struct GameRow {
     moment: Option<Moment>,
     /// `(by_viewer, swing)` in frame order.
     swings: Vec<(bool, Swing)>,
+    /// The viewer's peak danger, from the models pass.
+    peak_danger: Option<f32>,
+    /// `(frame, damage, expected, kill)` of the viewer's conversions as the attacker that the
+    /// punish model valued.
+    openings: Vec<(i32, f32, f32, bool)>,
 }
 
 /// The cards for `viewer`'s side of the set, or `None` if the set is not a finished two-player
@@ -135,8 +159,10 @@ pub(super) async fn set_cards(
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT g.game_no, g.state, g.stage, g.char_a, g.char_b, g.stocks_a, g.stocks_b,
                 g.damage_a, g.damage_b, g.winner_side, g.last_frame, g.port_a, g.port_b,
-                w.series_json, w.moment_json, w.swings_json, w.state AS wstate
+                w.series_json, w.moment_json, w.swings_json, w.state AS wstate,
+                m.state AS mstate, m.danger_json, m.openings_json
          FROM ladder_games g LEFT JOIN game_winprob w ON w.game_id = g.id
+                             LEFT JOIN game_models m ON m.game_id = g.id
          WHERE g.set_id = ? AND g.state <> 'pending'
          ORDER BY g.game_no, g.id",
     )
@@ -149,6 +175,32 @@ pub(super) async fn set_cards(
         let (viewer_port, state, wstate) = (if viewer_is_a { r.port_a } else { r.port_b }, r.state, r.wstate);
         let (series, moment) = (r.series_json, r.moment_json);
         let swings_json = r.swings_json;
+        let models_ok = state == "counted" && r.mstate.as_deref() == Some("done");
+        // The viewer's side in the stored data: the lower port is side 0.
+        let side_of = |lower: u8| viewer_port.map(|p| usize::from(i64::from(lower) != p));
+        let peak_danger = r
+            .danger_json
+            .filter(|_| models_ok)
+            .and_then(|j| serde_json::from_str::<StoredDanger>(&j).ok())
+            .and_then(|d| side_of(d.lower_port).map(|s| d.peak[s].1))
+            .filter(|p| p.is_finite());
+        let openings: Vec<(i32, f32, f32, bool)> = r
+            .openings_json
+            .filter(|_| models_ok)
+            .and_then(|j| serde_json::from_str::<StoredOpenings>(&j).ok())
+            .map(|o| match side_of(o.lower_port) {
+                Some(side) => o
+                    .openings
+                    .iter()
+                    .filter(|c: &&StoredOpening| usize::from(c.attacker) == side)
+                    .filter_map(|c| {
+                        let e = c.expected?;
+                        (c.damage.is_finite() && e.is_finite()).then_some((c.start_frame, c.damage, e, c.kill))
+                    })
+                    .collect(),
+                None => Vec::new(),
+            })
+            .unwrap_or_default();
         let usable = state == "counted" && wstate.as_deref() == Some("done");
         let series: Option<Series> =
             series.filter(|_| usable).and_then(|j| serde_json::from_str(&j).ok());
@@ -186,6 +238,8 @@ pub(super) async fn set_cards(
             series: oriented,
             moment,
             swings,
+            peak_danger,
+            openings,
         });
     }
 
@@ -195,6 +249,8 @@ pub(super) async fn set_cards(
         .filter_map(|s| s.iter().map(|&(_, p)| p).min_by(f32::total_cmp))
         .collect();
 
+    let set_danger: Vec<f32> = games.iter().filter_map(|g| g.peak_danger).collect();
+
     let mut cards = vec![Card::Result {
         won,
         score,
@@ -202,6 +258,7 @@ pub(super) async fn set_cards(
         rating_before,
         rating_after,
         set_series: (!set_series.is_empty()).then_some(set_series),
+        set_danger: (!set_danger.is_empty()).then_some(set_danger),
     }];
 
     // The viewer's lowest point in a game they won.
@@ -241,6 +298,22 @@ pub(super) async fn set_cards(
         }
     }
 
+    // The viewer's best and worst conversions against what the punish model expected.
+    let valued: Vec<(i64, i32, f32, f32, bool)> = games
+        .iter()
+        .flat_map(|g| g.openings.iter().map(move |&(f, d, e, k)| (g.game_no, f, d, e, k)))
+        .collect();
+    let gap = |o: &(i64, i32, f32, f32, bool)| o.2 - o.3;
+    let best = valued.iter().max_by(|x, y| gap(x).total_cmp(&gap(y)));
+    let worst = valued.iter().min_by(|x, y| gap(x).total_cmp(&gap(y)));
+    if let Some(b) = best {
+        let (game_no, frame, damage, expected, kill) = *b;
+        cards.push(Card::Opening { game_no, frame, damage, expected, kill, best: true });
+        if let Some(&(game_no, frame, damage, expected, kill)) = worst.filter(|w| gap(w) < gap(b)) {
+            cards.push(Card::Opening { game_no, frame, damage, expected, kill, best: false });
+        }
+    }
+
     for g in &games {
         cards.push(Card::Game {
             game_no: g.game_no,
@@ -264,7 +337,16 @@ pub(super) async fn set_cards(
             value: format!("{}:{:02}", secs / 60, secs % 60),
         });
     }
-    if cards.iter().filter(|c| matches!(c, Card::Fact { .. })).count() < 2 {
+    let facts = |cards: &[Card]| cards.iter().filter(|c| matches!(c, Card::Fact { .. })).count();
+    let expected_sum: f32 = valued.iter().map(|o| o.3).sum();
+    if facts(&cards) < 2 && expected_sum > 0.0 {
+        let over = valued.iter().map(|o| o.2).sum::<f32>() / expected_sum - 1.0;
+        cards.push(Card::Fact {
+            label: "Openings vs expected".into(),
+            value: format!("{:+.0}%", over * 100.0),
+        });
+    }
+    if facts(&cards) < 2 {
         if let Some(d) = counted()
             .filter(|g| g.winner == Some(0))
             .filter_map(|g| g.damage[0])

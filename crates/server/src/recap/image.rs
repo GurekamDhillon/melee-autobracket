@@ -593,6 +593,7 @@ pub fn panel_svg(ctx: &ImageCtx, panel: &Panel, size: ImageSize) -> String {
         PanelKind::Result => result_panel(ctx, &cards, &mut s, story, &seg),
         PanelKind::Turning => turning_panel(ctx, &cards, &mut s, story),
         PanelKind::Swings => swings_panel(ctx, &cards, &mut s, story),
+        PanelKind::Openings => openings_panel(ctx, &cards, &mut s, story),
         PanelKind::Games => games_panel(ctx, &cards, &mut s, story),
         PanelKind::Summary => summary_panel(ctx, &cards, &mut s, story),
     };
@@ -895,6 +896,31 @@ fn turning_panel(ctx: &ImageCtx, cards: &[&Card], s: &mut Svg, story: bool) -> O
         );
     }
     Some(bottom_credit(s, story))
+}
+
+/// Openings: the viewer's best and worst conversion, the damage it did against what was expected.
+fn openings_panel(_ctx: &ImageCtx, cards: &[&Card], s: &mut Svg, story: bool) -> Option<Credit> {
+    let m = margin(story);
+    let iw = s.w - 2.0 * m;
+    let label_y = if story { 215.0 } else { 140.0 };
+    s.text(LABEL, if story { 30.0 } else { 22.0 }, m, label_y, MUTED, Anchor::Start, "Openings");
+    let (top, step, lsize, bsize) = if story { (300.0, 330.0, 30.0, 150.0) } else { (205.0, 170.0, 20.0, 90.0) };
+    for (i, c) in cards.iter().enumerate() {
+        let Card::Opening { game_no, frame, damage, expected, kill, best } = c else { continue };
+        let y = top + i as f32 * step;
+        let head = format!(
+            "{} \u{b7} G{game_no} \u{b7} {}{}",
+            if *best { "Best" } else { "Worst" },
+            clock(*frame),
+            if *kill { " \u{b7} Kill" } else { "" }
+        );
+        s.text(LABEL, lsize, m, y, MUTED, Anchor::Start, &LABEL.clip(lsize, &head, iw));
+        let big = format!("{:.0}% vs {:.0}%", damage, expected);
+        let size = DISP.fit(bsize, &big, iw);
+        let fill = if *best { ACCENT } else { TEXT };
+        s.text(DISP, size, m - 4.0, y + bsize * 0.95, fill, Anchor::Start, &big);
+    }
+    None
 }
 
 /// Swings: the viewer's biggest gain and the opponent's, each as the viewer's change.

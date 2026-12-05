@@ -31,6 +31,7 @@ pub mod lifecycle;
 pub mod link;
 pub mod live;
 pub mod logging;
+pub mod models;
 pub mod net;
 pub mod recap;
 pub mod resim;
@@ -83,6 +84,7 @@ pub async fn build_app(cfg: Config, resim: Arc<dyn Resim>) -> anyhow::Result<(Ro
         .finish()
         .context("invalid rate limit: rate_per_sec and rate_burst must be positive")?;
 
+    let models = models::ModelStore::load(&cfg.models);
     let state = AppState {
         cfg: Arc::new(cfg),
         db,
@@ -97,6 +99,7 @@ pub async fn build_app(cfg: Config, resim: Arc<dyn Resim>) -> anyhow::Result<(Ro
         hook_seen: Arc::default(),
         trusted,
         jwks: Arc::new(jwks::Jwks::new().context("building the JWKS client")?),
+        models: Arc::new(models),
     };
 
     if state.cfg.worker_enabled {
@@ -113,7 +116,7 @@ pub async fn build_app(cfg: Config, resim: Arc<dyn Resim>) -> anyhow::Result<(Ro
         state.tasks.add(worker.abort_handle());
     }
     ladder::start(&state);
-    if state.cfg.ladder.is_some() && state.cfg.recaps.model_path.is_some() {
+    if state.cfg.ladder.is_some() && (state.cfg.recaps.model_path.is_some() || state.models.analysis_on()) {
         let model = state.cfg.recaps.model_path.as_deref().and_then(|path| {
             winprob::WinProb::load(path)
                 .map(Arc::new)

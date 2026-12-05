@@ -28,6 +28,8 @@ pub fn router() -> Router<AppState> {
         .route("/ladder/api/leaderboard", get(leaderboard))
         .route("/ladder/api/players/{id}", get(player))
         .route("/ladder/api/sets/{id}", get(set))
+        .route("/ladder/api/sets/{id}/frames/{game_no}", get(frames))
+        .route("/ladder/api/models", get(models))
         .route("/ladder/api/on", get(on))
         .route("/ladder/api/me", get(me))
         .route("/ladder/api/link", post(link))
@@ -60,6 +62,58 @@ fn cfg(state: &AppState) -> Result<&super::LadderConfig, ApiError> {
 async fn page_if(State(state): State<AppState>, name: &'static str) -> Result<Response, ApiError> {
     cfg(&state)?;
     Ok(page(name))
+}
+
+/// `GET /ladder/api/models`: the id of each site model the pages may fetch from `/models/`
+/// (`null` for one that is not loaded or not approved).
+async fn models(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    cfg(&state)?;
+    let ids = state.models.servable_ids();
+    Ok(Json(json!({
+        "danger": ids.get("danger"),
+        "punish": ids.get("punish"),
+        "habits": ids.get("habits"),
+    })))
+}
+
+/// `GET /ladder/api/sets/{id}/frames/{game_no}`: the counted game's frames as the engine's
+/// blob (`stats_engine::blob`), for the page's worker. Public: no names or codes are in it.
+/// Only for a finished set (not void or disputed); 404 for anything else, and for a replay the
+/// engine cannot read. Cached for a day.
+async fn frames(
+    State(state): State<AppState>,
+    Path((id, game_no)): Path<(i64, i64)>,
+) -> Result<Response, ApiError> {
+    cfg(&state)?;
+    let not_found = || ApiError::new(StatusCode::NOT_FOUND, "no such game");
+    let sha: Option<String> = sqlx::query_scalar(
+        "SELECT g.replay_sha256 FROM ladder_games g JOIN ladder_sets s ON s.id = g.set_id
+         WHERE s.id = ? AND s.state = 'done' AND g.state = 'counted' AND g.game_no = ?
+         ORDER BY g.id LIMIT 1",
+    )
+    .bind(id)
+    .bind(game_no)
+    .fetch_optional(&state.db)
+    .await?;
+    let sha = sha.ok_or_else(not_found)?;
+    let path = state.cfg.replay_dir.join("ladder").join(id.to_string()).join(format!("{sha}.slp"));
+    let bytes = tokio::fs::read(&path).await.map_err(|_| not_found())?;
+    let blob = tokio::task::spawn_blocking(move || {
+        replay::frames(&bytes).ok().map(|f| stats_engine::blob::to_blob(&f))
+    })
+    .await
+    .ok()
+    .flatten()
+    .ok_or_else(not_found)?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/octet-stream"),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        blob,
+    )
+        .into_response())
 }
 
 /// `GET /ladder/api/on`: 204 while a ladder is configured (404 otherwise, like every route

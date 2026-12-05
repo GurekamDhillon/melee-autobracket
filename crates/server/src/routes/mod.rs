@@ -19,6 +19,7 @@ pub(crate) mod hooks;
 mod links;
 mod live;
 mod me;
+mod models;
 pub(crate) mod overlay;
 mod players;
 mod quarantine;
@@ -43,6 +44,7 @@ pub fn router() -> Router<AppState> {
         .route("/players/{tag}", get(view::player))
         .route("/assets/fonts/{file}", get(view::font))
         .route("/moonwalk", get(view::moonwalk))
+        .route("/models/{file}", get(models::file))
         // The same bytes as /assets/stats_engine.wasm, for tabs and pages cached before the fold.
         .route("/assets/moonwalk.wasm", get(view::stats_engine_wasm).layer(wasm_compression()))
         .route("/l/", get(links::twin))
