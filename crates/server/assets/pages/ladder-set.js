@@ -2,7 +2,7 @@
 // signed-in player's side when they played it), then every game with whether it counted, and
 // each player's rating change and recap.
 (function () {
-  const { el, getJson, setNotice, charName, stageName } = AB;
+  const { el, getJson, setNotice, charName, stageName, art, creditIfArt } = AB;
   const $ = (id) => document.getElementById(id);
   const id = location.pathname.split("/").pop();
   const minus = "−";
@@ -32,6 +32,8 @@
     const b = el("div", "ld-box");
     const head = el("div", "ld-row");
     const who = el("span", "ld-who");
+    const icon = art(p.main, "stock");
+    if (icon) who.append(icon);
     who.append(playerLink(p));
     head.append(who);
     if (won) head.append(el("span", "badge-w", "W"));
@@ -60,8 +62,11 @@
     const stocks = g.stocks_a === null || g.stocks_b === null ? dash : g.stocks_a + dash + g.stocks_b;
     const state = el("td", "q", GAME_STATE[g.state] || g.state);
     if (g.reason) state.append(" ", el("span", "ld-chip", g.reason));
+    const chars = el("td", "q wide", charName(g.char_a) + " · " + charName(g.char_b));
+    const ia = art([g.char_a, g.costume_a], "stock"), ib = art([g.char_b, g.costume_b], "stock");
+    if (ia && ib) chars.replaceChildren(ia, charName(g.char_a) + " · ", ib, charName(g.char_b));
     tr.append(el("td", "n", g.game_no ? String(g.game_no) : dash), el("td", null, stageName(g.stage)),
-      el("td", "q wide", charName(g.char_a) + " · " + charName(g.char_b)), el("td", "ld-who", who),
+      chars, el("td", "ld-who", who),
       el("td", "n", stocks), state, el("td", "q wide", seen));
     return tr;
   }
@@ -111,6 +116,19 @@
       $("ld-side").append(go);
     }
     $("ld-side").append(playerBox(you, s.winner === you.account_id), playerBox(them, s.winner === them.account_id));
+    // The hero: both players' portraits beside the result.
+    const pa = art(you.main, "css"), pb = art(them.main, "css");
+    if (pa || pb) {
+      const hero = el("div", "ab-hero");
+      for (const [pic, p] of [[pa, you], [pb, them]]) {
+        const fig = el("div", "ab-hero-side" + (s.winner === p.account_id ? " ab-won" : ""));
+        if (pic) fig.append(pic);
+        fig.append(el("span", "t-label", p.name));
+        hero.append(fig);
+      }
+      document.querySelector(".ld-head").before(hero);
+    }
+    creditIfArt($("main"));
     $("main").removeAttribute("aria-busy");
   }).catch((e) => setNotice("status", "Error " + (e.status || "–")));
 })();

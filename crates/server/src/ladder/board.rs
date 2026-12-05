@@ -29,6 +29,9 @@ pub struct Row {
     pub trend: Vec<f64>,
     /// The rating change from the player's last rated set this season.
     pub delta: Option<f64>,
+    /// `[character, costume]` the player played most this season (external id), once any game
+    /// counted.
+    pub main: Option<[i64; 2]>,
 }
 
 /// The shown rows and how many players the season has.
@@ -70,6 +73,7 @@ async fn ranked(
                 last10: [0, 0],
                 trend: Vec::new(),
                 delta: None,
+                main: None,
             }
         })
         .collect();

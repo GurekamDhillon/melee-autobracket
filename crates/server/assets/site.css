@@ -1184,6 +1184,8 @@ a.tag:hover, a.tag:focus-visible, a.champ-tag:hover, a.champ-tag:focus-visible {
   font-variant-ligatures: none;
 }
 .ld-field input:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.ld-field input:disabled, .ld-field .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.ld-err { margin-top: 10px; color: var(--danger); border-color: var(--danger); }
 .ld-spec { font: 400 13px var(--f-mono); font-variant-ligatures: none; margin-top: 8px; overflow-wrap: anywhere; color: var(--c-text); }
 
 @media (min-width: 1024px) and (max-width: 1279px) {
@@ -1354,4 +1356,32 @@ a.tag:hover, a.tag:focus-visible, a.champ-tag:hover, a.champ-tag:focus-visible {
   .ld-offair-word { font-size: 44px; }
   .ld-champ-name { font-size: 30px; }
   .ld-bracket-panel { padding: 12px 10px 2px; }
+}
+
+/* ---- character art (only with a server-configured art pack; see site.js AB.art) ---- */
+img.ab-stock {
+  width: 1.25em;
+  height: 1.25em;
+  object-fit: contain;
+  vertical-align: -0.25em;
+  margin-right: 0.4em;
+}
+img.ab-stock-big { width: 0.8em; height: 0.8em; vertical-align: -0.05em; }
+.ab-hero { display: flex; gap: 12px; margin-bottom: 16px; }
+.ab-hero-side {
+  position: relative;
+  flex: 0 1 200px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  opacity: 0.72;
+}
+.ab-hero-side.ab-won { opacity: 1; }
+img.ab-css { display: block; width: 100%; max-width: 200px; height: auto; aspect-ratio: 136 / 188; object-fit: contain; }
+.ab-credit { margin: 16px 0 0; font: 500 12px/1.4 var(--f-mono); color: var(--c-muted); }
+.ab-credit a { color: inherit; }
+@media (max-width: 640px) {
+  .ab-hero-side { flex-basis: 140px; }
+  img.ab-css { max-width: 140px; }
 }

@@ -15,5 +15,33 @@
     $("score").textContent = s.wins[0] + " " + dash + " " + s.wins[1];
     const now = s.state === "active" ? "Game " + (s.wins[0] + s.wins[1] + 1) : STATE[s.state] || s.state;
     $("sub").textContent = [now, "Bo" + s.best_of, s.season].filter(Boolean).join(" · ");
+    // Portraits beside the names, with a pack only (and the art's credit under the bug).
+    portrait("pic-me", s.me.main, true);
+    portrait("pic-opp", s.opponent.main, false);
+    const shown = !!document.querySelector("#bug img.ab-css");
+    const credit = $("art-credit");
+    if (shown && !credit) {
+      const c = AB.artCredit("ov-credit ov-art-credit");
+      c.id = "art-credit";
+      $("bug").append(c);
+    } else if (!shown && credit) credit.remove();
   });
+
+  // The portrait slot `id` (made on first use, at the side's outer end) shows `main`'s.
+  function portrait(id, main, first) {
+    const img = AB.art(main, "css", "ov-pic");
+    const old = $(id);
+    if (!img) {
+      if (old) old.remove();
+      return;
+    }
+    if (old && old.getAttribute("src") === img.getAttribute("src")) return;
+    img.id = id;
+    if (old) old.replaceWith(img);
+    else {
+      const side = $(first ? "name-me" : "name-opp").parentElement;
+      if (first) side.prepend(img);
+      else side.append(img);
+    }
+  }
 })();

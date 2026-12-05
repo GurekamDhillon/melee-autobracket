@@ -45,6 +45,17 @@ impl TestApp {
     }
 
     pub async fn spawn_with(edit: impl FnOnce(&mut Config), resim: Arc<dyn Resim>) -> Self {
+        Self::spawn_wrapped(edit, resim, |app, _| app).await
+    }
+
+    /// As [`TestApp::spawn_with`], with `wrap` applied to the server's router before it is
+    /// served (an example's extra routes and middleware). The server listens on `cfg.bind`
+    /// (`127.0.0.1:0` unless `edit` sets a port).
+    pub async fn spawn_wrapped(
+        edit: impl FnOnce(&mut Config),
+        resim: Arc<dyn Resim>,
+        wrap: impl FnOnce(axum::Router, &AppState) -> axum::Router,
+    ) -> Self {
         let dir = TempDir::new().expect("create temp dir");
         let to = SigningKey::generate(&mut OsRng);
         let mut cfg = Config::new(vec![hex::encode(to.verifying_key().to_bytes())]);
@@ -58,6 +69,7 @@ impl TestApp {
         edit(&mut cfg);
 
         let (app, state) = build_app(cfg, resim).await.expect("build app");
+        let app = wrap(app, &state);
         let listener = tokio::net::TcpListener::bind(state.cfg.bind.as_str())
             .await
             .expect("bind");
@@ -413,6 +425,36 @@ impl WebClient {
     }
 }
 
+/// Signs ID tokens with the fake identity provider's `t1` key: what a local demo needs to
+/// present a user the way the auth proxy would (see [`TestApp::spawn_identity_wrapped`]).
+#[derive(Clone)]
+pub struct WebSigner {
+    t1: SigningKey,
+}
+
+impl WebSigner {
+    /// The headers the auth proxy adds for `sub` (no groups): `X-Auth-Request-User`,
+    /// `X-Id-Token: Bearer <jwt>` (valid for an hour) and `X-Autobracket-Proxy`.
+    pub fn headers(&self, sub: &str) -> Vec<(&'static str, String)> {
+        let now = now_unix();
+        let claims = json!({
+            "iss": TEST_ISSUER,
+            "aud": [TEST_CLIENT_ID, "p1"],
+            "sub": sub,
+            "iat": now,
+            "exp": now + 3600,
+            "auth_time": now - 60,
+            "groups": Vec::<String>::new(),
+            "amr": ["user"],
+        });
+        vec![
+            ("x-auth-request-user", sub.to_owned()),
+            ("x-id-token", format!("Bearer {}", jwt("EdDSA", "t1", &claims, Some(&self.t1)))),
+            ("x-autobracket-proxy", TEST_PROXY_SECRET.to_owned()),
+        ]
+    }
+}
+
 /// The public JWK of an Ed25519 key.
 fn ed25519_jwk(kid: &str, key: &SigningKey) -> Value {
     json!({
@@ -449,6 +491,16 @@ impl TestApp {
     /// `trusted_proxies = ["127.0.0.1/32"]` and hook keys `k-idp`, `k-token`, `k-events`.
     /// `edit` runs last.
     pub async fn spawn_identity(edit: impl FnOnce(&mut Config)) -> Self {
+        Self::spawn_identity_wrapped(edit, |app, _, _| app).await
+    }
+
+    /// As [`TestApp::spawn_identity`], with `wrap` applied to the server's router before it is
+    /// served. `wrap` gets a [`WebSigner`] for the fake identity provider, so a local demo can
+    /// present a user the way the auth proxy would.
+    pub async fn spawn_identity_wrapped(
+        edit: impl FnOnce(&mut Config),
+        wrap: impl FnOnce(axum::Router, &AppState, WebSigner) -> axum::Router,
+    ) -> Self {
         let t1 = SigningKey::generate(&mut OsRng);
         let t2 = SigningKey::generate(&mut OsRng);
         let keys = Arc::new(Mutex::new(vec![ed25519_jwk("t1", &t1)]));
@@ -472,7 +524,8 @@ impl TestApp {
             axum::serve(listener, router).await.expect("JWKS server");
         });
 
-        let mut app = Self::spawn(move |cfg| {
+        let signer = WebSigner { t1: t1.clone() };
+        let mut app = Self::spawn_wrapped(move |cfg| {
             cfg.trusted_proxies = vec!["127.0.0.1/32".into()];
             cfg.identity = Some(IdentityConfig {
                 public_origin: TEST_ORIGIN.into(),
@@ -495,7 +548,7 @@ impl TestApp {
                 },
             });
             edit(cfg);
-        })
+        }, Arc::new(NoResim), move |app, state| wrap(app, state, signer))
         .await;
         app.state.tasks.add(server.abort_handle());
         app.identity = Some(IdentityKit {

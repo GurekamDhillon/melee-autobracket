@@ -1,7 +1,7 @@
 // The ladder leaderboard: /ladder. Rated players by conservative rating (provisional ones after),
 // with each one's last ten sets and rating trend; the signed-in player's row is raised.
 (function () {
-  const { el, getJson, setNotice, spark } = AB;
+  const { el, getJson, setNotice, spark, art, creditIfArt } = AB;
   const $ = (id) => document.getElementById(id);
   const minus = "−";
   const signed = (n) => (n > 0 ? "+" : n < 0 ? minus : "±") + Math.abs(n);
@@ -27,6 +27,8 @@
     const tr = el("tr", isMe ? "me" : null);
     tr.append(el("td", "n ld-rank", String(rank)));
     const who = el("td", "ld-who");
+    const icon = art(p.main, "stock");
+    if (icon) who.append(icon);
     who.append(playerLink(p, isMe ? "You" : p.name));
     if (p.provisional) who.append(" ", el("span", "ld-chip", "Provisional"));
     tr.append(who);
@@ -74,8 +76,12 @@
       const [w, l] = aWon ? [s.a, s.b] : [s.b, s.a];
       const tr = el("tr");
       const who = el("td", "ld-win");
+      const wi = art(w.main, "stock");
+      if (wi) who.append(wi);
       who.append(playerLink(w));
       const vs = el("td", "ld-lose");
+      const li = art(l.main, "stock");
+      if (li) vs.append(li);
       vs.append(playerLink(l));
       const score = el("td", "n r");
       const a = el("a", null, Math.max(...s.wins) + "–" + Math.min(...s.wins));
@@ -120,6 +126,7 @@
     if (mine) side.append(youBox(mine[0], mine[1]));
     if (data.recent && data.recent.length) side.append(recentBox(data.recent));
     if (!side.firstChild) $("ld-stage").classList.add("ld-full");
+    creditIfArt($("main"));
     $("main").removeAttribute("aria-busy");
   }).catch((e) => setNotice("status", "Error " + (e.status || "–")));
 })();

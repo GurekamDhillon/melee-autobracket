@@ -34,6 +34,25 @@
     void host.offsetWidth;
     if (step > 0) host.classList.add("in-next");
     $("credit").hidden = !P.hasWinProb();
+    heroes();
+  }
+
+  // Both players' portraits over the panel (viewer first) and the art's credit, with a pack only.
+  function heroes() {
+    const old = $("ov-hero");
+    if (old) old.remove();
+    const oldCredit = $("art-credit");
+    if (oldCredit) oldCredit.remove();
+    const m = Array.isArray(R.mains) ? R.mains : [];
+    const pics = [AB.art(m[0], "css", "ov-pic"), AB.art(m[1], "css", "ov-pic")].filter(Boolean);
+    if (!pics.length) return;
+    const hero = AB.el("div", "ov-hero");
+    hero.id = "ov-hero";
+    hero.append(...pics);
+    $("bars").after(hero);
+    const c = AB.artCredit("ov-credit ov-art-credit");
+    c.id = "art-credit";
+    $("card").append(c);
   }
 
   function stop() {

@@ -1,0 +1,187 @@
+//! Character art from a private art pack (docs/superpowers/specs/2026-12-04-moonwalk-design.md,
+//! "Character art slots"): `<dir>/<internal char id>/<costume>/{css,stock}.png` beside
+//! `<dir>/manifest.json`. The pack is never part of this repo; `[art] dir` points at it. Without
+//! it every page is as it was: no art, no `/art/` route, the same policy.
+//!
+//! With a pack, the ladder's pages and overlays carry the manifest in a JSON data block
+//! (`#ab-art`, read by `site.js`), their policy's `img-src` gains `'self'`, and `/art/…` serves
+//! the pictures.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
+
+use axum::extract::{Path as UrlPath, State};
+use axum::http::{header, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use serde::Deserialize;
+
+use crate::routes::ApiError;
+use crate::state::AppState;
+
+/// The `[art]` table.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ArtConfig {
+    /// The pack: the folder holding `manifest.json`, or its parent when that holds `art/`.
+    pub dir: PathBuf,
+}
+
+impl ArtConfig {
+    /// The folder `manifest.json` is in.
+    pub fn root(&self) -> PathBuf {
+        if !self.dir.join("manifest.json").is_file() && self.dir.join("art").join("manifest.json").is_file() {
+            return self.dir.join("art");
+        }
+        self.dir.clone()
+    }
+}
+
+/// Where the art's credit links (the spec's approved credit). It rides in the manifest block, so
+/// a page without a pack holds no external address.
+pub const CREDIT_URL: &str = "https://github.com/AeonSSB/Melee-CSProject";
+
+/// How long a picture may be cached: a day. A rebuilt pack shows within a day.
+pub const ART_CACHE: &str = "public, max-age=86400";
+
+/// Each pack's manifest as the pages carry it (re-serialised, so only its known fields), by
+/// folder; read once.
+static MANIFESTS: LazyLock<Mutex<HashMap<PathBuf, Option<Arc<str>>>>> = LazyLock::new(Default::default);
+
+#[derive(Deserialize, serde::Serialize)]
+struct Manifest {
+    version: u32,
+    chars: HashMap<String, Char>,
+}
+
+#[derive(Deserialize, serde::Serialize)]
+struct Char {
+    costumes: Vec<u8>,
+}
+
+/// The manifest of the pack at `root` as JSON (`{"version":1,"chars":{"<id>":{"costumes":[…]}},
+/// "credit_url":"…"}`),
+/// or `None` when it is missing or unreadable (then the pages show no art).
+fn manifest(root: &Path) -> Option<Arc<str>> {
+    let mut cache = MANIFESTS.lock().unwrap_or_else(|e| e.into_inner());
+    cache
+        .entry(root.to_owned())
+        .or_insert_with(|| {
+            let text = std::fs::read_to_string(root.join("manifest.json")).ok()?;
+            let m: Manifest = match serde_json::from_str(&text) {
+                Ok(m) => m,
+                Err(e) => {
+                    tracing::warn!(error = %e, "the art pack's manifest.json is unreadable; no art");
+                    return None;
+                }
+            };
+            let mut v = serde_json::to_value(&m).ok()?;
+            v["credit_url"] = serde_json::Value::String(CREDIT_URL.to_owned());
+            Some(Arc::from(serde_json::to_string(&v).ok()?))
+        })
+        .clone()
+}
+
+/// The data block a page carries when art is on: the manifest, with `<`, `>` and `&` escaped
+/// so it can close no tag. Not script: the policy's hashes are unchanged.
+pub fn head(state: &AppState) -> Option<String> {
+    let json = manifest(&state.cfg.art.as_ref()?.root())?;
+    let json = json.replace('<', "\\u003c").replace('>', "\\u003e").replace('&', "\\u0026");
+    Some(format!("<script type=\"application/json\" id=\"ab-art\">{json}</script>\n"))
+}
+
+/// `res` (a page or overlay) with art when a pack is configured: the data block before
+/// `</head>` and `'self'` in its policy's `img-src`. Without a pack, `res` unchanged.
+pub async fn with_art(state: &AppState, res: Response) -> Response {
+    let Some(block) = head(state) else { return res };
+    let (mut parts, body) = res.into_parts();
+    let is_html = parts
+        .headers
+        .get(header::CONTENT_TYPE)
+        .is_some_and(|v| v.as_bytes().starts_with(b"text/html"));
+    if !is_html || !parts.status.is_success() {
+        return Response::from_parts(parts, body);
+    }
+    let Ok(bytes) = axum::body::to_bytes(body, 8 << 20).await else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let html = String::from_utf8_lossy(&bytes).replacen("</head>", &format!("{block}</head>"), 1);
+    if let Some(csp) = parts.headers.get(header::CONTENT_SECURITY_POLICY).and_then(|v| v.to_str().ok()) {
+        let csp = csp.replacen("img-src data:", "img-src data: 'self'", 1);
+        if let Ok(v) = HeaderValue::from_str(&csp) {
+            parts.headers.insert(header::CONTENT_SECURITY_POLICY, v);
+        }
+    }
+    parts.headers.remove(header::CONTENT_LENGTH);
+    Response::from_parts(parts, axum::body::Body::from(html))
+}
+
+/// The page-transition wipe's silhouette and its numbers ([`crate::wipe`]).
+pub const WIPE_SVG: &str = "wipe/wipe.svg";
+pub const WIPE_JSON: &str = "wipe/wipe.json";
+
+/// The policy an SVG is served under, should it be opened as a document: no script, no
+/// requests, its own inline styles (its frames' animation) only.
+pub const SVG_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+
+/// Whether `rest` (after `/art/`) names a file of a pack: `manifest.json`, the wipe's two files, or
+/// `<id>/<costume>/css.png` / `stock.png` with ids of at most three digits. Nothing else is
+/// ever read, so no path leaves the pack.
+fn allowed(rest: &str) -> bool {
+    if rest == "manifest.json" || rest == WIPE_SVG || rest == WIPE_JSON {
+        return true;
+    }
+    let parts: Vec<&str> = rest.split('/').collect();
+    let num = |s: &str| !s.is_empty() && s.len() <= 3 && s.bytes().all(|b| b.is_ascii_digit());
+    parts.len() == 3 && num(parts[0]) && num(parts[1]) && (parts[2] == "css.png" || parts[2] == "stock.png")
+}
+
+/// `GET /art/{*rest}`: a picture (or the manifest) of the configured pack; 404 with no pack, for
+/// any other name, or a missing file.
+pub async fn serve(State(state): State<AppState>, UrlPath(rest): UrlPath<String>) -> Result<Response, ApiError> {
+    let none = || ApiError::new(StatusCode::NOT_FOUND, "no such picture");
+    let art = state.cfg.art.as_ref().ok_or_else(none)?;
+    if !allowed(&rest) {
+        return Err(none());
+    }
+    let bytes = tokio::fs::read(art.root().join(&rest)).await.map_err(|_| none())?;
+    let kind = if rest.ends_with(".png") {
+        "image/png"
+    } else if rest.ends_with(".svg") {
+        "image/svg+xml"
+    } else {
+        "application/json"
+    };
+    let mut res = (
+        [
+            (header::CONTENT_TYPE, kind),
+            (header::CACHE_CONTROL, ART_CACHE),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        bytes,
+    )
+        .into_response();
+    if rest.ends_with(".svg") {
+        res.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(SVG_CSP));
+    }
+    Ok(res)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::allowed;
+
+    #[test]
+    fn only_pack_files_are_allowed() {
+        for ok in ["manifest.json", "wipe/wipe.svg", "wipe/wipe.json", "0/0/css.png", "26/5/stock.png", "100/12/css.png"] {
+            assert!(allowed(ok), "{ok}");
+        }
+        for bad in [
+            "", "../x", "0/0/../../secret.png", "0/0/css.PNG", "0/css.png", "a/0/css.png", "0/0/0/css.png",
+            "1000/0/css.png", "0//css.png", "CREDITS.txt", "/etc/passwd", "0/0/css.png/",
+            "wipe/wipe.placeholder.svg", "wipe/x.svg", "wipe/../manifest.json", "wipe/wipe.svg/",
+        ] {
+            assert!(!allowed(bad), "{bad}");
+        }
+    }
+}

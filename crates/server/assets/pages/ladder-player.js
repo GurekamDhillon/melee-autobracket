@@ -1,7 +1,7 @@
 // A ladder player: /ladder/players/{id}. The rating and its change in the last set, the
 // season's rating line, and recent sets with a W/L badge, the win% line, the change and the recap.
 (function () {
-  const { el, getJson, setNotice, spark } = AB;
+  const { el, getJson, setNotice, spark, art, creditIfArt } = AB;
   const $ = (id) => document.getElementById(id);
   const id = location.pathname.split("/").pop();
   const minus = "−";
@@ -35,6 +35,8 @@
     const opp = el("td", "ld-who");
     const a = el("a", null, "vs " + s.opponent);
     a.href = "/ladder/players/" + encodeURIComponent(s.opponent_id);
+    const icon = art(s.opponent_main, "stock");
+    if (icon) opp.append(icon);
     opp.append(a);
     const wp = el("td", "wide");
     if (s.winprob && s.winprob.length) {
@@ -105,6 +107,8 @@
     document.getElementById("title").textContent = p.name;
     $("ld-where").textContent = "Ladder · " + p.season + (p.provisional ? " · Provisional" : "");
     $("ld-name").textContent = p.name;
+    const icon = art(p.main, "stock", "ab-stock-big");
+    if (icon) $("ld-name").prepend(icon);
 
     const sub = typeof p.last_delta === "number" ? deltaSpan(p.last_delta, " last set") : null;
     if (sub) sub.classList.add("ld-sub");
@@ -170,6 +174,7 @@
       tr.append(el("td", "n q", dash));
       rows.append(tr);
     }
+    creditIfArt($("main"));
     $("main").removeAttribute("aria-busy");
   }).catch((e) => setNotice("status", "Error " + (e.status || "–")));
 })();

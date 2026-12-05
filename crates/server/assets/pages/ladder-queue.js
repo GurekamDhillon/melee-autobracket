@@ -1,6 +1,6 @@
 // The ladder queue: /ladder/queue. Link a connect code, join or leave, see the match.
 (function () {
-  const { el, getJson, setNotice, fmtWhen } = AB;
+  const { el, getJson, setNotice, fmtWhen, art, artCredit } = AB;
   const $ = (id) => document.getElementById(id);
   const dash = "–";
   const STATE = { idle: "Idle", queued: "Searching", matched: "Matched", cooldown: "Cooldown" };
@@ -35,20 +35,54 @@
     return "Error " + (e.status || "–");
   }
 
+  // The code box: usable only signed in; signed out it is disabled and offers Sign in.
+  function codeBox(signedIn) {
+    $("code").disabled = !signedIn;
+    $("save-code").disabled = !signedIn;
+    $("save-code").hidden = !signedIn;
+    $("sign-in").hidden = signedIn;
+  }
+
+  // A refused save, inline under the box: a label, never a sentence.
+  function codeError(label) {
+    const box = $("code-error");
+    box.textContent = label || "";
+    box.hidden = !label;
+  }
+
+  function saveRefusal(e) {
+    if (e.status === 401) {
+      codeBox(false);
+      return "Not saved";
+    }
+    return "Not saved · " + refusal(e);
+  }
+
   function stat(label, value, cls) {
     const box = el("div");
     box.append(el("dt", "t-label", label), el("dd", "ld-num" + (cls ? " " + cls : ""), value));
     return box;
   }
 
-  function facts(pairs) {
+  function facts(pairs, opponentMain) {
     const dl = $("queue-facts");
     dl.textContent = "";
     for (const [k, v, cls] of pairs) dl.append(stat(k, v, cls));
     dl.hidden = !pairs.length;
+    // The opponent's stock icon beside their name, and the art's credit, with a pack only.
+    const old = $("queue-credit");
+    if (old) old.remove();
+    const icon = pairs.length && art(opponentMain, "stock");
+    if (icon) {
+      dl.querySelector("dd").prepend(icon);
+      const credit = artCredit();
+      credit.id = "queue-credit";
+      dl.after(credit);
+    }
   }
 
   function render(me) {
+    codeBox(true);
     $("spectator-id").textContent = me.spectator_id || dash;
     $("code-state").textContent = me.code || dash;
     const proof = $("code-proof");
@@ -70,7 +104,7 @@
       facts([]);
     } else if (s.state === "matched") {
       stats.append(stat("Set", "#" + s.set_id), stat("Score", s.wins[0] + dash + s.wins[1], "ld-acc"));
-      facts([["Opponent", s.opponent], ["Code", s.opponent_code], ["Best of", String(s.best_of)]]);
+      facts([["Opponent", s.opponent], ["Code", s.opponent_code], ["Best of", String(s.best_of)]], s.opponent_main);
     } else if (s.state === "cooldown") facts([["Until", fmtWhen(s.until).rel]]);
     else facts([]);
   }
@@ -79,6 +113,8 @@
     try { render(await getJson("/ladder/api/me")); setNotice("status", ""); }
     catch (e) {
       if (e.status === 401) {
+        codeBox(false);
+        setNotice("status", "");
         $("queue-state").textContent = "Signed out";
         $("join").hidden = true;
         $("leave").hidden = true;
@@ -86,8 +122,12 @@
     }
   }
 
-  $("save-code").addEventListener("click", () =>
-    send("POST", "/ladder/api/link", { code: $("code").value }).then(refresh).catch((e) => setNotice("status", refusal(e))));
+  $("save-code").addEventListener("click", () => {
+    codeError("");
+    send("POST", "/ladder/api/link", { code: $("code").value })
+      .then(refresh)
+      .catch((e) => codeError(saveRefusal(e)));
+  });
   $("join").addEventListener("click", () =>
     send("POST", "/ladder/api/queue").then(refresh).catch((e) => setNotice("status", refusal(e))));
   $("leave").addEventListener("click", () =>

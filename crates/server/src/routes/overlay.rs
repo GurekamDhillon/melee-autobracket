@@ -21,6 +21,7 @@ use winprob::{Series, Swing};
 
 use super::view::overlay;
 use super::ApiError;
+use crate::ladder::routes::main_json;
 use crate::db::{begin_write, now_unix};
 use crate::identity::WebUser;
 use crate::ladder::{rating, LadderConfig};
@@ -126,7 +127,7 @@ async fn page_for(state: &AppState, key: &str, name: &'static str) -> Result<Res
     subject(state, &mut conn, key).await?;
     // The key is in the address, and whether a key answers says whether it is valid: no cache
     // may keep either past a rotation.
-    let mut res = overlay(name);
+    let mut res = crate::art::with_art(state, overlay(name)).await;
     res.headers_mut().insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
     Ok(res)
 }
@@ -247,6 +248,7 @@ pub async fn state_json(State(state): State<AppState>, Path(key): Path<String>) 
         let name = |id: i64| names.get(&id).cloned().unwrap_or_else(|| format!("player {id}"));
         let me_rating = rating::current(&mut conn, cfg, account, season, now).await?.rating.rating;
         let opp_rating = rating::current(&mut conn, cfg, opp, season, now).await?.rating.rating;
+        let mains = crate::ladder::mains(&mut conn, crate::ladder::MainsOf::Sets(&[id])).await?;
         let season_name: Option<String> = sqlx::query_scalar("SELECT name FROM ladder_seasons WHERE id = ?")
             .bind(season)
             .fetch_optional(&mut *conn)
@@ -257,8 +259,10 @@ pub async fn state_json(State(state): State<AppState>, Path(key): Path<String>) 
             "best_of": best_of,
             "wins": wins,
             "season": season_name,
-            "me": {"account_id": account, "name": name(account), "rating": me_rating},
-            "opponent": {"account_id": opp, "name": name(opp), "rating": opp_rating},
+            "me": {"account_id": account, "name": name(account), "rating": me_rating,
+                   "main": main_json(mains.get(&(id, account)))},
+            "opponent": {"account_id": opp, "name": name(opp), "rating": opp_rating,
+                         "main": main_json(mains.get(&(id, opp)))},
         });
         let (me_name, opp_name) = (name(account), name(opp));
         if st == "active" {
@@ -302,8 +306,11 @@ pub async fn recap_json(State(state): State<AppState>, Path(key): Path<String>) 
         .into_iter()
         .map(|(id, n)| (id.to_string(), Value::String(n)))
         .collect();
-    let season = recap::set_info(&mut conn, &share).await?.and_then(|i| i.season);
+    let info = recap::set_info(&mut conn, &share).await?;
+    let mains = crate::ladder::routes::recap_mains(&mut conn, info.as_ref(), r.viewer).await?;
+    let season = info.and_then(|i| i.season);
     Ok(private_json(json!({
+        "mains": mains,
         "set_id": set_id,
         "version": r.version,
         "viewer": r.viewer,

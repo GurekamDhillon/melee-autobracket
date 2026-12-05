@@ -972,3 +972,37 @@ async fn ladder_pages_carry_no_prose() {
         assert_eq!(prose_in(&html), Vec::<String>::new(), "{path}");
     }
 }
+
+/// The queue page's code box: signed out it is disabled and offers Sign in (the auth proxy's
+/// sign-in, back to the queue); a refused save shows inline under the box as a label. The
+/// save route answers a signed-out visitor 401, which is what the page keys on.
+#[tokio::test]
+async fn queue_code_box_signed_out_offers_sign_in() {
+    let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(base_ladder())).await;
+    let html = reqwest::get(format!("{}/ladder/queue", app.url)).await.unwrap().text().await.unwrap();
+    assert!(
+        html.contains(r#"<a id="sign-in" class="btn btn-accent" href="/oauth2/sign_in?rd=/ladder/queue" hidden>Sign in</a>"#),
+        "a hidden Sign in button in the code box"
+    );
+    assert!(html.contains(r#"id="code-error" role="status""#), "an inline error slot under the box");
+    // The script disables the box when /me is 401, and on a 401 save; the inline label.
+    for needle in [
+        "$(\"code\").disabled = !signedIn;",
+        "$(\"save-code\").disabled = !signedIn;",
+        "$(\"sign-in\").hidden = signedIn;",
+        "if (e.status === 401) {\n        codeBox(false);",
+        "\"Not saved · \" + refusal(e)",
+        ".catch((e) => codeError(saveRefusal(e)))",
+    ] {
+        assert!(html.contains(needle), "{needle}");
+    }
+    let res = reqwest::Client::new()
+        .post(format!("{}/ladder/api/link", app.url))
+        .header("x-ab-csrf", "1")
+        .json(&json!({"code": "MAPL#1"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 401);
+    assert!(prose_in(&html).is_empty());
+}
