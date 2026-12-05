@@ -941,6 +941,9 @@ async fn report_requires_participant() {
     let foreign = game(&app.state.db, other, &g(1, 0)).await;
     assert_eq!(report(&app, "a", &share, foreign).await, StatusCode::NOT_FOUND);
     assert_eq!(report(&app, "a", &"0".repeat(32), ids[0]).await, StatusCode::NOT_FOUND);
+    // A pending game of the set: the recap never shows it, so it cannot be reported.
+    let pending = game(&app.state.db, set, &G { state: "pending", ..g(4, 0) }).await;
+    assert_eq!(report(&app, "a", &share, pending).await, StatusCode::NOT_FOUND);
     assert_eq!(open_reports(&app).await, 0);
     // Either player of the set may report, from either recap.
     assert_eq!(report(&app, "a", &share, ids[0]).await, StatusCode::NO_CONTENT);

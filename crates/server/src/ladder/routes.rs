@@ -747,11 +747,14 @@ async fn report_game(
     if user.account_id != info.players.0 && user.account_id != info.players.1 {
         return Err(ApiError::new(StatusCode::FORBIDDEN, "only the set's players can report its games"));
     }
-    let in_set: Option<i64> = sqlx::query_scalar("SELECT 1 FROM ladder_games WHERE id = ? AND set_id = ?")
-        .bind(req.game_id)
-        .bind(info.set_id)
-        .fetch_optional(&mut *tx)
-        .await?;
+    // A pending game is not on the recap (`set_info` and the cards leave it out): not reportable.
+    let in_set: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM ladder_games WHERE id = ? AND set_id = ? AND state <> 'pending'",
+    )
+    .bind(req.game_id)
+    .bind(info.set_id)
+    .fetch_optional(&mut *tx)
+    .await?;
     if in_set.is_none() {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "no such game in this set"));
     }
