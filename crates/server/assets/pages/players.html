@@ -1,25 +1,24 @@
 <p class="notice" id="status" role="status" hidden></p>
-<main id="main" class="ld" aria-busy="true">
-  <div class="ld-head">
+<main id="main" class="ld pl" aria-busy="true">
+  <div class="ld-head pl-head">
     <div class="ld-title">
-      <div class="t-label">Brackets</div>
-      <div class="ld-name"><span class="ld-num ld-big">Players</span></div>
+      <div class="lad-season" id="pl-season" hidden></div>
+      <div class="ld-name"><span class="ld-num lad-big">Players</span></div>
     </div>
-    <dl class="ld-stats" id="ld-stats"></dl>
+    <dl class="pl-counts" id="ld-stats"></dl>
   </div>
-  <div class="ld-stage" id="ld-stage">
-    <section class="ld-panel" aria-labelledby="list-label">
-      <div class="ld-panel-head">
-        <span class="t-label" id="list-label">Players</span>
-        <div class="ld-field ld-search"><input type="search" id="filter" aria-label="Filter" placeholder="Filter" autocomplete="off"></div>
+  <div class="pl-tools">
+    <div class="pl-mains">
+      <span class="t-label" id="mains-l">Main</span>
+      <div class="pl-chips" id="pl-chips" role="group" aria-labelledby="mains-l"></div>
+    </div>
+    <div class="pl-sorter">
+      <div>
+        <span class="t-label" id="sort-l">Sort</span>
+        <div class="pl-seg" id="pl-sort" role="group" aria-labelledby="sort-l"><button type="button" data-s="rank" aria-pressed="true">Rank</button><button type="button" data-s="rating" aria-pressed="false">Rating</button><button type="button" data-s="recent" aria-pressed="false">Recent</button></div>
       </div>
-      <div class="ld-scroll">
-        <table class="ld-table">
-          <thead><tr><th class="ld-rank">#</th><th>Player</th><th class="r">Events</th><th class="r">Titles</th><th class="r">Sets</th><th class="r wide">Won</th><th class="wide">Form</th></tr></thead>
-          <tbody id="rows"></tbody>
-        </table>
-      </div>
-    </section>
-    <aside class="ld-side" id="ld-side" aria-label="Top"></aside>
+      <div class="ld-field ld-search pl-find"><input type="search" id="filter" aria-label="Filter" placeholder="Filter" autocomplete="off"></div>
+    </div>
   </div>
+  <div class="binder deal" id="binder"></div>
 </main>

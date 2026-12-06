@@ -38,6 +38,8 @@ pub struct Row {
     pub best_finish: Option<serde_json::Value>,
     /// The card's full foil (`finish::achievement`).
     pub achievement: bool,
+    /// When the player's rating last changed (unix seconds): their last rated set this season.
+    pub rated_at: i64,
 }
 
 /// The shown rows and how many players the season has.
@@ -83,6 +85,7 @@ async fn ranked(
                 main: None,
                 best_finish: None,
                 achievement: false,
+                rated_at: at,
             }
         })
         .collect();

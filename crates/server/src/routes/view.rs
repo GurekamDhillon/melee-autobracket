@@ -569,9 +569,9 @@ pub async fn live(Path((_event, _set)): Path<(u64, u64)>) -> Response {
     page("live")
 }
 
-/// `GET /schedule`: what is running and what is coming up.
-pub async fn schedule() -> Response {
-    page("schedule")
+/// `GET /schedule`: what is running and what is coming up. With an art pack, its manifest (the cards' portraits).
+pub async fn schedule(State(state): State<AppState>) -> Response {
+    crate::art::with_art(&state, page("schedule")).await
 }
 
 /// `GET /history`: completed events and their placings.
@@ -579,9 +579,9 @@ pub async fn history() -> Response {
     page("history")
 }
 
-/// `GET /players`: the players index.
-pub async fn players() -> Response {
-    page("players")
+/// `GET /players`: the season's card binder. With an art pack, its manifest (the cards' portraits).
+pub async fn players(State(state): State<AppState>) -> Response {
+    crate::art::with_art(&state, page("players")).await
 }
 
 /// `GET /players/{tag}`: a player's profile; the tag matches in any case; 404 unless the

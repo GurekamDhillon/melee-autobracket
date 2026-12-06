@@ -20,8 +20,24 @@ pub const LABELS: &[&str] = &[
     "Card",
     "Flip",
     "Best matchup",
-    // the trading card's medal: its label, before the ordinal and the event (pending owner OK)
+    // the trading card's medal: its label, before the ordinal and the event (owner OK 2026-12-05)
     "Best finish",
+    // the players binder and the schedule (labels; owner OK 2026-12-05)
+    "Main",
+    "Sort",
+    "Recent",
+    "Live now",
+    "This week",
+    "Past events",
+    "Today",
+    "Enter ▸",
+    "Start",
+    "Days",
+    "Hours",
+    "Min",
+    "Sec",
+    "History ▸",
+    "Starts in",
     // the ladder's rankings column (owner OK 2026-12-05)
     "Last 5",
     // names
