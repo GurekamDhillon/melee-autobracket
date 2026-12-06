@@ -154,7 +154,7 @@ pub fn check_url(url: &str) -> Result<(), ViewerError> {
 /// Whether `path` names an .slp file inside `dir` (after resolving both). The file itself may
 /// not exist yet (a game-start event can arrive before the Launcher creates it), so its folder
 /// is resolved, not the file.
-fn inside(dir: &Path, path: &Path) -> Option<PathBuf> {
+pub fn inside(dir: &Path, path: &Path) -> Option<PathBuf> {
     let dir = std::fs::canonicalize(dir).ok()?;
     let name = path.file_name()?;
     let folder = std::fs::canonicalize(path.parent()?).ok()?;
@@ -164,7 +164,8 @@ fn inside(dir: &Path, path: &Path) -> Option<PathBuf> {
     (is_slp && folder.starts_with(&dir)).then(|| folder.join(name))
 }
 
-async fn read_slp(path: &Path) -> std::io::Result<Vec<u8>> {
+/// Reads a finished .slp (at most [`MAX_SLP_BYTES`]), retrying briefly while it is held.
+pub async fn read_slp(path: &Path) -> std::io::Result<Vec<u8>> {
     let meta = tokio::fs::metadata(path).await?;
     if meta.len() > MAX_SLP_BYTES {
         return Err(std::io::Error::other("file too large"));

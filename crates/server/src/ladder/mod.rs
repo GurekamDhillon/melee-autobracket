@@ -2,8 +2,10 @@
 //!
 //! Players sign in with Discord (the identity layer), link a Slippi connect code, and queue.
 //! Pairs play on plain Slippi by Slippi Direct and broadcast to the ladder's Slippi account;
-//! a Slippi Launcher on the server's machine, signed in as that account, watches the
-//! broadcasts and writes .slp files, which [`ladder_viewer`] hands to [`ingest`]. Each game is
+//! our game's headless viewer (`melee slippi-viewer`) on the server's machine receives the
+//! broadcasts and writes .slp files, which [`notify`] hands to [`relay`] and [`ingest`] (or, with
+//! `source = "launcher"`, a Slippi Launcher's Spectate Remote Control through [`ladder_viewer`]).
+//! Each game is
 //! matched across both players' streams, checked against the ruleset and counted; a finished set
 //! updates Glicko-2 ratings and queues a Discord post.
 //!
@@ -25,6 +27,7 @@ pub mod config;
 pub mod finish;
 pub mod ingest;
 pub mod members;
+pub mod notify;
 pub mod posts;
 pub mod queue;
 pub mod rating;
@@ -55,6 +58,8 @@ pub struct Runtime {
     pub next_b: Mutex<std::collections::HashMap<i64, bool>>,
     /// The sets whose game is being fed into the live relay ([`relay`]).
     pub relay: relay::Followers,
+    /// Where the viewer notify listener is bound ([`notify`]; `source = "slippi-viewer"`).
+    pub notify_addr: std::sync::OnceLock<std::net::SocketAddr>,
 }
 
 impl Runtime {
@@ -133,14 +138,18 @@ pub async fn display_name(conn: &mut SqliteConnection, account: i64) -> Result<S
     Ok(name.unwrap_or_else(|| format!("player {account}")))
 }
 
-/// Spawns the ladder's background tasks when `[ladder]` is configured: the Launcher viewer
-/// (with `[ladder.viewer]`), its ingest loop, the once-a-second tick (matchmaking and set
+/// Spawns the ladder's background tasks when `[ladder]` is configured: the game source (with
+/// `[ladder.viewer]`: the slippi-viewer notify listener, or the Launcher client and its ingest
+/// loop), the once-a-second tick (matchmaking and set
 /// timers), the Discord member sync (with `[ladder.discord]`) and the result poster.
 pub fn start(state: &AppState) {
     let Some(cfg) = state.cfg.ladder.clone() else {
         return;
     };
-    if let Some(v) = cfg.viewer.clone() {
+    if let Some(v) = cfg.viewer.clone().filter(|v| v.source == config::ViewerSource::SlippiViewer) {
+        notify::start(state, &v);
+    }
+    if let Some(v) = cfg.viewer.clone().filter(|v| v.source == config::ViewerSource::Launcher) {
         let (tx, mut rx) = tokio::sync::mpsc::channel(256);
         let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
         let mut vcfg = ladder_viewer::ViewerConfig::new(v.url.clone(), v.spectate_dir.clone());

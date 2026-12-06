@@ -651,6 +651,8 @@ async fn end_to_end_fake_launcher_to_discord_post() {
                 one_per_set: true,
                 alternate: true,
                 list_interval_ms: 100,
+                source: autobracket_server::ladder::config::ViewerSource::Launcher,
+                ..Default::default()
             }),
             webhook_url_file: Some(webhook_file),
             webhook_url_prefix: format!("http://{hook_addr}/api/webhooks/"),

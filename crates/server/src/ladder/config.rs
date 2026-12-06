@@ -92,11 +92,36 @@ pub struct LadderConfig {
     pub webhook_url_prefix: String,
 }
 
-/// `[ladder.viewer]`: the local Slippi Launcher's Spectate Remote Control.
+/// Where the ladder's live games come from.
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum ViewerSource {
+    /// Our game's headless viewer (`melee slippi-viewer --notify ...`), on the same machine:
+    /// it writes `out_dir/<broadcastId>/Game_*.slp` and POSTs each event to the server's
+    /// loopback notify listener (`notify_listen`). No Windows PC or Slippi Launcher.
+    #[default]
+    SlippiViewer,
+    /// A Slippi Launcher's Spectate Remote Control (`url`, `spectate_dir`): the test kit's
+    /// fallback.
+    Launcher,
+}
+
+/// `[ladder.viewer]`: where games come from (`source`), and its settings.
 #[derive(Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct ViewerSection {
-    /// `ws://127.0.0.1:49809` by default (loopback only).
+    #[serde(default)]
+    pub source: ViewerSource,
+    /// `slippi-viewer`: the viewer's `--out-dir` (required). Only `.slp` files inside it are
+    /// read.
+    #[serde(default)]
+    pub out_dir: Option<PathBuf>,
+    /// `slippi-viewer`: the address the notify listener binds, a loopback IP and port
+    /// (`127.0.0.1:8791` by default). The viewer's `--notify` is
+    /// `http://<notify_listen>/ladder/internal/slp`.
+    #[serde(default = "default_notify_listen")]
+    pub notify_listen: String,
+    /// `launcher`: `ws://127.0.0.1:49809` by default (loopback only).
     #[serde(default = "default_viewer_url")]
     pub url: String,
     /// The Launcher's spectate folder; absent: learned from the Launcher.
@@ -197,6 +222,9 @@ fn default_webhook_prefix() -> String {
 fn default_viewer_url() -> String {
     "ws://127.0.0.1:49809".into()
 }
+fn default_notify_listen() -> String {
+    "127.0.0.1:8791".into()
+}
 fn default_max_watching() -> usize {
     16
 }
@@ -213,6 +241,26 @@ fn default_discord_api() -> String {
 impl Default for LadderConfig {
     fn default() -> Self {
         toml::from_str("").expect("every ladder field has a default")
+    }
+}
+
+impl Default for ViewerSection {
+    fn default() -> Self {
+        toml::from_str("").expect("every viewer field has a default")
+    }
+}
+
+impl ViewerSection {
+    /// `notify_listen` as a loopback socket address.
+    pub fn notify_addr(&self) -> anyhow::Result<std::net::SocketAddr> {
+        let addr: std::net::SocketAddr = self
+            .notify_listen
+            .parse()
+            .map_err(|_| anyhow::anyhow!("ladder.viewer.notify_listen must be IP:port"))?;
+        if !addr.ip().is_loopback() {
+            bail!("ladder.viewer.notify_listen must be a loopback address");
+        }
+        Ok(addr)
     }
 }
 
@@ -250,9 +298,19 @@ impl LadderConfig {
             }
         }
         if let Some(v) = &self.viewer {
-            ladder_viewer::check_url(&v.url).map_err(|e| anyhow::anyhow!("ladder.viewer.url: {e}"))?;
-            if v.max_watching == 0 {
-                bail!("ladder.viewer.max_watching must be at least 1");
+            match v.source {
+                ViewerSource::SlippiViewer => {
+                    if v.out_dir.is_none() {
+                        bail!("ladder.viewer.out_dir is required with source = \"slippi-viewer\" (the default; source = \"launcher\" for Spectate Remote Control)");
+                    }
+                    v.notify_addr()?;
+                }
+                ViewerSource::Launcher => {
+                    ladder_viewer::check_url(&v.url).map_err(|e| anyhow::anyhow!("ladder.viewer.url: {e}"))?;
+                    if v.max_watching == 0 {
+                        bail!("ladder.viewer.max_watching must be at least 1");
+                    }
+                }
             }
         }
         if let Some(d) = &self.discord {

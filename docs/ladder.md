@@ -31,10 +31,51 @@ These are the defaults:
   player's broadcast is live counts at once.
 - **No-show cooldowns grow on repeats**: 15 minutes, doubled for each further no-show within 30
   days, capped at 7 days.
-- **The ladder Launcher runs on the owner's desktop** for now (a desktop session; the server's
-  viewer reaches it on loopback or through an SSH tunnel).
+- **Our build is the ladder's viewer.** Our game's headless `melee slippi-viewer` receives the
+  broadcasts on the server's own Linux machine: no Windows PC, no Slippi Launcher. The
+  Launcher's Spectate Remote Control stays as a fallback (`source = "launcher"`) for the
+  cross-client test kit.
 
 ## How games are followed
+
+```
+player's Dolphin --51441--> player's Slippi Launcher --broadcast--> Slippi
+   --> melee slippi-viewer (our game, headless, same machine as the server, signed in as the
+       ladder's Slippi account) --> out_dir/<broadcastId>/Game_*.slp (growing)
+   --> loopback POST per event --> ladder::notify (in the server) --> relay + ladder::ingest
+```
+
+The server never talks to Slippi's servers and never signs in to Slippi; the viewer does
+(`[ladder.viewer] source = "slippi-viewer"`, the default). The viewer is our game's
+`melee slippi-viewer` (game repo, docs/rust-port/notes/net.md "Slippi broadcast viewer"). It
+watches every broadcast sent to the ladder account's Spectator ID, writes each game to
+`out_dir/<broadcastId>/Game_*.slp` while it is played, and POSTs one JSON notice per event to
+`--notify http://<notify_listen>/ladder/internal/slp` (`crates/server/src/ladder/notify.rs`):
+
+- `broadcast-start-event` / `broadcast-stop-event`: who is broadcasting now (the no-show and
+  one-sided checks read it);
+- `new-file-event {filePath}`: a game began; the server tails the growing file into the live
+  relay ([Watching a ladder set live](#watching-a-ladder-set-live));
+- `game-end-event {filePath}`: the file is complete; the server reads it and ingests it.
+
+Every notice carries `broadcastId`, `name` and `broadcaster{name,uid}`, so a file maps to a
+player without a list call. Because each broadcast has its own folder, both players' copies of
+a game are written apart and both are ingested (each game is cross-checked, as with two
+streams). `one_per_set`, `alternate`, `max_watching` and the clash guard below apply to the
+Launcher only.
+
+- **The notify listener is its own TCP listener** on `notify_listen` (a loopback address,
+  `127.0.0.1:8791` by default), never the public `bind`, so the reverse proxy cannot reach it.
+  It refuses (403) a peer that is not loopback and any request carrying proxy headers
+  (`Forwarded`, `X-Forwarded-For`, `X-Real-IP`), wants `Content-Type: application/json` (415
+  otherwise), and refuses (403) a `filePath` that is not an absolute `.slp` path inside
+  `out_dir` (no `..`, its folder and the file itself resolving inside `out_dir`).
+- **Restarts.** The viewer resumes its broadcasts on its own. While the server is down, notices
+  are lost (the viewer logs the failed POST); on start the server ingests finished files in
+  `out_dir/*/` from the last hour as copies from an unknown stream. A broadcast that started
+  while the server was down is known again at its next game's `new-file-event`.
+
+### Launcher mode (fallback: `source = "launcher"`)
 
 ```
 player's Dolphin --51441--> player's Slippi Launcher --broadcast--> Slippi
@@ -42,7 +83,7 @@ player's Dolphin --51441--> player's Slippi Launcher --broadcast--> Slippi
    --> loopback WebSocket --> ladder_viewer (in the server) --> .slp files --> ladder::ingest
 ```
 
-The server never talks to Slippi's servers and never signs in to Slippi. A real Slippi
+A real Slippi
 Launcher, signed in as the ladder's Slippi account, receives the broadcasts players point at the
 account's Spectator ID. Its **Spectate Remote Control** feature (Launcher setting, default port
 49809, WebSocket subprotocol `spectate-protocol`, loopback only, one client) lets
@@ -182,8 +223,8 @@ Any other failure shows as `Error <status>`, and a request that never reached th
 
 ## Watching a ladder set live
 
-The relay (docs/design/live-relay.md) carries ladder sets too, display only. When the Launcher starts
-writing a watched broadcast's game (`new-file-event`), the server tails that growing `.slp` and feeds
+The relay (docs/design/live-relay.md) carries ladder sets too, display only. When the viewer (or the
+Launcher) starts writing a broadcast's game (`new-file-event`), the server tails that growing `.slp` and feeds
 its event bytes into the relay under event id `0` and the ladder set's id (`crates/server/src/ladder/relay.rs`):
 `start_game`, one `game_event` per frame (whole events), `end_game` at the Game End event. Viewers
 connect to `GET /v1/live/0/{set}` exactly as for a bracket set. `GET /v1/live` lists bracket sets only;
@@ -228,12 +269,16 @@ members_only = true                      # needs [identity] and [ladder.discord]
 webhook_url_file = "/etc/autobracket/ladder-webhook-url"
 
 [ladder.viewer]
-url = "ws://127.0.0.1:49809"             # loopback only
+source = "slippi-viewer"                 # default; "launcher" = Spectate Remote Control
+out_dir = "/var/lib/ladder/spectate"     # the viewer's --out-dir (required)
+notify_listen = "127.0.0.1:8791"         # loopback only; the viewer's --notify host:port
+# Launcher mode only (source = "launcher"):
+# url = "ws://127.0.0.1:49809"           # loopback only
 # spectate_dir = "C:/Users/<ladder>/Documents/Slippi/Spectate"   # default: learned
-max_watching = 16
-one_per_set = true                       # never both players' broadcasts of a game
-alternate = true                         # switch sides between games
-list_interval_ms = 3000
+# max_watching = 16
+# one_per_set = true                     # never both players' broadcasts of a game
+# alternate = true                       # switch sides between games
+# list_interval_ms = 3000
 
 [ladder.discord]
 guild_id = "<server id>"
@@ -361,7 +406,76 @@ Routes:
 - **Anonymised opponent:** `player {id}`.
 - **Release 2:** live win% during a game.
 
-## Operating the Launcher
+## Running the viewer and the server on one Linux box
+
+The viewer and the server run side by side as two systemd services on the server's machine. The
+viewer writes, the server reads: a system user `ladder` owns the spectate folder, and the
+server (DynamicUser) reads it through that user's group.
+
+```
+useradd --system --no-create-home --shell /usr/sbin/nologin ladder
+install -d -o ladder -g ladder -m 0750 /etc/ladder /var/lib/ladder /var/lib/ladder/spectate
+install -o ladder -g ladder -m 0600 /dev/null /etc/ladder/slippi-token
+install -o root -g ladder -m 0640 /dev/null /etc/ladder/slippi-ws-server.env
+```
+
+`/etc/ladder/slippi-ws-server.env` holds `SLIPPI_WS_SERVER=wss://...`: Slippi's broadcast
+WebSocket, which is a build-time value of the Launcher and not in its public source (the owner
+supplies it). The viewer binary must be a `real-net` build of our game (`wss://` needs it).
+
+```ini
+# /etc/systemd/system/slippi-viewer.service
+[Unit]
+Description=Slippi broadcast viewer for the ladder (melee slippi-viewer)
+After=network-online.target autobracket.service
+Wants=network-online.target
+
+[Service]
+User=ladder
+Group=ladder
+UMask=0027
+EnvironmentFile=/etc/ladder/slippi-ws-server.env
+ExecStart=/opt/melee/melee slippi-viewer --token-file /etc/ladder/slippi-token --out-dir /var/lib/ladder/spectate --notify http://127.0.0.1:8791/ladder/internal/slp
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/ladder/spectate
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```ini
+# /etc/systemd/system/autobracket.service.d/ladder-viewer.conf
+[Service]
+# read the viewer's files (group ladder, 0750 folders, 0640 files from UMask=0027)
+SupplementaryGroups=ladder
+ReadOnlyPaths=/var/lib/ladder/spectate
+```
+
+with `[ladder.viewer] out_dir = "/var/lib/ladder/spectate"` and `notify_listen =
+"127.0.0.1:8791"` in the server's config. Then `systemctl daemon-reload` and `systemctl enable
+--now autobracket slippi-viewer`; logs in `journalctl -u slippi-viewer` (one line per broadcast
+start / stop and per game file, never the token) and `journalctl -u autobracket`. The viewer's
+`--out-dir` must be an absolute path: the server only takes absolute `filePath`s. Either service
+may restart on its own (see Restarts above). Old files in the spectate folder are not deleted by
+either service; prune them with a timer (the server also keeps a copy of every ingested game in
+its replay folder).
+
+- **The token file** is `/etc/ladder/slippi-token`: one line, the ladder Slippi account's
+  Firebase ID token, readable by `ladder` only (0600). The viewer re-reads it on every
+  (re)connect and never logs it.
+- **Open item: token refresh.** A Firebase ID token expires after an hour. The viewer does not
+  refresh it, so something must rewrite `/etc/ladder/slippi-token` at least hourly (for
+  example a timer that trades the account's refresh token for a new ID token at Google's
+  secure-token endpoint, as the Launcher's Firebase SDK does). Nothing in this repository or in
+  the viewer does this yet; until it exists the viewer stops getting in at its first reconnect
+  after the token expired.
+
+## Operating the Launcher (fallback: `source = "launcher"`)
 
 - The Launcher runs on a machine with a **desktop session** (for now: the owner's desktop). It is an Electron app, and every
   watched broadcast opens a playback Dolphin window, so it cannot run headless. That machine

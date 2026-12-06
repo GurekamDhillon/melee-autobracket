@@ -104,7 +104,8 @@ allowed_gecko = []
 # members_only = true
 # webhook_url_file = "/etc/autobracket/ladder-webhook-url"
 # [ladder.viewer]
-# url = "ws://127.0.0.1:49809"
+# out_dir = "/var/lib/ladder/spectate"     # melee slippi-viewer --out-dir (docs/ladder.md)
+# notify_listen = "127.0.0.1:8791"         # loopback; its --notify URL host:port
 # [ladder.discord]
 # guild_id = "<server id>"
 # bot_token_file = "/etc/autobracket/discord-bot-token"
