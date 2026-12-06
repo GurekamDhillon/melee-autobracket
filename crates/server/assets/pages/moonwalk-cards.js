@@ -169,9 +169,11 @@ const MoonwalkCards = (function () {
   function coverA(vm, p) {
     const c = top(vm), pc = pic(p, 0);
     const name = c ? c.name.toUpperCase() : "–";
-    const hero = pc.css ? img(pc.css, "ca-hero") : pc.stock ? '<div class="ca-medal">' + img(pc.stock, "") + "</div>" : "";
-    // The left column stops short of the render (or the medal).
-    const room = hero ? 540 : 900;
+    // The render keeps to the right column (a wide one is scaled down, never under the panel).
+    const hero = pc.css ? '<div class="ca-art">' + img(pc.css, "ca-hero") + "</div>" : pc.stock ? '<div class="ca-medal">' + img(pc.stock, "") + "</div>" : "";
+    // The numbers sit on the solid panel at the left: its inner width.
+    const room = 380;
+    const nameF = fitLines(name, 124, room, { ls: -0.01, min: 44, two: 84, twoMax: 104 });
     const st = vm.stages[0], sk = vm.streak, lg = vm.longest;
     const emW = (t) => widthOf(t, 18, { weight: 500, family: MONO }) + 14;
     const cell = (label, value, em, w) => {
@@ -182,11 +184,11 @@ const MoonwalkCards = (function () {
       '<header class="ca-strip"><span>MELEE.RS</span><i></i><span>' + esc(yearUp(vm)) + "</span></header>" +
       '<svg xmlns="http://www.w3.org/2000/svg" class="ca-mast" viewBox="0 0 1000 240"><text class="sh" x="0" y="246" textLength="1000" lengthAdjust="spacingAndGlyphs">MOONWALK</text>' +
       '<text x="0" y="240" textLength="1000" lengthAdjust="spacingAndGlyphs">MOONWALK</text></svg>' + hero +
-      '<div class="ca-l ca-top"><span class="ca-tag">TOP CHARACTER</span><b' + px(fit(name, 132, room, { ls: -0.01, min: 48 })) + ">" + esc(name) + "</b>" +
+      '<div class="ca-panel"><div class="ca-top"><span class="ca-tag">TOP CHARACTER</span><b' + px(nameF.size) + ">" + lines(nameF) + "</b>" +
       '<span class="ca-of">' + (c ? esc(c.games + " · " + c.rate) : "–") + "</span></div>" +
-      '<div class="ca-l ca-games"><b' + px(fit(vm.games, 300, room, { ls: -0.035, min: 90 })) + ">" + esc(vm.games) + '</b><span class="ca-tag">GAMES</span>' +
-      '<div class="ca-sub"><div><small>RECORD</small><strong' + px(fit(vm.record, 56, Math.min(room - 170, 360), { min: 28 })) + ">" + esc(vm.record) + "</strong></div>" +
-      "<div><small>HOURS</small><strong" + px(fit(vm.hours, 56, 150, { min: 28 })) + ">" + esc(vm.hours) + "</strong></div></div></div>" +
+      '<div class="ca-games"><b' + px(fit(vm.games, 270, room, { ls: -0.035, min: 80 })) + ">" + esc(vm.games) + '</b><span class="ca-tag">GAMES</span>' +
+      '<div class="ca-sub"><div><small>RECORD</small><strong' + px(fit(vm.record, 56, room - 150, { min: 26 })) + ">" + esc(vm.record) + "</strong></div>" +
+      "<div><small>HOURS</small><strong" + px(fit(vm.hours, 56, 120, { min: 26 })) + ">" + esc(vm.hours) + "</strong></div></div></div></div>" +
       '<div class="ca-burst"><div><b' + px(fit(vm.rate, 124, 200, { ls: -0.02, min: 60 })) + ">" + esc(vm.rate) + "</b><i>WIN RATE</i></div></div>" +
       '<div class="ca-band"><p class="ca-name"' + px(fit(vm.code, 152, 700, { ls: -0.01, min: 60 })) + ">" + esc(vm.code) + "</p>" +
       '<div class="ca-code"><div class="bars"></div><span><b>' + esc(vm.year === "All time" ? "–" : vm.year) + "</b><b>" + esc(vm.games) + "</b></span></div>" +
@@ -275,7 +277,7 @@ const MoonwalkCards = (function () {
       '<div class="cc-disc"></div>' + art +
       '<p class="cc-vert cc-who"' + px(fit(vm.code, 104, 420, { ls: 0.01, min: 40 })) + ">" + esc(vm.code) + "</p>" +
       '<p class="cc-vert cc-yr"' + px(fit(yearUp(vm), 140, 420, { min: 50 })) + ">" + esc(yearUp(vm)) + "</p>" +
-      '<div class="cc-side cc-l"' + (both || cName.lines.length + sName.lines.length > 2 ? ' style="top:' + (both ? 724 : 746) + 'px"' : "") + ">" +
+      '<div class="cc-side cc-l">' +
       side("TOP CHARACTER", cName, c ? c.games + " · " + c.rate : "") +
       side("TOP STAGE", sName, st ? st.games + " · " + st.rate : "") + "</div>" +
       '<div class="cc-side cc-r">' + side("BEST STREAK", { size: 48, lines: [sk ? sk.wins : "0"] }, sk ? sk.date : "") +
@@ -290,21 +292,19 @@ const MoonwalkCards = (function () {
   function coverD(vm, p) {
     const c = top(vm), pc = pic(p, 0);
     const name = c ? c.name : "–";
-    const win = pc.css ? img(pc.css, "") : pc.stock ? img(pc.stock, "stock") : "<b" + px(fit(name.toUpperCase(), 150, 640, { min: 50 })) + ">" + esc(name.toUpperCase()) + "</b>";
+    // no picture: the character's name, or (no character) the year, set large in the window
+    const winText = c ? name.toUpperCase() : yearUp(vm);
+    const win = pc.css ? img(pc.css, "") : pc.stock ? img(pc.stock, "stock") : "<b" + px(fit(winText, 200, 640, { min: 50 })) + ">" + esc(winText) + "</b>";
     const gS = fit(vm.games, 74, 230, { italic: true, min: 36 });
     const gW = widthOf(vm.games, gS, { italic: true }) + widthOf("GAMES", 18, { weight: 500, family: MONO, ls: 0.12 }) + 10;
     const typeNum = c ? c.games + " · " + c.rate : "–";
     const typeW = widthOf(typeNum, 26, { weight: 500, family: MONO }) + (pc.stock ? 58 : 0) + 60;
     const footLine = "MOONWALK " + yearUp(vm);
-    const footW = widthOf(footLine, 20, { weight: 500, family: MONO, ls: 0.12 }) + 26 + widthOf("RECORD", 18, { weight: 500, family: MONO, ls: 0.12 }) + 14;
+    const footW = widthOf(footLine, 20, { weight: 500, family: MONO, ls: 0.12 }) + 26 + widthOf("RECORD", 18, { weight: 500, family: MONO, ls: 0.12 }) + 14 + 24;
     const st = vm.stages[0], sk = vm.streak, lg = vm.longest, bm = vm.busiest;
-    const emW = (t) => (t ? widthOf(t, 17, { weight: 500, family: MONO, ls: 0.02 }) : 0);
-    const cell = (label, v, em, acc) => {
-      // the label and its note share the top line: the note gives way to a long label
-      const room = 338 - widthOf(label, 17, { weight: 500, family: MONO, ls: 0.1 }) - 14;
-      const note = em && emW(em) > room ? "" : em;
-      return "<div" + (acc ? ' class="acc"' : "") + "><p>" + label + (note ? "<em>" + esc(note) + "</em>" : "") + "</p><strong" + px(fit(v, 44, 324, { min: 22 })) + ">" + esc(v) + "</strong></div>";
-    };
+    // the label, the value, and the value's note on a line of its own (cut with an ellipsis)
+    const cell = (label, v, em, acc) => "<div" + (acc ? ' class="acc"' : "") + "><p>" + label + "</p><strong" + px(fit(v, 44, 324, { min: 22 })) + ">" + esc(v) + "</strong>" +
+      "<em>" + (em ? esc(em) : "") + "</em></div>";
     const sparks = [[52, 150, 64], [962, 96, 84], [990, 1000, 56], [30, 1120, 72]]
       .map(([x, y, z]) => '<i class="cd-spark" style="--x:' + x + "px;--y:" + y + "px;--z:" + z + 'px"></i>').join("");
     const html = '<div class="mwc cd"><div class="cd-bg"></div><div class="cd-rays"></div><div class="cd-table"><div class="tcx"><div class="tcx-glare"></div><div class="tcx-face">' +
@@ -315,7 +315,7 @@ const MoonwalkCards = (function () {
       '<div class="tcx-panel">' + cell("WIN RATE", vm.rate, "", true) + cell("HOURS", vm.hours, "") +
       cell("TOP STAGE", st ? st.name : "–", st ? st.games + " · " + st.rate : "") + cell("BEST STREAK", sk ? sk.wins : "0", sk ? sk.date : "") +
       cell("LONGEST GAME", lg ? lg.clock : "–", lg ? lg.stage : "") + cell("BUSIEST MONTH", bm ? bm.label : "–", bm ? bm.games : "") + "</div>" +
-      '<div class="tcx-foot"><b' + px(fit(vm.record, 104, 728 - footW - 30, { italic: true, min: 40 })) + ">" + esc(vm.record) + "<small>RECORD</small></b>" +
+      '<div class="tcx-foot"><b' + px(fit(vm.record, 104, 728 - footW - 30, { italic: true, min: 36 })) + ">" + esc(vm.record) + "<small>RECORD</small></b>" +
       "<span><i></i>" + esc(footLine) + "</span></div></div></div></div>" + sparks +
       '<footer class="cd-foot"><span>MELEE.RS</span></footer><div class="grain"></div>';
     return html + credit(html) + "</div>";
@@ -351,8 +351,10 @@ const MoonwalkCards = (function () {
       cells([["GAMES", s.games], ["WIN RATE", s.rate, true], ["RECORD", s.record]]), true);
   }
   function highlightStreak(vm) {
-    return face(vm, "BEST STREAK", "", '<div class="hl-win">' + big(vm.streak.wins, vm.streak.date, 420) + "</div>",
-      cells([["GAMES", vm.games], ["WIN RATE", vm.rate, true], ["RECORD", vm.record]]));
+    // the streak and the day it began (like the longest game's card): no year totals under it
+    const n = fitLines(vm.streak.date.toUpperCase(), 110, 700, { ls: -0.01, min: 46, two: 76, twoMax: 84 });
+    return face(vm, "BEST STREAK", "", '<div class="hl-win">' + big(vm.streak.wins, "", 420) + "</div>",
+      '<div class="hl-name"' + px(n.size) + ">" + lines(n) + "</div>");
   }
   function highlightLongest(vm, p) {
     const lg = vm.longest;
