@@ -37,7 +37,11 @@ async fn app(art: Option<PathBuf>) -> TestApp {
 /// Season 1 with twelve rated accounts (account n rated 2000 − 10n, so account n ranks n once
 /// established), each with Fox (external 2) as main.
 async fn seed(db: &SqlitePool) {
-    sqlx::query("INSERT INTO ladder_seasons (id, name, started_at) VALUES (1, 'Season 1', 1)")
+    // The ladder's tick may have opened season 1 already.
+    sqlx::query(
+        "INSERT INTO ladder_seasons (id, name, started_at) VALUES (1, 'Season 1', 1)
+         ON CONFLICT (id) DO UPDATE SET name = 'Season 1', started_at = 1",
+    )
         .execute(db)
         .await
         .unwrap();
@@ -145,4 +149,139 @@ async fn a_card_face_is_drawn_cached_and_404_without_art() {
     seed(&bare.state.db).await;
     let res = reqwest::get(format!("{}/cards/2/1.png", bare.url)).await.unwrap();
     assert_eq!(res.status(), 404);
+}
+
+/// A complete four-player single-elimination event `id` (the earlier entrant wins every set)
+/// with `keys` (player keys) as entrants in seed order, starting at `at`.
+async fn complete_event(db: &SqlitePool, id: i64, keys: &[&str; 4], at: i64) {
+    let mut br = bracket::build(bracket::Format::SingleElim, 4).unwrap();
+    while let Some(&set) = br.ready_sets().first() {
+        let e = |i: usize| match br.sets[set as usize].slots[i] {
+            bracket::Slot::Entrant(e) => e,
+            _ => u32::MAX,
+        };
+        br.report(set, u8::from(e(1) < e(0))).unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO events (id, name, format, ruleset_json, state, bracket_json, created_at, starts_at)
+         VALUES (?, 'Cup', 'single_elim', '{}', 'complete', ?, ?, ?)",
+    )
+    .bind(id)
+    .bind(serde_json::to_string(&br).unwrap())
+    .bind(at)
+    .bind(at)
+    .execute(db)
+    .await
+    .unwrap();
+    for (seed, key) in keys.iter().enumerate() {
+        sqlx::query("INSERT INTO entrants (event_id, player_key, seed, engine_build) VALUES (?, ?, ?, 'x')")
+            .bind(id)
+            .bind(key)
+            .bind(seed as i64)
+            .execute(db)
+            .await
+            .unwrap();
+    }
+}
+
+type Grant = (i64, String, i64, Option<i64>, String);
+
+async fn grants(db: &SqlitePool) -> Vec<Grant> {
+    sqlx::query_as("SELECT account_id, kind, source_id, opened_at, contents_json FROM pack_grants ORDER BY kind, account_id")
+        .fetch_all(db)
+        .await
+        .unwrap()
+}
+
+fn cards_of(g: &Grant) -> Vec<(i64, String, bool)> {
+    let v: serde_json::Value = serde_json::from_str(&g.4).unwrap();
+    v.as_array()
+        .unwrap()
+        .iter()
+        .map(|c| (c["account"].as_i64().unwrap(), c["rarity"].as_str().unwrap().to_owned(), c["foil"].as_bool().unwrap()))
+        .collect()
+}
+
+/// Event, collection and season packs: who gets one, what is in it (rarity from the frame,
+/// secret for a foil card), and that every grant is idempotent.
+#[tokio::test]
+async fn packs_are_granted_once_with_the_right_cards() {
+    use autobracket_server::packs;
+    let app = app(None).await;
+    let db = &app.state.db;
+    seed(db).await;
+    let now = autobracket_server::db::now_unix();
+    sqlx::query("UPDATE ladder_seasons SET started_at = ?").bind(now - 30 * 86_400).execute(db).await.unwrap();
+    // An unowned player enters too: no pack for it.
+    sqlx::query("INSERT INTO players (key, tag, created_at) VALUES ('k-free', 'Free', 1)").execute(db).await.unwrap();
+    // Account 12 (copper) wins over 5 (silver), 2 (gold) and the unowned player.
+    complete_event(db, 1, &["k12", "k5", "k2", "k-free"], now - 3600).await;
+
+    assert_eq!(packs::grant_event(&app.state, 1, now).await.unwrap(), 3);
+    assert_eq!(packs::grant_event(&app.state, 1, now).await.unwrap(), 0, "idempotent");
+    let g = grants(db).await;
+    assert_eq!(g.iter().map(|g| (g.0, g.1.as_str(), g.2)).collect::<Vec<_>>(), [(2, "event", 1), (5, "event", 1), (12, "event", 1)]);
+    // The podium (12 first with the event win's foil, 5 second, 2 third), then the entrant's own.
+    let podium = [(12, "secret".to_owned(), true), (5, "rare".to_owned(), false), (2, "ultra".to_owned(), false)];
+    for (i, own) in [(0, 2), (1, 5), (2, 12)] {
+        let got = cards_of(&g[i]);
+        assert_eq!(got[..3], podium, "{got:?}");
+        assert_eq!(got[3].0, own);
+    }
+
+    // The week: set 1 (1 beat 12) ended in this week; nobody else played.
+    sqlx::query("UPDATE ladder_sets SET ended_at = ? WHERE id = 1").bind(now - 60).execute(db).await.unwrap();
+    let week = packs::week_start(now);
+    assert_eq!(packs::grant_week(&app.state, week, now).await.unwrap(), 2);
+    assert_eq!(packs::grant_week(&app.state, now, now).await.unwrap(), 0, "idempotent, any time in the week");
+    assert_eq!(packs::grant_week(&app.state, week - 7 * 86_400, now).await.unwrap(), 0, "nobody played the week before");
+    let g = grants(db).await;
+    let col: Vec<_> = g.iter().filter(|g| g.1 == "collection").collect();
+    assert_eq!(col.iter().map(|g| (g.0, g.2)).collect::<Vec<_>>(), [(1, week), (12, week)]);
+    assert_eq!(cards_of(col[0]).iter().map(|c| c.0).collect::<Vec<_>>(), [12]);
+    assert_eq!(cards_of(col[1]).iter().map(|c| c.0).collect::<Vec<_>>(), [1]);
+
+    // The season: nothing while open; at its end, everyone rated: their card, then those beaten.
+    assert_eq!(packs::grant_season(&app.state, 1, now).await.unwrap(), 0);
+    sqlx::query("UPDATE ladder_seasons SET ended_at = ?").bind(now).execute(db).await.unwrap();
+    assert_eq!(packs::grant_season(&app.state, 1, now).await.unwrap(), 12);
+    assert_eq!(packs::grant_season(&app.state, 1, now).await.unwrap(), 0, "idempotent");
+    let g = grants(db).await;
+    let one = g.iter().find(|g| g.1 == "season" && g.0 == 1).unwrap();
+    assert_eq!(cards_of(one).iter().map(|c| c.0).collect::<Vec<_>>(), [1, 12]);
+    assert_eq!(cards_of(one)[0].1, "ultra", "rank 1 at the season's end, no event win: gold");
+
+    // The job runs them all again: nothing new.
+    assert_eq!(packs::tick(&app.state, now).await.unwrap(), 0);
+}
+
+/// Opening a pack marks it opened and adds its cards to the collection once; another account's
+/// pack is not theirs to open.
+#[tokio::test]
+async fn opening_a_pack_fills_the_collection_once() {
+    use autobracket_server::packs;
+    let app = app(None).await;
+    let db = &app.state.db;
+    seed(db).await;
+    let now = autobracket_server::db::now_unix();
+    sqlx::query("UPDATE ladder_seasons SET started_at = ?").bind(now - 30 * 86_400).execute(db).await.unwrap();
+    complete_event(db, 1, &["k12", "k5", "k2", "k3"], now - 3600).await;
+    packs::grant_event(&app.state, 1, now).await.unwrap();
+    let id: i64 = sqlx::query_scalar("SELECT id FROM pack_grants WHERE account_id = 12").fetch_one(db).await.unwrap();
+    let mut conn = db.acquire().await.unwrap();
+    assert_eq!(packs::unopened(&mut conn, 12).await.unwrap().len(), 1);
+    assert!(packs::open(&app.state, 5, id, now).await.unwrap().is_none(), "not 5's pack");
+    let p = packs::open(&app.state, 12, id, now).await.unwrap().unwrap();
+    assert_eq!(p.cards.len(), 4);
+    packs::open(&app.state, 12, id, now + 5).await.unwrap().unwrap();
+    assert!(packs::unopened(&mut conn, 12).await.unwrap().is_empty());
+    let owned = packs::collection(&mut conn, 12).await.unwrap();
+    // 12 holds its own card twice (on the podium and as its own), the others once.
+    let counts: Vec<(i64, i64)> = {
+        let mut v: Vec<_> = owned.iter().map(|o| (o.account, o.count)).collect();
+        v.sort();
+        v
+    };
+    assert_eq!(counts, [(2, 1), (5, 1), (12, 2)]);
+    assert!(owned.iter().find(|o| o.account == 12).unwrap().foil);
 }

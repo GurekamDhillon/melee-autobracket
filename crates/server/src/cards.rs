@@ -126,8 +126,84 @@ impl Card {
     }
 }
 
-/// `account`'s card of `season`, or `None` when they have no rating that season (no card) or the
-/// account is anonymised. `None` too for an unknown season.
+/// One season's cards, with what every card of it shares read once (the medals, the champion,
+/// the mains): build one per season, then ask it for as many cards as needed.
+pub struct Deck {
+    pub season: i64,
+    season_name: String,
+    season_no: i64,
+    /// When ranks and ratings are read: the season's end, else now.
+    at: i64,
+    finishes: HashMap<i64, finish::Finish>,
+    champion: Option<i64>,
+    mains: HashMap<(i64, i64), (i64, i64)>,
+}
+
+impl Deck {
+    /// `season`'s deck, or `None` for an unknown season.
+    pub async fn open(
+        db: &sqlx::SqlitePool,
+        conn: &mut SqliteConnection,
+        cfg: &LadderConfig,
+        season: i64,
+    ) -> Result<Option<Deck>, ApiError> {
+        let row: Option<(String, Option<i64>)> =
+            sqlx::query_as("SELECT name, ended_at FROM ladder_seasons WHERE id = ?")
+                .bind(season)
+                .fetch_optional(&mut *conn)
+                .await?;
+        let Some((season_name, ended)) = row else { return Ok(None) };
+        let season_no: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ladder_seasons WHERE id <= ?")
+            .bind(season)
+            .fetch_one(&mut *conn)
+            .await?;
+        Ok(Some(Deck {
+            season,
+            season_name,
+            season_no,
+            at: ended.unwrap_or_else(now_unix),
+            finishes: finish::season_finishes(db, conn, season).await?,
+            champion: finish::champion_before(conn, cfg, season).await?,
+            mains: crate::ladder::mains(conn, crate::ladder::MainsOf::Season(season)).await?,
+        }))
+    }
+
+    /// `account`'s card, or `None` when they have no rating this season (no card) or the
+    /// account is anonymised.
+    pub async fn card(
+        &self,
+        conn: &mut SqliteConnection,
+        cfg: &LadderConfig,
+        account: i64,
+    ) -> Result<Option<Card>, ApiError> {
+        let rated: Option<i64> =
+            sqlx::query_scalar("SELECT 1 FROM ladder_ratings WHERE account_id = ? AND season_id = ?")
+                .bind(account)
+                .bind(self.season)
+                .fetch_optional(&mut *conn)
+                .await?;
+        if rated.is_none() || crate::anonymise::is_anonymised(conn, account).await? {
+            return Ok(None);
+        }
+        let c = crate::ladder::rating::current(conn, cfg, account, self.season, self.at).await?;
+        let rank = board::rank(conn, cfg, self.season, self.at, account).await?;
+        let medal = self.finishes.get(&account).cloned();
+        Ok(Some(Card {
+            account,
+            season: self.season,
+            name: crate::ladder::display_name(conn, account).await?,
+            rank,
+            rating: c.rating.rating,
+            main: self.mains.get(&(0, account)).copied(),
+            foil: finish::achievement(medal.as_ref(), self.champion == Some(account)),
+            medal,
+            season_name: self.season_name.clone(),
+            season_no: self.season_no,
+        }))
+    }
+}
+
+/// `account`'s card of `season` ([`Deck::card`]); `None` too for an unknown season.
 pub async fn card(
     db: &sqlx::SqlitePool,
     conn: &mut SqliteConnection,
@@ -135,43 +211,10 @@ pub async fn card(
     account: i64,
     season: i64,
 ) -> Result<Option<Card>, ApiError> {
-    let row: Option<(String, Option<i64>)> =
-        sqlx::query_as("SELECT name, ended_at FROM ladder_seasons WHERE id = ?")
-            .bind(season)
-            .fetch_optional(&mut *conn)
-            .await?;
-    let Some((season_name, ended)) = row else { return Ok(None) };
-    let rated: Option<i64> =
-        sqlx::query_scalar("SELECT 1 FROM ladder_ratings WHERE account_id = ? AND season_id = ?")
-            .bind(account)
-            .bind(season)
-            .fetch_optional(&mut *conn)
-            .await?;
-    if rated.is_none() || crate::anonymise::is_anonymised(conn, account).await? {
-        return Ok(None);
+    match Deck::open(db, conn, cfg, season).await? {
+        Some(deck) => deck.card(conn, cfg, account).await,
+        None => Ok(None),
     }
-    let at = ended.unwrap_or_else(now_unix);
-    let c = crate::ladder::rating::current(conn, cfg, account, season, at).await?;
-    let rank = board::rank(conn, cfg, season, at, account).await?;
-    let main = crate::ladder::mains(conn, crate::ladder::MainsOf::Season(season)).await?.get(&(0, account)).copied();
-    let medal = finish::season_finishes(db, conn, season).await?.remove(&account);
-    let champion = finish::champion_before(conn, cfg, season).await? == Some(account);
-    let season_no: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ladder_seasons WHERE id <= ?")
-        .bind(season)
-        .fetch_one(&mut *conn)
-        .await?;
-    Ok(Some(Card {
-        account,
-        season,
-        name: crate::ladder::display_name(conn, account).await?,
-        rank,
-        rating: c.rating.rating,
-        main,
-        foil: finish::achievement(medal.as_ref(), champion),
-        medal,
-        season_name,
-        season_no,
-    }))
 }
 
 // ---- the picture ---------------------------------------------------------------------------
