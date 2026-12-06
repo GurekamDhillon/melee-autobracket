@@ -26,6 +26,21 @@
     <input type="file" id="mw-files" accept=".slp" multiple hidden>
   </section>
 
+  <section class="mw-reveal" id="mw-reveal" hidden>
+    <div class="mw-reveal-bar">
+      <span class="mw-label" id="mw-reveal-label">Moonwalk</span>
+      <div class="mw-picks" id="mw-picks" role="group" hidden></div>
+      <button type="button" class="mw-btn" id="mw-cover-download" hidden>Download</button>
+      <button type="button" class="mw-btn mw-primary" id="mw-cover-share" hidden>Share</button>
+      <button type="button" class="mw-btn" id="mw-skip">Skip ▸</button>
+    </div>
+    <div class="mw-pack" id="mw-pack"><div class="mw-pack-guard" id="mw-pack-guard"></div></div>
+    <div class="mw-studio" id="mw-studio" hidden>
+      <div class="mw-cover" id="mw-cover"></div>
+      <div class="mw-hand" id="mw-hand"></div>
+    </div>
+  </section>
+
   <section class="mw-stage" id="mw-stage" hidden>
     <button type="button" class="mw-arrow" id="mw-prev" aria-label="Previous">‹</button>
     <article class="mw-card" id="mw-card" aria-live="polite"></article>

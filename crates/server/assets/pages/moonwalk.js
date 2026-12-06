@@ -28,8 +28,9 @@
 
   const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-  // Optional art, only in a single-file build made with `--art`: keyed `<internal id>/<costume>`,
-  // a portrait ("css") and a stock icon ("stock") as data: URLs. Without it the page uses names
+  // Art: in a single-file build made with `--art`, keyed `<internal id>/<costume>`, a portrait
+  // ("css") and a stock icon ("stock") as data: URLs; on the site, the server's art pack
+  // (`AB.art`, its `/art/` route, when the server has one). Without either the page uses names
   // alone.
   const ART = (() => {
     const holder = $("mw-art");
@@ -42,9 +43,18 @@
   })();
   // External character id (Game Start) to the internal id the art is keyed by.
   const INTERNAL = [2, 3, 1, 24, 4, 5, 6, 17, 0, 18, 16, 8, 9, 12, 10, 15, 13, 14, 19, 7, 22, 20, 21, 26, 23, 25];
+  // Whether the page has art at all (the single-file build's, or the server's pack).
+  const HAS_ART = !!ART || !!$("ab-art");
+  // Sheik's portrait in the pack is upside down: she is shown by her stock icon alone.
+  const SHEIK = 19;
   // The costume played, else the default costume.
   function art(id, kind, costume) {
-    if (!ART) return null;
+    if (kind === "css" && id === SHEIK) return null;
+    if (!ART) {
+      const img = AB.art ? AB.art([id, costume || 0], kind) : null;
+      if (img) img.classList.add("mw-" + kind);
+      return img;
+    }
     const a = ART[INTERNAL[id] + "/" + (costume || 0)] || ART[INTERNAL[id] + "/0"];
     const url = a && a[kind];
     if (typeof url !== "string" || !/^data:image\/(png|webp);base64,/.test(url)) return null;
@@ -325,6 +335,7 @@
     // The frame pass may be showing its own progress.
     if (!framing) $("mw-progress").hidden = true;
     showResults(true);
+    if (reveal.stage === "sealed") openReveal();
     document.body.dataset.mwFiles = String(total);
     document.body.dataset.mwMs = String(Math.round(performance.now() - started));
     framePass();
@@ -608,7 +619,7 @@
       label: "Top characters",
       card(d) {
         const c = [el("div", "mw-label", "Top characters · " + yearLabel()),
-          rankRows(d.characters, (c) => charName(c.id), ART ? 3 : 5, (c) => art(c.id, "stock", c.costume))];
+          rankRows(d.characters, (c) => charName(c.id), HAS_ART ? 3 : 5, (c) => art(c.id, "stock", c.costume))];
         const top = d.characters[0];
         const portrait = top && art(top.id, "css", top.costume);
         if (portrait) {
@@ -1743,6 +1754,197 @@
     }, "image/png");
   }
 
+  // ---- the Moonwalk pack -----------------------------------------------------------------------
+
+  // moonwalk-cards.js (`MoonwalkCards`): on the site, ahead of this script. The single-file build
+  // has no pack and no cards: its Share draws the plain image above.
+  const CARDS = typeof MoonwalkCards === "undefined" ? null : MoonwalkCards;
+  // stage: "" (off), "sealed" (the folder is being read), "opening", "open" (cards peeling),
+  // "studio" (the cover and its styles).
+  const reveal = { stage: "", sealed: null, pack: null, vm: null, pics: null, covers: {}, style: "a", hand: [], gen: 0 };
+  const still = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+  // The year the pack names before the folder is read: the newest year among the files' dates,
+  // the current one when it has any (the year the page then opens on, but for odd clocks).
+  function guessYear(list) {
+    const now = new Date().getFullYear();
+    let best = 0;
+    for (const f of list) {
+      const y = f.lastModified ? new Date(f.lastModified).getFullYear() : 0;
+      if (y === now) return now;
+      if (y > best && y < now) best = y;
+    }
+    return best || now;
+  }
+
+  function flatPack(year) {
+    const w = el("div", "mw-pack-flat");
+    w.append(el("b", null, "MOONWALK"), el("b", null, String(year)));
+    $("mw-pack").append(w);
+  }
+
+  // The sealed pack goes up as soon as a folder is picked; the folder is read meanwhile.
+  function startReveal(year) {
+    if (!CARDS) return;
+    const gen = ++reveal.gen;
+    reveal.stage = "sealed";
+    reveal.year = year;
+    document.body.classList.add("mw-revealing");
+    $("mw-reveal").hidden = false;
+    $("mw-pack").hidden = false;
+    $("mw-studio").hidden = true;
+    $("mw-picks").hidden = true;
+    $("mw-cover-share").hidden = true;
+    $("mw-cover-download").hidden = true;
+    $("mw-pack-guard").hidden = false;
+    $("mw-skip").textContent = "Skip ▸";
+    if (still()) {
+      flatPack(year);
+      return;
+    }
+    CARDS.sealed($("mw-pack"), year).then((h) => {
+      if (gen !== reveal.gen || reveal.stage !== "sealed") h.destroy();
+      else reveal.sealed = h;
+    }, () => {
+      if (gen === reveal.gen && reveal.stage === "sealed") flatPack(year);
+    });
+  }
+
+  // The picture of a character for the cards (an image of the page's, or null).
+  const cardArt = (id, costume, kind) => art(id, kind, costume);
+
+  // The fast pass is done: the faces drawn, then the pack opens (the frame pass runs on in its
+  // workers meanwhile).
+  async function openReveal() {
+    if (reveal.stage !== "sealed" || !view.data) return;
+    const gen = reveal.gen;
+    reveal.stage = "opening";
+    let faces;
+    try {
+      reveal.vm = CARDS.model(view.data.summary, view.year, charName, stageName);
+      reveal.pics = await CARDS.pictures(reveal.vm, cardArt);
+      reveal.covers = {};
+      reveal.style = "a";
+      const coverA = await CARDS.cover("a", reveal.vm, reveal.pics);
+      reveal.covers.a = coverA;
+      reveal.hand = await CARDS.faces(reveal.vm, reveal.pics);
+      faces = reveal.hand.map((h) => h.canvas).concat(CARDS.coverFace(coverA, reveal.vm));
+    } catch (_) {
+      if (gen === reveal.gen) endReveal();
+      return;
+    }
+    if (gen !== reveal.gen) return;
+    const old = reveal.sealed;
+    if (!old) {
+      studio();
+      return;
+    }
+    let pack = null;
+    try {
+      pack = await CARDS.open($("mw-pack"), faces, String(view.year || reveal.vm.year), () => {
+        // the opened pack draws: the sealed one goes
+        if (reveal.sealed) {
+          reveal.sealed.destroy();
+          reveal.sealed = null;
+        }
+        if (pack) pack.canvas.classList.remove("mw-under");
+      }, () => {
+        if (gen === reveal.gen && reveal.stage === "open") studio();
+      });
+    } catch (_) {
+      if (gen === reveal.gen) studio();
+      return;
+    }
+    if (gen !== reveal.gen) {
+      pack.destroy();
+      return;
+    }
+    reveal.pack = pack;
+    reveal.stage = "open";
+    $("mw-pack-guard").hidden = true;
+  }
+
+  function stopPacks() {
+    for (const k of ["sealed", "pack"]) {
+      const h = reveal[k];
+      reveal[k] = null;
+      // a pack's onDone fires inside its own frame: freed once that frame has returned
+      if (h) setTimeout(() => h.destroy(), 0);
+    }
+    $("mw-pack").replaceChildren($("mw-pack-guard"));
+  }
+
+  // The cover studio: the cover in its style, A–D, Share and Download, the highlights beside it.
+  async function studio() {
+    stopPacks();
+    reveal.stage = "studio";
+    $("mw-pack").hidden = true;
+    $("mw-studio").hidden = false;
+    $("mw-skip").textContent = "Close";
+    $("mw-cover-share").hidden = false;
+    $("mw-cover-download").hidden = false;
+    const picks = $("mw-picks");
+    picks.replaceChildren(...CARDS.STYLES.map((k) => {
+      const b = el("button", "mw-btn", k.toUpperCase());
+      b.type = "button";
+      b.dataset.style = k;
+      b.setAttribute("aria-pressed", String(k === reveal.style));
+      b.addEventListener("click", () => pickStyle(k));
+      return b;
+    }));
+    picks.hidden = false;
+    $("mw-hand").replaceChildren(...reveal.hand.map((h) => h.canvas));
+    await pickStyle(reveal.style);
+  }
+
+  async function coverOf(style) {
+    if (!reveal.covers[style]) reveal.covers[style] = await CARDS.cover(style, reveal.vm, reveal.pics);
+    return reveal.covers[style];
+  }
+
+  async function pickStyle(style) {
+    reveal.style = style;
+    for (const b of $("mw-picks").children) b.setAttribute("aria-pressed", String(b.dataset.style === style));
+    const gen = reveal.gen;
+    const cv = await coverOf(style);
+    if (gen !== reveal.gen || reveal.style !== style) return;
+    $("mw-cover").replaceChildren(cv);
+    // the other styles drawn while this one is looked at
+    for (const k of CARDS.STYLES) if (!reveal.covers[k]) await coverOf(k).catch(() => null);
+  }
+
+  // Back to the year's screens (Skip, Close, or a new folder).
+  function endReveal() {
+    reveal.gen += 1;
+    reveal.stage = "";
+    stopPacks();
+    $("mw-reveal").hidden = true;
+    $("mw-pack").replaceChildren($("mw-pack-guard"));
+    document.body.classList.remove("mw-revealing");
+    if (view.data) draw();
+    else if (!busy && !files.length) $("mw-drop").hidden = false;
+  }
+
+  // The stats screens' Share: the studio for the code and year shown, without the pack.
+  async function openStudio() {
+    if (!view.data) return;
+    reveal.gen += 1;
+    stopPacks();
+    document.body.classList.add("mw-revealing");
+    $("mw-reveal").hidden = false;
+    const gen = reveal.gen;
+    reveal.vm = CARDS.model(view.data.summary, view.year, charName, stageName);
+    reveal.pics = await CARDS.pictures(reveal.vm, cardArt);
+    reveal.covers = {};
+    reveal.hand = await CARDS.faces(reveal.vm, reveal.pics);
+    if (gen !== reveal.gen) return;
+    await studio();
+  }
+
+  const coverShown = () => reveal.covers[reveal.style];
+  $("mw-cover-share").addEventListener("click", () => coverShown() && CARDS.share(coverShown(), reveal.vm, reveal.style));
+  $("mw-cover-download").addEventListener("click", () => coverShown() && CARDS.download(coverShown(), reveal.vm, reveal.style));
+  $("mw-skip").addEventListener("click", endReveal);
+
   // ---- inputs ---------------------------------------------------------------------------------
 
   // Dropped items (taken in the drop handler: entries, else files) as files, folders walked.
@@ -1780,8 +1982,11 @@
   $("mw-pick-files").addEventListener("click", () => $("mw-files").click());
   // Every pick replaces the run shown (a new folder is a new year, not more of the old one).
   async function pick(getList) {
+    if (reveal.stage) endReveal();
     if (busy || view.data || files.length) await newRun();
-    ingest(await getList());
+    const list = (await getList()).filter(isReplay);
+    if (list.length) startReveal(guessYear(list));
+    ingest(list);
   }
   for (const id of ["mw-dir", "mw-files"]) {
     $(id).addEventListener("change", (e) => {
@@ -1819,8 +2024,17 @@
   });
   $("mw-prev").addEventListener("click", () => go(view.card - 1));
   $("mw-next").addEventListener("click", () => go(view.card + 1));
-  $("mw-share").addEventListener("click", share);
+  $("mw-share").addEventListener("click", () => (CARDS ? openStudio() : share()));
   document.addEventListener("keydown", (e) => {
+    if (reveal.stage) {
+      // Space, → and Enter show the next card (the opener's own keys are off on this page).
+      if (reveal.pack && reveal.stage === "open" && !e.target.closest("a,button,input,select") &&
+        (e.key === " " || e.key === "ArrowRight" || e.key === "Enter")) {
+        e.preventDefault();
+        reveal.pack.next();
+      } else if (e.key === "Escape") endReveal();
+      return;
+    }
     if (!view.data || e.altKey || e.ctrlKey || e.metaKey) return;
     if (e.target && /^(SELECT|INPUT|TEXTAREA)$/.test(e.target.tagName)) return;
     if (!view.data) return;

@@ -180,8 +180,17 @@ const OVERLAY_CSS: &str = include_str!("../../assets/pages/overlay.css");
 const OVERLAY_JS: &str = include_str!("../../assets/pages/overlay.js");
 /// The recap's styles: the recap page's own, and the recap overlay's card.
 const RECAP_CSS: &str = include_str!("../../assets/pages/recap.css");
-/// Moonwalk's styles (the page's own layout on the site's tokens).
-const MOONWALK_CSS: &str = include_str!("../../assets/pages/moonwalk.css");
+/// Moonwalk's styles (the page's own layout on the site's tokens), then its cards' styles (the
+/// `mwc:` block moonwalk-cards.js draws the covers and pack faces with; inert on the page).
+const MOONWALK_CSS: &str = concat!(
+    include_str!("../../assets/pages/moonwalk.css"),
+    "
+",
+    include_str!("../../assets/pages/moonwalk-cards.css")
+);
+/// Moonwalk's cards (`MoonwalkCards`: the covers, the pack faces, the pack), ahead of the page's
+/// own script in its one inline block.
+pub(crate) const MOONWALK_CARDS_JS: &str = include_str!("../../assets/pages/moonwalk-cards.js");
 /// The recap's story panels, shared by the recap page and the recap overlay.
 const RECAP_PANELS_JS: &str = include_str!("../../assets/pages/recap-panels.js");
 
@@ -282,6 +291,14 @@ const IMG_SRC: &str = "img-src data:";
 fn assemble(name: &str, title: &str, body: &str, script: &str) -> Page {
     let engine = ENGINE_PAGES.contains(&name);
     let calendar = CALENDAR_PAGES.contains(&name);
+    let cards;
+    let script = if name == "moonwalk" {
+        cards = format!("{MOONWALK_CARDS_JS}
+{script}");
+        cards.as_str()
+    } else {
+        script
+    };
     let script = if engine {
         format!("{SITE_JS}\n{}\n{script}", *ENGINE_JS_PINNED)
     } else if calendar {
@@ -648,8 +665,19 @@ pub async fn player(
 /// `'wasm-unsafe-eval'` (compiling wasm) and `worker-src blob:` (the frame pass's workers)
 /// through [`wasm_csp`]; it still connects to nothing but this server, and the page fetches
 /// nothing but the wasm.
-pub async fn moonwalk() -> Response {
-    page("moonwalk")
+///
+/// Its Moonwalk pack runs the pack opener (`/pack/`, imported by the page's pinned script), so its
+/// policy alone gains `'self'` in `script-src` ([`moonwalk_csp`]); with an art pack it carries the
+/// art's manifest and `img-src 'self'` like the ladder's pages ([`crate::art::with_art`]).
+pub async fn moonwalk(State(state): State<AppState>) -> Response {
+    crate::art::with_art(&state, page_with_csp("moonwalk", |p| moonwalk_csp(&p.csp))).await
+}
+
+/// Moonwalk's policy: its engine page policy plus scripts from this server (the pack opener's
+/// modules). Its cards are drawn from data: images and its pack from canvases, so `img-src`
+/// stays as it is.
+fn moonwalk_csp(base: &str) -> String {
+    base.replacen("script-src ", "script-src 'self' ", 1)
 }
 
 /// The pages' fonts by file name (`assets/fonts/README.md` says where they come from).
@@ -892,6 +920,32 @@ mod tests {
         // The page's words: labels only, never the word the owner ruled out.
         let page = &PAGES["moonwalk"].html;
         assert!(!page.to_lowercase().contains("wrapped"));
+    }
+
+    /// Moonwalk's cards ask this server for the site's five fonts and the pack opener's module,
+    /// by fixed addresses, and nothing else: no address is built from the visitor's data, and
+    /// nothing is sent (the cards are drawn here, saved or shared from here).
+    #[test]
+    fn moonwalk_cards_fetch_only_fixed_assets() {
+        let js = super::MOONWALK_CARDS_JS;
+        for needle in [
+            "XMLHttpRequest", "WebSocket", "sendBeacon", "EventSource", "RTCPeerConnection",
+            "getJson", "postJson", "AB.post", "<form", "method:", "body:", "href=\"http", "https://",
+        ] {
+            assert!(!js.contains(needle), "moonwalk-cards.js has {needle:?}");
+        }
+        assert_eq!(js.matches("fetch(").count(), 1, "one fetch");
+        assert!(js.contains("await fetch(path);"), "the font fetch");
+        assert_eq!(js.matches("import(").count(), 1, "one import");
+        assert!(js.contains("import(PACK_MODULE)"));
+        assert!(js.contains("const PACK_MODULE = \"/pack/b/open-pack.js\";"));
+        // `path` is one of FONT_FILES' fixed addresses.
+        let fonts = &js[js.find("const FONT_FILES = [").unwrap()..];
+        let fonts = &fonts[..fonts.find("];").unwrap()];
+        assert_eq!(fonts.matches("\"/assets/fonts/").count(), 5, "{fonts}");
+        assert!(js.contains("FONT_FILES.map(async ([family, weight, path]) =>"));
+        // The page's words: labels only.
+        assert!(!js.to_lowercase().contains("wrapped"));
     }
 
     /// The one wasm carries both pages' exports: Moonwalk's `mw_*` and the recap's `sm_*`.

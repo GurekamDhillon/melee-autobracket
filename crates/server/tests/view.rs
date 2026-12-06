@@ -1063,9 +1063,18 @@ async fn moonwalk_page_and_wasm() {
     let page = res.text().await.unwrap();
     let hash = base64(&Sha256::digest(inline_block(&page, "script").as_bytes()));
     assert!(
-        csp.contains(&format!("script-src 'wasm-unsafe-eval' 'sha256-{hash}';")),
+        csp.contains(&format!("script-src 'self' 'wasm-unsafe-eval' 'sha256-{hash}';")),
         "{csp}"
     );
+    // Its pack's modules come from this server; its card images are data: (no blob: images).
+    assert!(csp.contains("img-src data:;"), "{csp}");
+    assert!(!csp.contains("blob: ;") && csp.ends_with("; worker-src blob:; frame-src 'self'"), "{csp}");
+    // The cards' script and styles ride in the page's one script and style.
+    let script = inline_block(&page, "script");
+    let cards = script.find("const MoonwalkCards = ").expect("the cards script");
+    assert!(cards < script.find("(function () {
+  const { el } = AB;").expect("the page script"));
+    assert_eq!(inline_block(&page, "style").matches("/* mwc:begin */").count(), 1);
     for directive in [
         "default-src 'none'",
         "connect-src 'self';",
