@@ -56,6 +56,13 @@ pub async fn load_latest_complete(
     load_matching(db, "WHERE state = 'complete'", "id DESC", limit).await
 }
 
+/// Complete events that started (else were created) at or after `since`, newest first.
+pub async fn load_complete_since(db: &SqlitePool, since: i64) -> Result<Vec<LoadedEvent>, ApiError> {
+    // `since` is an integer, so the clause stays code.
+    let filter = format!("WHERE state = 'complete' AND COALESCE(starts_at, created_at) >= {since}");
+    load_matching(db, &filter, "id DESC", NO_LIMIT).await
+}
+
 /// SQLite's "no limit".
 const NO_LIMIT: i64 = -1;
 

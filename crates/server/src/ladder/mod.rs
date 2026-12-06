@@ -22,6 +22,7 @@ macro_rules! name_sql {
 
 pub mod board;
 pub mod config;
+pub mod finish;
 pub mod ingest;
 pub mod members;
 pub mod posts;

@@ -34,6 +34,10 @@ pub struct Row {
     /// `[character, costume]` the player played most this season (external id), once any game
     /// counted.
     pub main: Option<[i64; 2]>,
+    /// The best event finish this season in the top 3 (`finish::Finish::to_json`), or null.
+    pub best_finish: Option<serde_json::Value>,
+    /// The card's full foil (`finish::achievement`).
+    pub achievement: bool,
 }
 
 /// The shown rows and how many players the season has.
@@ -77,6 +81,8 @@ async fn ranked(
                 trend: Vec::new(),
                 delta: None,
                 main: None,
+                best_finish: None,
+                achievement: false,
             }
         })
         .collect();

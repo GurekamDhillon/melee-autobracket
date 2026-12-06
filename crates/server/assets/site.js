@@ -513,10 +513,34 @@ const AB = (function () {
     return face;
   }
 
-  // Draws `p`'s card into `host` (its frame from the rank; `opts.cls` adds classes to the host).
+  // The medal: a placement in an event (gold, silver or bronze enamel), pinned on the card's
+  // top-right corner. `f`: {place, event}; top 3 only. `label` names what the place is (the
+  // player's best finish, or the event's result).
+  const MEDALS = ["gold", "silver", "bronze"];
+  function tcMedal(f, label) {
+    const place = f && Number(f.place);
+    if (!(place >= 1 && place <= MEDALS.length)) return null;
+    const m = el("span", "tc-medal tc-m-" + MEDALS[place - 1]);
+    const text = [label, ordinal(place), f.event].filter(Boolean).join(" · ");
+    m.setAttribute("role", "img");
+    m.setAttribute("aria-label", text);
+    m.title = text;
+    const face = el("span", "tc-medal-face");
+    face.setAttribute("aria-hidden", "true");
+    face.append(el("b", null, String(place)), el("small", null, ordinal(place).slice(String(place).length)));
+    m.append(face);
+    return m;
+  }
+
+  // Draws `p`'s card into `host`. Each meaning has its own channel: the frame's metal is the
+  // season rank (`opts.frame` overrides it: the podium's gold, silver and bronze), the medal an
+  // event placement (`opts.medal`, else the player's `best_finish`), and the full foil the
+  // server's `achievement` flag (the rule is `ladder::finish::achievement`); every other card
+  // keeps a plain sheen. `opts.cls` adds classes to the host.
   function tradingCard(host, p, opts) {
     const o = opts || {};
-    host.className = "tc-host tc-" + tierOf(p.rank) + (o.cls ? " " + o.cls : "");
+    host.className = "tc-host tc-" + (o.frame || tierOf(p.rank)) + (o.cls ? " " + o.cls : "");
+    host.classList.toggle("tc-foil", Boolean(p.achievement));
     const tilt = el("div", "tc-tilt");
     const card = el("div", "tc");
     const front = tcFront(p);
@@ -541,7 +565,12 @@ const AB = (function () {
       });
     }
     tilt.append(card, cover);
-    // Tilt and foil for a mouse or pen; a touch leaves the card still.
+    const medal = o.medal ? tcMedal(o.medal, o.medalLabel) : tcMedal(p.best_finish, "Best finish");
+    if (medal) {
+      tilt.append(medal);
+      host.classList.add("tc-medaled");
+    }
+    // Tilt and sheen for a mouse or pen; a touch leaves the card still.
     const rest = () => {
       tilt.style.setProperty("--rx", "0deg");
       tilt.style.setProperty("--ry", "0deg");

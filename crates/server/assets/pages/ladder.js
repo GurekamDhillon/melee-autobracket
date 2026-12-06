@@ -134,7 +134,8 @@
       const slot = el("li", "slot s" + p.rank);
       const host = el("div");
       AB.tradingCard(host, Object.assign({}, p, { season: data.season, season_no: data.season_no }),
-        { href: profile(p.account_id) });
+        // The podium's frames follow the plinths: gold, silver, bronze.
+        { href: profile(p.account_id), frame: ["gold", "silver", "bronze"][p.rank - 1] });
       const plinth = el("div", "plinth");
       plinth.setAttribute("aria-hidden", "true");
       plinth.append(el("b", null, String(p.rank)));

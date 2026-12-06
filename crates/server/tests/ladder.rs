@@ -271,6 +271,69 @@ async fn both_streams_count_a_game_and_a_set_rates_both_players() {
     assert_eq!(board["players"][0]["account_id"], b);
 }
 
+/// The card's medal and foil: a ladder player's best event finish this season (top 3 only),
+/// and the achievement flag for an event win (`ladder::finish::achievement`).
+#[tokio::test]
+async fn cards_carry_the_best_event_finish_and_the_foil_for_a_win() {
+    let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(base_ladder())).await;
+    let (_, a, b) = paired(&app).await;
+    let now = now_unix();
+    let (b1, b2) = (bc("b1", "TEST#001", "uid-1"), bc("b2", "TEST#002", "uid-2"));
+    for n in 1..=2 {
+        let g = game("mode.direct-7", n, 2).build();
+        ladder::ingest(&app.state, Some(&b1), &g, now).await.unwrap();
+        ladder::ingest(&app.state, Some(&b2), &g, now).await.unwrap();
+    }
+    let player = |id: i64| format!("{}/ladder/api/players/{id}", app.url);
+    let pa: Value = reqwest::get(player(a)).await.unwrap().json().await.unwrap();
+    assert_eq!((&pa["best_finish"], &pa["achievement"]), (&Value::Null, &json!(false)));
+    // A four-player bracket this season: b wins it, a is second; Cy and Di have no account.
+    for (key, tag, acct) in [("k-a", "Ava", Some(a)), ("k-b", "Bo", Some(b)), ("k-c", "Cy", None), ("k-d", "Di", None)] {
+        sqlx::query("INSERT INTO players (key, tag, created_at, account_id) VALUES (?, ?, 1, ?)")
+            .bind(key)
+            .bind(tag)
+            .bind(acct)
+            .execute(&app.state.db)
+            .await
+            .unwrap();
+    }
+    let mut br = bracket::build(bracket::Format::SingleElim, 4).unwrap();
+    while let Some(&set) = br.ready_sets().first() {
+        let id = |i: usize| match br.sets[set as usize].slots[i] {
+            bracket::Slot::Entrant(e) => e,
+            _ => u32::MAX,
+        };
+        let w = u8::from(id(1) < id(0));
+        br.report(set, w).unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO events (id, name, format, ruleset_json, state, bracket_json, created_at)
+         VALUES (1, 'Cup', 'single_elim', '{}', 'complete', ?, ?)",
+    )
+    .bind(serde_json::to_string(&br).unwrap())
+    .bind(now + 1)
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+    for (seed, key) in ["k-b", "k-a", "k-c", "k-d"].iter().enumerate() {
+        sqlx::query("INSERT INTO entrants (event_id, player_key, seed, engine_build) VALUES (1, ?, ?, 'x')")
+            .bind(key)
+            .bind(seed as i64)
+            .execute(&app.state.db)
+            .await
+            .unwrap();
+    }
+    let pa: Value = reqwest::get(player(a)).await.unwrap().json().await.unwrap();
+    let pb: Value = reqwest::get(player(b)).await.unwrap().json().await.unwrap();
+    assert_eq!(pa["best_finish"], json!({"place": 2, "event_id": 1, "event": "Cup"}));
+    assert_eq!(pa["achievement"], false, "second place keeps the plain sheen");
+    assert_eq!(pb["best_finish"]["place"], 1);
+    assert_eq!(pb["achievement"], true, "an event win earns the foil");
+    let board: Value = reqwest::get(format!("{}/ladder/api/leaderboard", app.url)).await.unwrap().json().await.unwrap();
+    let row = board["players"].as_array().unwrap().iter().find(|r| r["account_id"] == b).unwrap();
+    assert_eq!((&row["best_finish"]["place"], &row["achievement"]), (&json!(1), &json!(true)));
+}
+
 #[tokio::test]
 async fn disagreeing_streams_hold_the_set_for_an_organiser() {
     let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(base_ladder())).await;

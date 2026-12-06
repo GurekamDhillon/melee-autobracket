@@ -20,6 +20,8 @@ pub const LABELS: &[&str] = &[
     "Card",
     "Flip",
     "Best matchup",
+    // the trading card's medal: its label, before the ordinal and the event (pending owner OK)
+    "Best finish",
     // the ladder's rankings column (owner OK 2026-12-05)
     "Last 5",
     // names

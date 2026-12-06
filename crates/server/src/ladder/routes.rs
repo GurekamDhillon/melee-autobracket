@@ -180,8 +180,22 @@ async fn leaderboard(
         .await?;
     let mut page = board::page(&mut conn, cfg, season, now, me).await?;
     let season_mains = super::mains(&mut conn, super::MainsOf::Season(season)).await?;
+    let mut finishes = super::finish::season_finishes(&state.db, &mut conn, season).await?;
+    let champion = super::finish::last_champion(&mut conn, cfg).await?;
+    let hidden_rows = crate::anonymise::anonymised_among(
+        &mut conn,
+        &page.rows.iter().map(|r| r.account_id).collect::<Vec<_>>(),
+    )
+    .await?;
     for r in page.rows.iter_mut() {
         r.main = season_mains.get(&(0, r.account_id)).map(|m| [m.0, m.1]);
+        // The medal and the foil (`finish`); an anonymised player's events stay unnamed.
+        if hidden_rows.contains(&r.account_id) {
+            continue;
+        }
+        let f = finishes.remove(&r.account_id);
+        r.achievement = super::finish::achievement(f.as_ref(), champion == Some(r.account_id));
+        r.best_finish = f.as_ref().map(super::finish::Finish::to_json);
     }
     let sets: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM ladder_sets WHERE season_id = ? AND state = 'done'")
@@ -381,6 +395,14 @@ async fn player(
     .fetch_one(&mut *conn)
     .await?;
     let best = best_matchup(&mut conn, id, season).await?;
+    // The medal and the foil (`finish`); an anonymised player's events stay unnamed.
+    let hidden = crate::anonymise::is_anonymised(&mut conn, id).await?;
+    let finish = if hidden {
+        None
+    } else {
+        super::finish::season_finishes(&state.db, &mut conn, season).await?.remove(&id)
+    };
+    let champion = !hidden && super::finish::last_champion(&mut conn, cfg).await? == Some(id);
     let mut recent = Vec::new();
     for (sid, a, b, st, wa, wb, winner, reason, ended) in sets {
         let (opp, mine, theirs) = if a == id { (b, wa, wb) } else { (a, wb, wa) };
@@ -416,6 +438,8 @@ async fn player(
         "season_no": season_no,
         "peak": peak,
         "best_matchup": best,
+        "best_finish": finish.as_ref().map(super::finish::Finish::to_json),
+        "achievement": super::finish::achievement(finish.as_ref(), champion),
         "rating": c.rating.rating,
         "rd": c.rating.rd,
         "wins": c.wins,

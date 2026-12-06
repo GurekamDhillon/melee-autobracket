@@ -1539,6 +1539,8 @@ img.bc-stock { width: 18px; height: 18px; object-fit: contain; }
 .tc-host[hidden] { display: none; }
 .tc-copper { --tc-frame: linear-gradient(140deg, #f6d9c4 0%, #c8693c 16%, #6e2c12 36%, #f0a77c 52%, #9c4521 70%, #ffdcc4 86%, #74321a 100%); --tc-glow: rgba(214, 112, 60, 0.55); --tc-pane: radial-gradient(75% 75% at 50% 32%, #e08452, #8c3b1b 55%, #2c1208); --tc-ink: #ffb98f; }
 .tc-silver { --tc-frame: linear-gradient(140deg, #f4f6fa 0%, #9aa3b1 16%, #4a515c 36%, #e9edf5 52%, #727b88 70%, #ffffff 86%, #59606b 100%); --tc-glow: rgba(200, 212, 232, 0.5); --tc-pane: radial-gradient(75% 75% at 50% 32%, #a9b6cb, #4d5869 55%, #161b22); --tc-ink: #dfe7f5; }
+/* bronze: the podium's third place only; warmer and darker than copper, less pink */
+.tc-bronze { --tc-frame: linear-gradient(140deg, #f1d3a2 0%, #b07428 16%, #4e2b08 36%, #e0a85a 52%, #865016 70%, #f6dcb0 86%, #5a3509 100%); --tc-glow: rgba(196, 128, 44, 0.5); --tc-pane: radial-gradient(75% 75% at 50% 32%, #c98a3c, #6e4012 55%, #1f1304); --tc-ink: #eab56a; }
 .tc-gold { --tc-frame: linear-gradient(140deg, #fff3c4 0%, #e0a92e 16%, #7a4f0a 36%, #ffe08a 52%, #b8820f 70%, #fff6d0 86%, #8a5c0c 100%); --tc-glow: rgba(255, 196, 64, 0.6); --tc-pane: radial-gradient(75% 75% at 50% 32%, #ffd36e, #a8700c 55%, #2e1d04); --tc-ink: #ffd879; }
 .tc-tilt { --mx: 50%; --my: 30%; --rx: 0deg; --ry: 0deg; position: relative; width: var(--tc-w); aspect-ratio: 63 / 88; border-radius: calc(16 * var(--tc-u)); transform: rotateX(var(--ry)) rotateY(var(--rx)); transform-style: preserve-3d; transition: transform 0.3s var(--ease); }
 .tc-tilt.lit { transition: transform 60ms linear; }
@@ -1583,12 +1585,38 @@ img.tc-pic { position: absolute; left: 50%; top: -2%; width: 96%; height: auto; 
 /* the flip: a button over the whole card */
 .tc-flip { position: absolute; inset: 0; z-index: 3; border: 0; padding: 0; margin: 0; background: none; border-radius: calc(16 * var(--tc-u)); cursor: pointer; transform: translateZ(40px); }
 .tc-flip:focus-visible { outline: 2px solid var(--focus); outline-offset: 4px; }
-/* the foil: a rainbow film and a hot spot under the pointer */
+/* the sheen every card has: a soft white light under a fine pointer, no colour */
 .tc-tilt::after { content: ""; position: absolute; inset: 0; z-index: 2; border-radius: calc(16 * var(--tc-u)); pointer-events: none; opacity: 0; transform: translateZ(20px);
+  background: radial-gradient(circle at var(--mx) var(--my), rgba(255, 255, 255, 0.55), rgba(255, 255, 255, 0.08) 30%, rgba(255, 255, 255, 0) 55%);
+  mix-blend-mode: soft-light; }
+.tc-tilt.lit::after { opacity: 0.6; }
+/* the full holographic foil, for an achievement only (ladder::finish::achievement): a rainbow
+   film that shows at rest too (so touch and reduced motion still read it), brighter and moving
+   with a fine pointer */
+.tc-foil .tc-tilt::after {
   background: radial-gradient(circle at var(--mx) var(--my), rgba(255, 255, 255, 0.7), rgba(255, 255, 255, 0) 26%),
     repeating-linear-gradient(115deg, #ff5a36 0%, #ffd36e 4%, #6effc8 8%, #6ec8ff 12%, #c86eff 16%, #ff5a36 20%);
-  background-size: 100% 100%, 300% 300%; background-position: center, var(--mx) var(--my); mix-blend-mode: color-dodge; }
-.tc-tilt.lit::after { opacity: 0.28; }
+  background-size: 100% 100%, 300% 300%; background-position: center, var(--mx) var(--my); mix-blend-mode: color-dodge; opacity: 0.14; }
+.tc-foil .tc-tilt.lit::after { opacity: 0.34; }
+.tc-foil .tc-face { box-shadow: 0 28px 56px rgba(0, 0, 0, 0.6), 0 0 44px -6px rgba(170, 220, 255, 0.45), inset 0 0 0 1px rgba(255, 255, 255, 0.3); }
+/* the medal: an event placement as a round enamel pin on the top-right corner, its rim in the
+   medal's metal, the place in Hasklig */
+.tc-medal { --md: max(36px, calc(54 * var(--tc-u))); position: absolute; z-index: 4; top: calc(-12 * var(--tc-u)); right: calc(-12 * var(--tc-u)); width: var(--md); height: var(--md); border-radius: 50%; transform: translateZ(50px) rotate(8deg); cursor: default;
+  padding: calc(4 * var(--tc-u)); background: conic-gradient(from 210deg, var(--md-rim1), var(--md-rim2) 25%, var(--md-rim1) 50%, var(--md-rim2) 75%, var(--md-rim1));
+  box-shadow: 0 6px 14px rgba(0, 0, 0, 0.55), 0 1px 0 rgba(255, 255, 255, 0.35) inset, 0 0 0 1px rgba(0, 0, 0, 0.55); }
+.tc-medal-face { position: relative; display: flex; align-items: baseline; justify-content: center; width: 100%; height: 100%; padding-top: 22%; border-radius: 50%; overflow: hidden;
+  background: radial-gradient(70% 70% at 38% 30%, var(--md-hi), var(--md-enamel) 62%, var(--md-deep));
+  box-shadow: inset 0 2px 3px rgba(0, 0, 0, 0.45), inset 0 -1px 0 rgba(255, 255, 255, 0.25); color: var(--md-ink); font-family: var(--f-mono); font-variant-ligatures: none; }
+/* the enamel's gloss */
+.tc-medal-face::after { content: ""; position: absolute; left: 14%; top: 8%; width: 60%; height: 34%; border-radius: 50%; background: linear-gradient(180deg, rgba(255, 255, 255, 0.5), rgba(255, 255, 255, 0)); pointer-events: none; }
+.tc-medal b { font-weight: 500; font-size: max(15px, calc(22 * var(--tc-u))); line-height: 1; text-shadow: 0 1px 0 rgba(255, 255, 255, 0.35); }
+.tc-medal small { font-weight: 500; font-size: max(8px, calc(10 * var(--tc-u))); line-height: 1; margin-left: 1px; }
+/* the rank number moves in from under the medal */
+.tc-medaled .tc-head { padding-right: calc(42 * var(--tc-u)); }
+.tc-m-gold { --md-rim1: #fff0b0; --md-rim2: #a8730c; --md-hi: #ffe58a; --md-enamel: #e2a31c; --md-deep: #8a5806; --md-ink: #3a2400; }
+.tc-m-silver { --md-rim1: #ffffff; --md-rim2: #7c8593; --md-hi: #f2f5fa; --md-enamel: #b8c2d0; --md-deep: #6c7684; --md-ink: #1c222b; }
+.tc-m-bronze { --md-rim1: #f0c48c; --md-rim2: #6e3f12; --md-hi: #e0a45e; --md-enamel: #a9682a; --md-deep: #5a3210; --md-ink: #fff1dc; }
+.tc-m-bronze b { text-shadow: 0 1px 0 rgba(0, 0, 0, 0.35); }
 @media (prefers-reduced-motion: no-preference) {
   .tc { transition: transform 0.6s var(--ease); }
   .tc-tilt::after { transition: opacity 0.35s; }
@@ -1596,6 +1624,7 @@ img.tc-pic { position: absolute; left: 50%; top: -2%; width: 96%; height: auto; 
 @media (prefers-reduced-motion: reduce), (hover: none) {
   .tc-tilt { transform: none; }
   .tc-tilt::after { display: none; }
+  .tc-foil .tc-tilt::after { display: block; opacity: 0.14; }
 }
 .tc-top + .ld-stage { margin-top: 26px; }
 @media (max-width: 720px) {
@@ -1778,6 +1807,9 @@ img.tc-pic { position: absolute; left: 50%; top: -2%; width: 96%; height: auto; 
   .pod .tc-host { --tc-w: min(162px, 41vw); }
   .pod .s1 .tc-host { --tc-w: min(250px, 66vw); }
   .pod .s2 .tc-host, .pod .s3 .tc-host { transform: none; }
+  /* the small cards' medals: the number alone (the suffix does not fit) */
+  .pod .s2 .tc-medal small, .pod .s3 .tc-medal small { display: none; }
+  .pod .s2 .tc-medal-face, .pod .s3 .tc-medal-face { align-items: center; padding-top: 0; }
   .pod .s2 .tc-line, .pod .s3 .tc-line, .pod .s2 .tc-cn, .pod .s3 .tc-cn, .pod .s2 .tc-foot .t-label, .pod .s3 .tc-foot .t-label { display: none; }
   .pod .s2 .tc-front, .pod .s3 .tc-front { grid-template-rows: auto 1fr auto; }
   .s1 .plinth { height: 40px; font-size: 40px; margin: 14px 0 18px; width: 86%; }

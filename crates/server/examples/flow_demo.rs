@@ -319,14 +319,18 @@ fn broadcast(account: i64, code: &str) -> Broadcast {
 
 /// Plays set `set` out, `first` winning it (its games alternate, `first` taking game 1 and the
 /// last): each game reaches the ladder from both players' broadcasts, as the Launcher viewer
-/// hands them over. Then the win% worker runs until no game waits.
-async fn play_out(state: &AppState, set: i64, first: i64) {
+/// hands them over. Then the win% worker runs until no game waits. A code the replay writer
+/// cannot hold, or a game it fails on, ends it with a label.
+async fn play_out(state: &AppState, set: i64, first: i64) -> Result<(), &'static str> {
     let (a, b, code_a, code_b, best_of): (i64, i64, String, String, i64) =
         sqlx::query_as("SELECT a, b, code_a, code_b, best_of FROM ladder_sets WHERE id = ?")
             .bind(set)
             .fetch_one(&state.db)
             .await
             .expect("set row");
+    if replay::normalize_code(&code_a).is_none() || replay::normalize_code(&code_b).is_none() {
+        return Err("Bad code");
+    }
     let need = best_of / 2 + 1;
     let match_id = format!("mode.direct-demo-{set}");
     let (ba, bb) = (broadcast(a, &code_a), broadcast(b, &code_b));
@@ -343,9 +347,10 @@ async fn play_out(state: &AppState, set: i64, first: i64) {
         }
         let first_wins = n % 2 == 1 || (wa + wb + 1 == 2 * need - 1);
         let a_wins = (first == a) == first_wins;
-        let bytes = game([(a, &code_a), (b, &code_b)], &match_id, n, a_wins);
+        let sides = [(a, code_a.as_str()), (b, code_b.as_str())];
+        let bytes = std::panic::catch_unwind(|| game(sides, &match_id, n, a_wins)).map_err(|_| "Replay failed")?;
         for bc in [&ba, &bb] {
-            let out = ladder::ingest(state, Some(bc), &bytes, now_unix()).await.expect("ingest");
+            let out = ladder::ingest(state, Some(bc), &bytes, now_unix()).await.map_err(|_| "Replay failed")?;
             println!("set {set} game {n} from {}: {out:?}", bc.name);
         }
         n += 1;
@@ -371,6 +376,7 @@ async fn play_out(state: &AppState, set: i64, first: i64) {
     if shaped {
         shape_win_lines(state, set).await;
     }
+    Ok(())
 }
 
 /// The synthetic model is not real weights and its line is flat, so each game's win% line is
@@ -426,7 +432,7 @@ async fn shape_win_lines(state: &AppState, set: i64) {
 }
 
 async fn opponent_joins(State(demo): State<Demo>, headers: HeaderMap) -> Response {
-    let Some(me) = who(&headers) else { return label_page(StatusCode::UNAUTHORIZED, "Signed out") };
+    let Some(me) = who(&headers) else { return Redirect::to("/demo").into_response() };
     match match_for(&demo.state, me).await {
         Ok(_) => Redirect::to("/ladder/queue").into_response(),
         Err(label) => label_page(StatusCode::CONFLICT, label),
@@ -434,12 +440,14 @@ async fn opponent_joins(State(demo): State<Demo>, headers: HeaderMap) -> Respons
 }
 
 async fn finish_set(State(demo): State<Demo>, headers: HeaderMap) -> Response {
-    let Some(me) = who(&headers) else { return label_page(StatusCode::UNAUTHORIZED, "Signed out") };
+    let Some(me) = who(&headers) else { return Redirect::to("/demo").into_response() };
     let set = match match_for(&demo.state, me).await {
         Ok(set) => set,
         Err(label) => return label_page(StatusCode::CONFLICT, label),
     };
-    play_out(&demo.state, set, me).await;
+    if let Err(label) = play_out(&demo.state, set, me).await {
+        return label_page(StatusCode::UNPROCESSABLE_ENTITY, label);
+    }
     Redirect::to(&format!("/ladder/sets/{set}")).into_response()
 }
 
@@ -497,6 +505,47 @@ async fn index(State(demo): State<Demo>, headers: HeaderMap) -> Response {
 }
 
 // ---- setup ----------------------------------------------------------------------------------
+
+/// The demo's finished brackets: a made-up name and the entrants (account ids) in the order
+/// they finish, which is also their seeding.
+const DEMO_EVENTS: [(&str, [i64; 4]); 2] = [("Harbour Weekly 12", [13, 11, 12, 14]), ("Lantern Cup 3", [3, 8, 6, 7])];
+
+/// A complete single-elimination event `id` in which the earlier of `finish` wins every set.
+async fn seed_event(state: &AppState, id: i64, name: &str, finish: &[i64; 4], at: i64) {
+    let mut b = bracket::build(bracket::Format::SingleElim, 4).expect("bracket");
+    loop {
+        let ready = b.ready_sets();
+        let Some(&set) = ready.first() else { break };
+        let slot = |i: usize| match b.sets[set as usize].slots[i] {
+            bracket::Slot::Entrant(e) => e,
+            _ => u32::MAX,
+        };
+        // Entrant ids are seeds, and seeds are the finishing order: the lower id wins.
+        let winner = u8::from(slot(1) < slot(0));
+        b.report(set, winner).expect("report");
+    }
+    assert!(b.is_complete());
+    let ruleset = serde_json::to_string(&state.cfg.ruleset).expect("ruleset");
+    let json = serde_json::to_string(&b).expect("bracket json");
+    sqlx::query(
+        "INSERT INTO events (id, name, format, ruleset_json, state, bracket_json, created_at, starts_at)
+         VALUES (?, ?, 'single_elim', ?, 'complete', ?, ?, ?)",
+    )
+    .bind(id)
+    .bind(name)
+    .bind(ruleset)
+    .bind(json)
+    .bind(at)
+    .bind(at)
+    .execute(&state.db)
+    .await
+    .expect("event");
+    for (seed, account) in finish.iter().enumerate() {
+        exec(state, &format!(
+            "INSERT INTO entrants (event_id, player_key, seed, engine_build) VALUES ({id}, 'demo-key-{account}', {seed}, 'demo')"
+        )).await;
+    }
+}
 
 async fn exec(state: &AppState, sql: &str) {
     sqlx::query(sqlx::AssertSqlSafe(sql.to_owned())).execute(&state.db).await.expect(sql);
@@ -559,8 +608,15 @@ async fn main() {
             // Late enough that the rating window covers any gap between the two.
             ladder::queue::pair(state, now + 3600).await.expect("pair");
             let seed = active_set(state, hi).await.expect("seed set");
-            play_out(state, seed, winner).await;
+            play_out(state, seed, winner).await.expect("seed set played");
         }
+    }
+
+    // Two finished brackets this season, so the cards wear medals and the foil: an underdog
+    // from the copper tail wins one (a gold medal on a copper frame, and the event win's foil),
+    // the ladder's top players place in the other.
+    for (n, (name, finish)) in DEMO_EVENTS.iter().enumerate() {
+        seed_event(state, n as i64 + 1, name, finish, now + 1).await;
     }
 
     let url = &app.url;
