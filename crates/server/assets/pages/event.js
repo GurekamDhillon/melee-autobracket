@@ -399,10 +399,13 @@
     tag.replaceChildren(i);
   }
 
+  // Whether the signed-in player is entered, as the sign-up block last heard: the hero's
+  // Enter ▸ reads Signed up while they are, and Enter ▸ again after a withdrawal.
+  let meEntered = false;
   function heroGo(state) {
     const go = [];
     if (state === "signup") {
-      const a = el("a", "btn btn-accent", "Enter ▸");
+      const a = meEntered ? el("a", "btn", "Signed up") : el("a", "btn btn-accent", "Enter ▸");
       a.href = "#ev-client";
       go.push(a);
     } else {
@@ -454,6 +457,10 @@
       me = await getJson("/v1/events/" + eventId + "/signup");
     } catch (_) {
       return;
+    }
+    if (meEntered !== !!me.entered) {
+      meEntered = !!me.entered;
+      heroGo("signup");
     }
     const go = el("div", "ev-signup");
     if (!me.signed_in) {
