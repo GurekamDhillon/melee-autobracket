@@ -25,6 +25,8 @@ pub struct Row {
     pub provisional: bool,
     /// `[wins, losses]` over the player's last ten rated sets this season.
     pub last10: [i64; 2],
+    /// Those sets' results as `W` and `L`, oldest first (the newest last).
+    pub form: String,
     /// The rating before the oldest of those sets, then after each, oldest first.
     pub trend: Vec<f64>,
     /// The rating change from the player's last rated set this season.
@@ -71,6 +73,7 @@ async fn ranked(
                 losses: c.losses,
                 provisional: c.provisional(cfg),
                 last10: [0, 0],
+                form: String::new(),
                 trend: Vec::new(),
                 delta: None,
                 main: None,
@@ -194,6 +197,7 @@ pub async fn page(
         let Some(sets) = by_id.get(&r.account_id) else { continue };
         let won = sets.iter().filter(|s| s.2 == Some(r.account_id)).count() as i64;
         r.last10 = [won, sets.len() as i64 - won];
+        r.form = sets.iter().rev().map(|s| if s.2 == Some(r.account_id) { 'W' } else { 'L' }).collect();
         r.trend = sets.iter().rev().map(|s| s.1).collect();
         if let Some(oldest) = sets.last() {
             r.trend.insert(0, oldest.0);

@@ -418,6 +418,297 @@ const AB = (function () {
     return svg;
   }
 
+  // ---- the ladder's trading card: the player page's own, and the leaderboard's podium -------
+  // A metallic frame by rank (TIERS: the best rank each frame starts at; copper below them), the
+  // main's render from the art pack (else the character's name as type), tag, rank, rating and
+  // the card number. With `opts.href` the card is a link there (the front only); else a button
+  // over it flips it to the back (record, win%, peak, best matchup, the last ten sets). Tilt and
+  // foil follow a fine pointer; a still card under reduced motion and on touch.
+  const TIERS = [[3, "gold"], [10, "silver"]];
+  const tierOf = (rank) => (TIERS.find(([top]) => rank && rank <= top) || [0, "copper"])[1];
+  const still = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  function tcHead(p) {
+    const head = el("div", "tc-head");
+    head.append(el("b", null, p.name), el("span", "num", p.rank ? "#" + p.rank : "–"));
+    return head;
+  }
+
+  function tcFoot(p, label, value) {
+    const foot = el("div", "tc-foot");
+    const left = el("div");
+    left.append(el("span", "tc-big num", value), el("span", "t-label", label));
+    const cn = el("span", "tc-cn num", (p.rank ? "#" + p.rank : "#–") + " / S" + (p.season_no || 1));
+    cn.prepend(el("i"));
+    foot.append(left, cn);
+    return foot;
+  }
+
+  function tcFront(p) {
+    const face = el("div", "tc-face tc-front");
+    const main = Array.isArray(p.main) ? p.main : null;
+    const name = main ? charName(main[0]) : null;
+    const win = el("div", "tc-win");
+    win.append(el("span", "tc-type", name || p.name));
+    const pic = art(main, "css", "tc-pic");
+    if (pic) {
+      pic.alt = name || "";
+      pic.addEventListener("error", () => {
+        pic.remove();
+        win.classList.remove("tc-art");
+      });
+      win.classList.add("tc-art");
+      win.prepend(pic);
+    }
+    const line = el("div", "tc-line");
+    const who = el("span");
+    const icon = art(main, "stock");
+    if (icon) {
+      icon.addEventListener("error", () => icon.remove());
+      who.append(icon);
+    }
+    who.append(name || "–");
+    line.append(who, el("span", null, p.season));
+    face.append(tcHead(p), win, line, tcFoot(p, "Rating", String(Math.round(p.rating))));
+    return face;
+  }
+
+  function tcBack(p) {
+    const dash = "–";
+    const face = el("div", "tc-face tc-back");
+    face.setAttribute("aria-hidden", "true");
+    const facts = el("dl", "tc-facts");
+    const played = p.wins + p.losses;
+    facts.append(
+      stat("W–L", p.wins + dash + p.losses),
+      stat("Win%", played ? Math.round((100 * p.wins) / played) + "%" : dash),
+      stat("Peak", typeof p.peak === "number" ? String(Math.round(p.peak)) : dash));
+    const best = p.best_matchup;
+    const mu = el("div", "tc-mu");
+    const dd = el("dd");
+    if (best && Array.isArray(best.main)) {
+      const who = el("span", "tc-mu-who");
+      const icon = art(best.main, "stock");
+      if (icon) {
+        icon.addEventListener("error", () => icon.remove());
+        who.append(icon);
+      }
+      who.append(charName(best.main[0]));
+      dd.append(who, el("span", "num", best.wins + dash + (best.sets - best.wins)));
+    } else {
+      dd.append(el("span", "ld-num", dash));
+    }
+    mu.append(el("dt", "t-label", "Best matchup"), dd);
+    facts.append(mu);
+    const form = el("div", "tc-form");
+    const ten = (p.sets || []).filter((s) => s.result === "won" || s.result === "lost").slice(0, 10).reverse();
+    const chips = el("ol", "tc-chips");
+    chips.setAttribute("aria-label", "Last 10");
+    for (const s of ten) {
+      const won = s.result === "won";
+      chips.append(el("li", won ? "w" : "l", won ? "W" : "L"));
+    }
+    form.append(el("div", "t-label", "Last 10"), ten.length ? chips : el("span", "ld-num", dash));
+    face.append(tcHead(p), facts, form, tcFoot(p, "Sets", String(p.sets_played)));
+    return face;
+  }
+
+  // Draws `p`'s card into `host` (its frame from the rank; `opts.cls` adds classes to the host).
+  function tradingCard(host, p, opts) {
+    const o = opts || {};
+    host.className = "tc-host tc-" + tierOf(p.rank) + (o.cls ? " " + o.cls : "");
+    const tilt = el("div", "tc-tilt");
+    const card = el("div", "tc");
+    const front = tcFront(p);
+    card.append(front);
+    let cover;
+    if (o.href) {
+      cover = el("a", "tc-flip");
+      cover.href = o.href;
+      cover.setAttribute("aria-label", p.name);
+    } else {
+      const back = tcBack(p);
+      card.append(back);
+      cover = el("button", "tc-flip");
+      cover.type = "button";
+      cover.setAttribute("aria-pressed", "false");
+      cover.setAttribute("aria-label", "Flip");
+      cover.addEventListener("click", () => {
+        const on = card.classList.toggle("flipped");
+        cover.setAttribute("aria-pressed", String(on));
+        front.setAttribute("aria-hidden", String(on));
+        back.setAttribute("aria-hidden", String(!on));
+      });
+    }
+    tilt.append(card, cover);
+    // Tilt and foil for a mouse or pen; a touch leaves the card still.
+    const rest = () => {
+      tilt.style.setProperty("--rx", "0deg");
+      tilt.style.setProperty("--ry", "0deg");
+      tilt.classList.remove("lit");
+    };
+    tilt.addEventListener("pointermove", (e) => {
+      if (e.pointerType === "touch" || still()) return;
+      const r = tilt.getBoundingClientRect();
+      const x = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+      const y = Math.min(1, Math.max(0, (e.clientY - r.top) / r.height));
+      tilt.style.setProperty("--mx", (x * 100).toFixed(1) + "%");
+      tilt.style.setProperty("--my", (y * 100).toFixed(1) + "%");
+      tilt.style.setProperty("--rx", ((x - 0.5) * 16).toFixed(2) + "deg");
+      tilt.style.setProperty("--ry", ((0.5 - y) * 16).toFixed(2) + "deg");
+      tilt.classList.add("lit");
+    });
+    tilt.addEventListener("pointerleave", rest);
+    tilt.addEventListener("pointercancel", rest);
+    host.replaceChildren(tilt);
+    host.hidden = false;
+    return host;
+  }
+
+  // ---- the broadcast card: a finished ladder set (home's latest set, the ladder's latest sets) --
+  // The winner's portrait bleeding off the left in the accent's glow, the loser greyed on the
+  // right past a glowing cut, the score between them, slanted name plates and the games, then
+  // Set ▸ and (only when the board gives a public link) Recap ▸. Portraits and stock icons come
+  // from the art pack; without one (or for a picture that fails), the characters' names stand in
+  // as type and the stocks as slanted pips.
+  function anchor(text, href, cls) {
+    const a = el("a", cls || null, text);
+    a.href = href;
+    return a;
+  }
+
+  function charOf(main) {
+    return Array.isArray(main) ? charName(main[0]) : null;
+  }
+
+  // A side's backdrop: the portrait when the pack has it, else the character's name as type.
+  function bcSide(p, cls) {
+    const side = el("div", "bc-side " + cls);
+    const name = charOf(p.main);
+    side.append(el("span", "bc-type", name || p.name));
+    const pic = art(p.main, "css", "bc-pic");
+    if (pic) {
+      pic.alt = name ? p.name + " · " + name : p.name;
+      pic.addEventListener("error", () => {
+        pic.remove();
+        side.classList.remove("bc-art");
+      });
+      side.classList.add("bc-art");
+      side.prepend(pic);
+    }
+    return side;
+  }
+
+  // A name plate: the tag (to the player's page) over the character, rating and change; `short`
+  // keeps the change alone (the small card).
+  function bcPlate(p, cls, won, short) {
+    const plate = el("div", "bc-plate " + cls);
+    const tag = anchor("", "/ladder/players/" + encodeURIComponent(p.account_id), "tag");
+    tag.append(el("i", null, p.name));
+    const sub = el("div", "sub");
+    const bits = [];
+    const name = charOf(p.main);
+    if (name && !short) bits.push(el("span", null, name));
+    if (typeof p.rating_after === "number") {
+      if (!short) bits.push(el("span", "num", String(Math.round(p.rating_after))));
+      if (typeof p.rating_before === "number") {
+        const d = Math.round(p.rating_after) - Math.round(p.rating_before);
+        bits.push(el("span", "num" + (won && d > 0 ? " bc-up" : ""), signed(d)));
+      }
+    }
+    // The loser's plate reads from the right edge in.
+    sub.append(...(won ? bits : bits.reverse()).map((b) => {
+      const w = el("span", "bc-un");
+      w.append(b);
+      return w;
+    }));
+    plate.append(tag);
+    if (bits.length) plate.append(sub);
+    return plate;
+  }
+
+  // Stocks as icons from the pack (else slanted pips): `n` of `main`'s.
+  function bcStocks(main, n, cls) {
+    const st = el("span", cls);
+    for (let i = 0; i < n; i++) {
+      const icon = art(main, "stock", "bc-stock");
+      if (icon) {
+        icon.addEventListener("error", () => icon.replaceWith(el("i", "bc-pip")));
+        st.append(icon);
+      } else {
+        st.append(el("i", "bc-pip"));
+      }
+    }
+    return st;
+  }
+
+  // One game in the strip: its number, W or L for the set's winner, the stage, and the game
+  // winner's stocks left.
+  function bcGame(g, wIdx) {
+    const won = g.winner === wIdx;
+    const li = el("li", won ? null : "lost");
+    const left = g.winner === 0 ? g.stocks_a : g.stocks_b;
+    const main = g.winner === 0 ? [g.char_a, g.costume_a] : [g.char_b, g.costume_b];
+    li.append(el("span", "g num", "G" + (g.game_no || "")), el("span", "wl", won ? "W" : "L"),
+      el("span", "stage", stageName(g.stage)));
+    const n = typeof left === "number" ? Math.max(0, Math.min(left, 4)) : 0;
+    const st = bcStocks(main, n, "st");
+    if (n) {
+      st.setAttribute("role", "img");
+      st.setAttribute("aria-label", charName(main[0]) + " · " + n);
+    }
+    li.append(st);
+    return li;
+  }
+
+  // `recent`: a board's latest-set entry (names, possibly anonymised); `detail`: the set's own
+  // JSON (ratings, mains, games) or null. `opts.label`: the words before the set number on top;
+  // `opts.mini`: the small card (the change alone on the plates).
+  function broadcast(recent, detail, opts) {
+    const o = opts || {};
+    // The detail's sides carry ratings and mains; the board's carry the (possibly anonymised) names.
+    const sideA = Object.assign({}, detail && detail.a, recent.a);
+    const sideB = Object.assign({}, detail && detail.b, recent.b);
+    if (!sideA.main && detail && detail.a) sideA.main = detail.a.main;
+    if (!sideB.main && detail && detail.b) sideB.main = detail.b.main;
+    const aWon = recent.winner === recent.a.account_id;
+    const [w, l] = aWon ? [sideA, sideB] : [sideB, sideA];
+    const wIdx = aWon ? 0 : 1;
+
+    const bc = el("article", "bc" + (o.mini ? " bc-mini" : ""));
+    bc.append(bcSide(w, "bc-w"), bcSide(l, "bc-l"), el("div", "bc-cut"));
+    const stage = el("div", "bc-stage");
+    const top = el("div", "bc-top");
+    const topTag = el("span");
+    const topIn = el("i", null, o.label || null);
+    topIn.append(el("em", "num", "#" + recent.id));
+    topTag.append(topIn);
+    top.append(topTag);
+    const hi = Math.max(...recent.wins), lo = Math.min(...recent.wins);
+    const score = el("div", "bc-score");
+    score.setAttribute("role", "img");
+    score.setAttribute("aria-label", hi + "–" + lo);
+    score.append(el("b", "w", String(hi)), el("b", "l", String(lo)));
+    stage.append(top, score, bcPlate(w, "bc-pw", true, o.mini), bcPlate(l, "bc-pl", false, o.mini));
+    bc.append(stage);
+
+    const strip = el("div", "bc-games");
+    const games = detail && Array.isArray(detail.games)
+      ? detail.games.filter((g) => g.state === "counted" && (g.winner === 0 || g.winner === 1))
+      : [];
+    if (games.length) {
+      const ol = el("ol");
+      ol.append(...games.map((g) => bcGame(g, wIdx)));
+      strip.append(ol);
+    }
+    const go = el("div", "bc-go");
+    go.append(anchor("Set ▸", "/ladder/sets/" + encodeURIComponent(recent.id), "btn btn-accent"));
+    if (recent.recap) go.append(anchor("Recap ▸", recent.recap, "btn"));
+    strip.append(go);
+    bc.append(strip);
+    return bc;
+  }
+
   return {
     el, icon, getJson, setNotice,
     STATE_LABEL, ROUND_NAMES, roundName, ordinal,
@@ -427,6 +718,7 @@ const AB = (function () {
     poll, markNav, spark, showQueue, charName, stageName, CHARS, STAGES,
     ART, art, artCredit, creditIfArt,
     signed, stat, errorLabel, shortWhen,
+    TIERS, tierOf, tradingCard, broadcast, bcStocks,
   };
 })();
 AB.markNav();

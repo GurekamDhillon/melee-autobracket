@@ -16,10 +16,12 @@ pub const LABELS: &[&str] = &[
     "Out of shield",
     // the account page's recap toggle (owner OK 2026-12-05)
     "Show my set recaps publicly",
-    // the player page's trading card (labels; pending owner OK)
+    // the player page's trading card (labels; owner OK 2026-12-05)
     "Card",
     "Flip",
     "Best matchup",
+    // the ladder's rankings column (owner OK 2026-12-05)
+    "Last 5",
     // names
     "Mr. Game & Watch",
     "Fountain of Dreams",

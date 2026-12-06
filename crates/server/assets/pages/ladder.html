@@ -1,21 +1,25 @@
 <p class="notice" id="status" role="status" hidden></p>
-<main id="main" class="ld" aria-busy="true">
-  <div class="ld-head">
+<main id="main" class="ld lad" aria-busy="true">
+  <div class="lv-list" id="lv-list" hidden></div>
+  <div class="ld-head lad-head">
     <div class="ld-title">
-      <div class="t-label" id="ld-where">Ladder</div>
-      <div class="ld-name"><span class="ld-num ld-big">Ladder</span></div>
+      <div class="lad-season" id="ld-where" hidden></div>
+      <div class="ld-name"><span class="ld-num lad-big">Ladder</span></div>
     </div>
-    <dl class="ld-stats" id="ld-stats"></dl>
+    <dl class="ld-stats lad-stats" id="ld-stats"></dl>
   </div>
-  <div class="ld-stage" id="ld-stage">
-    <section class="ld-panel" aria-label="Leaderboard">
-      <div class="ld-scroll">
-        <table class="ld-table" id="board">
-          <thead><tr><th class="ld-rank">#</th><th>Player</th><th>Rating</th><th class="wide">RD</th><th class="wide">W–L</th><th>Last 10</th><th>Trend</th></tr></thead>
-          <tbody id="board-rows"></tbody>
-        </table>
-      </div>
+  <ol class="pod" id="pod" hidden></ol>
+  <div class="lad-grid" id="ld-stage">
+    <section class="lad-board" aria-labelledby="h-board">
+      <h2 class="lad-h" id="h-board">Leaderboard</h2>
+      <div class="lad-cols" aria-hidden="true"><span>#</span><span></span><span>Player</span><span>W–L</span><span>Last 5</span><span>Rating</span></div>
+      <ol class="lad-rows" id="board-rows"></ol>
     </section>
-    <aside class="ld-side" id="ld-side" aria-label="Summary"></aside>
+    <aside class="lad-side" id="ld-side" aria-label="Summary">
+      <section class="lad-sets" id="lad-sets" aria-labelledby="h-sets" hidden>
+        <h2 class="lad-h" id="h-sets">Latest sets</h2>
+        <div class="lad-feed" id="lad-feed"></div>
+      </section>
+    </aside>
   </div>
 </main>

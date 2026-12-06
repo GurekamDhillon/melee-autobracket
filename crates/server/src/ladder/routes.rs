@@ -163,7 +163,8 @@ pub(crate) fn main_json(m: Option<&(i64, i64)>) -> Value {
 
 /// `GET /ladder/api/leaderboard`: the season's top [`board::PAGE`] players by conservative
 /// rating (plus the signed-in viewer's row when lower), with the season's counts (players,
-/// finished sets, players queued) and its latest finished sets. A fixed number of queries.
+/// finished sets, players queued), its latest finished sets and the sets being played now. A
+/// fixed number of queries.
 async fn leaderboard(
     State(state): State<AppState>,
     user: Result<WebUser, ApiError>,
@@ -217,13 +218,43 @@ async fn leaderboard(
             "recap": recap_link
         }));
     }
+    // Sets being played now: both players (named as on the board), their season mains, the
+    // games each has won so far and the set's length. Nothing about the game in progress.
+    type Playing = (i64, i64, i64, i64, i64, i64, Option<String>, Option<String>);
+    let playing: Vec<Playing> = sqlx::query_as(concat!(
+        "SELECT s.id, s.a, s.b, s.wins_a, s.wins_b, s.best_of, ",
+        "(SELECT ", name_sql!(), " FROM accounts a WHERE a.id = s.a), ",
+        "(SELECT ", name_sql!(), " FROM accounts a WHERE a.id = s.b) ",
+        "FROM ladder_sets s WHERE s.season_id = ? AND s.state = 'active' ORDER BY s.id DESC LIMIT 4"
+    ))
+    .bind(season)
+    .fetch_all(&mut *conn)
+    .await?;
+    let ids: Vec<i64> = playing.iter().flat_map(|l| [l.1, l.2]).collect();
+    let hidden = crate::anonymise::anonymised_among(&mut conn, &ids).await?;
+    let side = |id: i64, name: Option<String>| {
+        let name = name.filter(|_| !hidden.contains(&id)).unwrap_or_else(|| format!("player {id}"));
+        json!({"account_id": id, "name": name, "main": main_json(season_mains.get(&(0, id)))})
+    };
+    let live: Vec<Value> = playing
+        .into_iter()
+        .map(|(id, a, b, wa, wb, best_of, na, nb)| {
+            json!({"id": id, "a": side(a, na), "b": side(b, nb), "wins": [wa, wb], "best_of": best_of})
+        })
+        .collect();
+    let season_no: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ladder_seasons WHERE id <= ?")
+        .bind(season)
+        .fetch_one(&mut *conn)
+        .await?;
     let body = Json(json!({
         "season": season_name,
+        "season_no": season_no,
         "total": page.total,
         "sets": sets,
         "queued": queued,
         "players": page.rows,
         "recent": recent,
+        "live": live,
     }));
     Ok(per_viewer(body, me.is_some()))
 }
