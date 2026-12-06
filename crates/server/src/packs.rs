@@ -87,7 +87,7 @@ async fn season_at(conn: &mut SqliteConnection, t: i64) -> Result<Option<i64>, s
 
 /// The snapshot of `accounts`' cards in `deck`, in order, at most [`MAX_CARDS`]; accounts with
 /// no card that season are left out.
-async fn snapshot(
+pub async fn snapshot(
     conn: &mut SqliteConnection,
     cfg: &LadderConfig,
     deck: &Deck,
@@ -107,7 +107,7 @@ async fn snapshot(
 
 /// Stores one grant unless the account already has that pack. Returns whether it was new. A
 /// pack with no cards is not stored.
-async fn grant(
+pub async fn grant(
     state: &AppState,
     account: i64,
     kind: Kind,

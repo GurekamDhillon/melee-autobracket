@@ -165,7 +165,9 @@ async fn sign_in_layer(State(demo): State<Demo>, mut req: Request, next: Next) -
         return Redirect::to("/demo/out").into_response();
     }
     // Stream overlays are transparent pictures for OBS: no banner on them.
-    let overlay = path.starts_with("/overlay/");
+    // Stream overlays and the pack overlay's frame (`?embed=1`) carry no test-site strip.
+    let overlay = path.starts_with("/overlay/")
+        || req.uri().query().is_some_and(|q| q.split('&').any(|kv| kv == "embed=1"));
     let me = who(req.headers());
     let h = req.headers_mut();
     // Never trust identity headers from the browser: only the cookie signs in.
@@ -845,13 +847,14 @@ async fn index(State(demo): State<Demo>, headers: HeaderMap, RawQuery(query): Ra
         ),
         None => String::new(),
     };
-    let rows: [(&str, String, String); 7] = [
+    let rows: [(&str, String, String); 8] = [
         ("Home", "/".into(), "The Broadcast card near the top: the latest set laid out like a TV score graphic.".into()),
         ("Ladder", "/ladder".into(), "The podium for the top three and the medals on the players' cards.".into()),
         ("Underdog card", "/ladder/players/13".into(), "Fennel ranks near the bottom but won a bracket: a gold medal on a copper card, and a shine for the win.".into()),
         ("Players", "/players".into(), "The binder: every player's card in a sleeve, all the same size, empty sleeves too.".into()),
         ("Schedule", "/schedule".into(), "The flip-clock countdown to the next bracket and the week's calendar.".into()),
         ("Brackets", "/events/1".into(), "One bracket in each state: 1 and 2 finished, 3 running now, 4 and 5 open for sign-ups. On 4 or 5, the Sign up button enters you right there on the page.".into()),
+        ("Packs", "/packs".into(), format!("{}Every test player has three card packs waiting: an event pack, a season pack and a weekly collection pack. Open one and its cards go into your binder on Players (Mine). The Open pack button in the corner of the home page and of bracket 2 opens one over the page.", if signed { "" } else { "Sign in first. " })),
         ("Stream overlays", mine.clone(), format!("{} The overlays a streamer adds to OBS. On your own player page, the links are in the Overlays box on the side.", if signed { "" } else { "Sign in first." })),
     ];
     o += "<section aria-labelledby=\"new\"><h2 id=\"new\">What's new to look at</h2>\
@@ -991,10 +994,76 @@ async fn seed(state: &AppState) -> i64 {
         seed_event_as(state, id, name, entrants, now + start, st).await;
     }
 
+    seed_packs(state).await;
+
     sqlx::query_scalar("SELECT COALESCE(MAX(id), 0) FROM ladder_sets")
         .fetch_one(&state.db)
         .await
         .expect("last seeded set")
+}
+
+/// One card pack of each kind for every test account, to open on `/packs`: the grant jobs'
+/// own packs where the account qualifies (an event it entered, the sets it played this week),
+/// and for the rest the same kind of pack made here. The season pack is of the open season
+/// (the demo has no ended one): the account's card and those of the players it beat, or the
+/// board's top five for an account without a card.
+async fn seed_packs(state: &AppState) {
+    use autobracket_server::cards::Deck;
+    use autobracket_server::packs::{self, Kind};
+    let now = now_unix();
+    for (n, _) in DEMO_EVENTS.iter().enumerate() {
+        packs::grant_event(state, n as i64 + 1, now).await.expect("event packs");
+    }
+    packs::grant_week(state, now, now).await.expect("collection packs");
+    let cfg = state.cfg.ladder.as_ref().expect("ladder");
+    let mut conn = state.db.acquire().await.expect("conn");
+    let season = ladder::current_season(&mut conn, now).await.expect("season");
+    let deck = Deck::open(&state.db, &mut conn, cfg, season).await.expect("deck").expect("season");
+    let top: Vec<i64> = STRENGTH[..5].to_vec();
+    let week = packs::week_start(now);
+    // The last demo event's podium, for accounts that did not enter it.
+    let podium: Vec<i64> = DEMO_EVENTS[DEMO_EVENTS.len() - 1].1[..3].to_vec();
+    let event = DEMO_EVENTS.len() as i64;
+    for (id, _, _) in ACCOUNTS {
+        let has = |kind: &'static str| {
+            let db = state.db.clone();
+            async move {
+                sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM pack_grants WHERE account_id = ? AND kind = ?")
+                    .bind(id)
+                    .bind(kind)
+                    .fetch_one(&db)
+                    .await
+                    .expect("grants")
+                    > 0
+            }
+        };
+        if !has("event").await {
+            let mut who = podium.clone();
+            who.push(id);
+            let cards = packs::snapshot(&mut conn, cfg, &deck, &who).await.expect("cards");
+            packs::grant(state, id, Kind::Event, event, &cards, now).await.expect("event pack");
+        }
+        if !has("collection").await {
+            let cards = packs::snapshot(&mut conn, cfg, &deck, &top).await.expect("cards");
+            packs::grant(state, id, Kind::Collection, week, &cards, now).await.expect("collection pack");
+        }
+        let beaten: Vec<i64> = sqlx::query_scalar(
+            "SELECT CASE WHEN a = ?1 THEN b ELSE a END AS opp FROM ladder_sets
+             WHERE season_id = ?2 AND state = 'done' AND winner = ?1 GROUP BY opp ORDER BY COUNT(*) DESC, opp",
+        )
+        .bind(id)
+        .bind(season)
+        .fetch_all(&mut *conn)
+        .await
+        .expect("beaten");
+        let mut who = vec![id];
+        who.extend(beaten);
+        let mut cards = packs::snapshot(&mut conn, cfg, &deck, &who).await.expect("cards");
+        if cards.first().is_none_or(|c| c.account != id) {
+            cards = packs::snapshot(&mut conn, cfg, &deck, &top).await.expect("cards");
+        }
+        packs::grant(state, id, Kind::Season, season, &cards, now).await.expect("season pack");
+    }
 }
 
 #[tokio::main]
