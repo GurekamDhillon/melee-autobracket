@@ -775,7 +775,7 @@ async fn shell_bar_end_has_the_account_menu_and_live_pill() {
         .collect();
     assert_eq!(
         items,
-        [("My profile", "/players"), ("Packs", "/packs"), ("Settings", "/account"), ("Sign out", "/oauth2/sign_out")]
+        [("My profile", "/players"), ("Packs", "/packs"), ("Settings", "/account/"), ("Sign out", "/oauth2/sign_out")]
     );
     // The script fills in the player's page and the way back after signing out.
     for needle in [r#""/ladder/players/" + encodeURIComponent(me.account_id)"#, r#""/oauth2/sign_out?rd=" + encodeURIComponent("#, r#"fetch("/v1/stream/live""#, "LIVE_POLL_MS = 60000"] {
@@ -817,6 +817,7 @@ async fn account_settings_page_is_served_with_sign_in() {
     let on = TestApp::spawn_identity(|_| {}).await;
     let page = fetch(&on, "/account").await.text().await.unwrap();
     assert!(page.contains("/account/api/settings"));
+    assert!(fetch(&on, "/account/").await.text().await.unwrap().contains("/account/api/settings"), "the slash form nginx redirects to");
 }
 
 /// `GET /ladder/api/on`: 204 with a ladder configured, the usual JSON 404 without.

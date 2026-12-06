@@ -16,6 +16,7 @@ use crate::state::AppState;
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/account", get(page))
+        .route("/account/", get(page))
         .route("/account/api/settings", get(settings).post(set_settings))
 }
 
