@@ -3,6 +3,11 @@
 // sleeve, nine to a page, two pages facing; two columns of sleeves on a phone. The mains row
 // narrows the binder to one character, the sort orders it by rank, rating or the last rated
 // set, and the filter by name. The cards are dealt in once, on load.
+//
+// Signed in with cards of their own (opened from packs, `/packs`), the binder is the player's
+// collection first (Mine: each card's face as the server draws it, the copies held, the foil),
+// with Season beside it for the board as everyone sees it. It refreshes when a pack is opened
+// over the page (`ab:packs-opened`).
 (function () {
   const { el, getJson, setNotice, stat, errorLabel, art, charName, creditIfArt } = AB;
   const $ = (id) => document.getElementById(id);
@@ -13,6 +18,9 @@
   let cards = [];
   let main = "all";
   let sort = "rank";
+  // "mine" (the collection) or "season" (the board's cards); the collection's sleeves.
+  let view = "season";
+  let mine = [];
 
   const SORTS = {
     rank: (a, b) => a.p.rank - b.p.rank,
@@ -82,9 +90,12 @@
   function layout(dealt) {
     if (!dealt) binder.classList.remove("deal");
     const q = filter.value.trim().toLowerCase();
-    const shown = cards
-      .filter((c) => (main === "all" || c.main === main) && (!q || c.name.includes(q)))
-      .sort(SORTS[sort]);
+    const own = view === "mine";
+    $("pl-mains-row").hidden = own;
+    $("pl-sort").parentElement.hidden = own;
+    const shown = own
+      ? mine.filter((c) => !q || c.name.includes(q))
+      : cards.filter((c) => (main === "all" || c.main === main) && (!q || c.name.includes(q))).sort(SORTS[sort]);
     const pages = [];
     if (!shown.length) {
       const pg = el("div", "bpage");
@@ -121,6 +132,46 @@
     $("main").removeAttribute("aria-busy");
   }
 
+  // One owned card: its face (the server's picture of it), the copies held over one.
+  function ownedSlot(c, i) {
+    const slot = el("div", "pk-slot");
+    slot.style.setProperty("--i", String(Math.min(i, 17)));
+    const a = el("a", "pl-owned pk-r-" + c.rarity + (c.foil ? " pl-foil" : ""));
+    a.href = "/ladder/players/" + encodeURIComponent(c.account);
+    const img = el("img");
+    img.src = c.face;
+    img.alt = c.name + " · S" + c.season_no;
+    img.decoding = "async";
+    img.addEventListener("error", () => img.replaceWith(el("b", "pl-owned-name", c.name)));
+    a.append(img);
+    if (c.count > 1) a.append(el("span", "pl-count num", "×" + c.count));
+    slot.append(a);
+    return { slot, name: String(c.name).toLowerCase() };
+  }
+
+  async function loadMine() {
+    let col;
+    try {
+      col = await getJson("/ladder/api/collection");
+    } catch (e) {
+      return;
+    }
+    const owned = Array.isArray(col.cards) ? col.cards : [];
+    mine = owned.map(ownedSlot);
+    const had = !$("pl-views").hidden;
+    $("pl-views").hidden = !owned.length;
+    if (owned.length && !had) setView("mine");
+    else layout();
+  }
+
+  function setView(v) {
+    view = v;
+    for (const o of $("pl-view").children) o.setAttribute("aria-pressed", String(o.dataset.v === v));
+    layout();
+  }
+  for (const b of $("pl-view").children) b.addEventListener("click", () => setView(b.dataset.v));
+  document.addEventListener("ab:packs-opened", () => loadMine());
+
   for (const b of $("pl-sort").children) {
     b.addEventListener("click", () => {
       sort = b.dataset.s;
@@ -134,6 +185,7 @@
     ([data, list]) => {
       const events = (Array.isArray(list) ? list : []).filter((e) => e.state === "complete" || e.state === "running").length;
       render(data || {}, events);
+      loadMine();
     },
     (err) => setNotice("status", errorLabel(err)),
   );

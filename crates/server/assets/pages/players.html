@@ -8,7 +8,11 @@
     <dl class="pl-counts" id="ld-stats"></dl>
   </div>
   <div class="pl-tools">
-    <div class="pl-mains">
+    <div class="pl-views" id="pl-views" hidden>
+      <span class="t-label" id="view-l">View</span>
+      <div class="pl-seg" id="pl-view" role="group" aria-labelledby="view-l"><button type="button" data-v="mine" aria-pressed="true">Mine</button><button type="button" data-v="season" aria-pressed="false">Season</button></div>
+    </div>
+    <div class="pl-mains" id="pl-mains-row">
       <span class="t-label" id="mains-l">Main</span>
       <div class="pl-chips" id="pl-chips" role="group" aria-labelledby="mains-l"></div>
     </div>

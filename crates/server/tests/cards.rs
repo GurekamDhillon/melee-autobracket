@@ -376,3 +376,18 @@ async fn pack_routes_prompt_open_and_collect() {
     assert_eq!(col["unopened"], 0);
     assert_eq!(other.get("/ladder/api/collection").await.json::<serde_json::Value>().await.unwrap()["cards"], serde_json::json!([]));
 }
+
+/// The players binder: signed in with a collection it shows the player's own cards (Mine) beside
+/// the season's; other players' pages stay as they were (no collection).
+#[test]
+fn the_players_binder_reads_the_collection_and_other_pages_do_not() {
+    let pages = autobracket_server::routes::assembled_pages();
+    let page = |name: &str| pages.iter().find(|p| p.0 == name).unwrap().1.clone();
+    let players = page("players");
+    for needle in ["/ladder/api/collection", "ab:packs-opened", "data-v=\"mine\"", "data-v=\"season\""] {
+        assert!(players.contains(needle), "{needle}");
+    }
+    for other in ["player", "ladder-player"] {
+        assert!(!page(other).contains("/ladder/api/collection"), "{other}");
+    }
+}

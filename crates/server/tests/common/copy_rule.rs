@@ -89,6 +89,9 @@ pub const LABELS: &[&str] = &[
     "EVENT PACK",
     "SEASON PACK",
     "COLLECTION PACK",
+    // the players binder's own collection (pending owner OK)
+    "Mine",
+    "Season",
     // names
     "Mr. Game & Watch",
     "Fountain of Dreams",
