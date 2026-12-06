@@ -54,7 +54,6 @@ pub fn router() -> Router<AppState> {
         .route("/l/", get(links::twin))
         .route("/l/{*rest}", get(links::twin))
         .route("/assets/stats_engine.wasm", get(view::stats_engine_wasm).layer(wasm_compression()))
-        .route("/pack/{*path}", get(pack_assets::file).layer(wasm_compression()))
         .route("/v1/stream", get(stream::stream))
         .route("/v1/players", post(players::register))
         .route("/v1/players/slippi", post(players::set_slippi_code))
@@ -106,7 +105,7 @@ pub fn router() -> Router<AppState> {
 }
 
 /// gzip or brotli for the wasm routes alone, when the browser asks (the pages stay as they are).
-fn wasm_compression() -> tower_http::compression::CompressionLayer {
+pub(crate) fn wasm_compression() -> tower_http::compression::CompressionLayer {
     tower_http::compression::CompressionLayer::new()
 }
 

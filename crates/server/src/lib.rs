@@ -166,6 +166,12 @@ pub async fn build_app(cfg: Config, resim: Arc<dyn Resim>) -> anyhow::Result<(Ro
         .merge(
             axum::Router::new()
                 .route("/art/{*rest}", axum::routing::get(art::serve))
+                // The pack opener's ~24 modules load at once on a first open: on the page budget they
+                // spent most of a visitor's burst (32 of 40), so they share the art's larger bucket.
+                .route(
+                    "/pack/{*path}",
+                    axum::routing::get(routes::pack_assets::file).layer(routes::wasm_compression()),
+                )
                 .layer(GovernorLayer::new(art_governor)),
         )
         // Outermost, so the rate limiter's refusals are JSON too.
