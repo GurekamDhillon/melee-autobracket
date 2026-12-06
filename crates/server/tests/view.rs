@@ -711,7 +711,7 @@ async fn shell_is_the_signal_top_bar_and_footer() {
             .filter_map(|a| a.rsplit('>').next())
             .filter(|t| !t.trim().is_empty())
             .collect();
-        assert_eq!(labels, ["Ladder", "Brackets", "Players"], "{path}");
+        assert_eq!(labels, ["Ladder", "Brackets", "Players", "Moonwalk"], "{path}");
         assert!(
             header.contains(r#"<a class="btn btn-accent q-btn" id="nav-queue" href="/ladder/queue" hidden>QUEUE</a>"#),
             "{path}: the QUEUE button, hidden until the ladder answers"
