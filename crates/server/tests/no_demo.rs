@@ -11,7 +11,7 @@ async fn the_server_router_has_no_demo_route() {
     })
     .await;
     let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
-    for path in ["/demo", "/demo/", "/demo/as/1", "/demo/out", "/demo/match", "/demo/finish-set"] {
+    for path in ["/demo", "/demo/", "/demo/as/1", "/demo/out", "/demo/match", "/demo/finish-set", "/demo/join", "/demo/reset"] {
         for method in [reqwest::Method::GET, reqwest::Method::POST] {
             let res = client.request(method.clone(), format!("{}{path}", app.url)).send().await.unwrap();
             assert_eq!(res.status(), 404, "{method} {path}");

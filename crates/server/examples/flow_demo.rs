@@ -10,15 +10,22 @@
 //! `ART_DIR=<art pack>` shows character art from a private art pack (`[art] dir`); never one
 //! in the repo.
 //!
+//! `/demo` is the guide: who you are (one click to become any test player), the set flow as
+//! numbered steps, the redesigned pages to look at, and a reset. A yellow strip on every page
+//! ("Test site · you are <tag> · Guide ▸") links back to it.
+//!
 //! - `/demo/as/<id>` signs in as test account `<id>` (a cookie). A middleware turns that cookie
 //!   into the headers the real auth proxy adds (`X-Auth-Request-User`, a signed `X-Id-Token`,
 //!   `X-Autobracket-Proxy`), so the identity layer runs exactly as in production.
 //! - `/demo/out` signs out; `/oauth2/sign_in` (the site's own "Sign in") goes to `/demo`.
+//! - `/demo/join`: saves a connect code (unless one is linked) and joins the queue.
+//! - `/demo/reset` (POST): wipes every table and the replay files and seeds the demo again.
 //! - `/demo/match`: a second test account joins the queue and the two are paired.
 //! - `/demo/finish-set`: (matching first if needed) the set is played out with synthetic replays
 //!   through the ladder's broadcast ingest, both players' streams, so the set is counted, rated
 //!   and its recaps built; then the win% worker runs with a synthetic model.
 
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 
 use autobracket_server::db::now_unix;
@@ -26,7 +33,7 @@ use autobracket_server::ladder::{self, LadderConfig};
 use autobracket_server::recap;
 use autobracket_server::testkit::{TestApp, WebSigner};
 use autobracket_server::AppState;
-use axum::extract::{Path, Request, State};
+use axum::extract::{Path, RawQuery, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Redirect, Response};
@@ -102,6 +109,10 @@ struct Demo {
     state: AppState,
     signer: WebSigner,
     origin: String,
+    /// The last set id the seeding made: the tester's own sets come after it.
+    seeded: Arc<AtomicI64>,
+    /// One demo action at a time (a reset wipes what a set being played would write).
+    busy: Arc<tokio::sync::Mutex<()>>,
 }
 
 // ---- test sign-in ---------------------------------------------------------------------------
@@ -117,26 +128,22 @@ fn who(headers: &HeaderMap) -> Option<i64> {
     ACCOUNTS.iter().any(|a| a.0 == id).then_some(id)
 }
 
-/// The demo bar's style (its hash goes into the page's CSP, which pins inline styles).
-const BAR_CSS: &str = "#demo-bar{position:fixed;left:0;right:0;bottom:0;z-index:9999;display:flex;\
-flex-wrap:wrap;gap:6px 14px;align-items:center;padding:7px 12px;background:#111;color:#ffd84a;\
-font:13px/1.3 ui-monospace,monospace;border-top:2px solid #ffd84a}#demo-bar a{color:#fff}\
-#demo-bar b{color:#111;background:#ffd84a;padding:1px 6px}body{padding-bottom:48px}";
+/// The test banner's style (its hash goes into the page's CSP, which pins inline styles). A
+/// strip of yellow "tape" across the top of every page, so a screenshot never passes for the
+/// real site.
+const BAR_CSS: &str = "#demo-bar{flex:none;display:flex;justify-content:center;align-items:center;\
+gap:8px;min-height:30px;padding:4px 12px;background:#ffd84a;color:#17150b;\
+font:600 13px/1.3 Inter,system-ui,sans-serif;position:relative;z-index:9999}\
+#demo-bar a{color:#17150b;text-underline-offset:3px}\
+#demo-bar a:focus-visible{outline:2px solid #17150b;outline-offset:2px}";
 
 fn bar(me: Option<i64>) -> String {
-    let state = match me {
-        Some(id) => format!("signed in as test {id} ({})", tag(id)),
-        None => "signed out".to_owned(),
+    let who = match me {
+        Some(id) => format!("you are {}", tag(id)),
+        None => "you are not signed in".to_owned(),
     };
-    let switch: Vec<String> = ACCOUNTS
-        .iter()
-        .map(|(id, t, _)| format!(r#"<a href="/demo/as/{id}">test {id} ({t})</a>"#))
-        .collect();
     format!(
-        r#"<style>{BAR_CSS}</style><div id="demo-bar"><b>DEMO</b><span>{state}</span>
-<span>switch: {}</span><a href="/demo/out">sign out</a><a href="/demo/match">opponent joins</a>
-<a href="/demo/finish-set">finish set</a><a href="/demo">demo index</a></div>"#,
-        switch.join(" ")
+        r#"<style>{BAR_CSS}</style><div id="demo-bar" role="note">Test site · {who} · <a href="/demo">Guide ▸</a></div>"#
     )
 }
 
@@ -150,6 +157,8 @@ async fn sign_in_layer(State(demo): State<Demo>, mut req: Request, next: Next) -
     if path.starts_with("/oauth2/sign_out") {
         return Redirect::to("/demo/out").into_response();
     }
+    // Stream overlays are transparent pictures for OBS: no banner on them.
+    let overlay = path.starts_with("/overlay/");
     let me = who(req.headers());
     let h = req.headers_mut();
     // Never trust identity headers from the browser: only the cookie signs in.
@@ -170,6 +179,9 @@ async fn sign_in_layer(State(demo): State<Demo>, mut req: Request, next: Next) -
         h.insert(header::ORIGIN, HeaderValue::from_str(&demo.origin).expect("origin"));
     }
     let res = next.run(req).await;
+    if overlay {
+        return res;
+    }
     with_bar(res, me).await
 }
 
@@ -186,7 +198,8 @@ async fn with_bar(res: Response, me: Option<i64>) -> Response {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     let mut text = String::from_utf8_lossy(&bytes).into_owned();
-    let at = text.rfind("</body>").unwrap_or(text.len());
+    // Just inside `<body ...>`, so the banner is the page's first line.
+    let at = text.find("<body").and_then(|b| text[b..].find('>').map(|e| b + e + 1)).unwrap_or(0);
     text.insert_str(at, &bar(me));
     parts.headers.remove(header::CONTENT_LENGTH);
     if let Some(csp) = parts.headers.get(header::CONTENT_SECURITY_POLICY).and_then(|v| v.to_str().ok()) {
@@ -205,19 +218,19 @@ fn cookie_redirect(cookie: String, to: &str) -> Response {
 
 async fn sign_in_as(Path(id): Path<i64>) -> Response {
     if !ACCOUNTS.iter().any(|a| a.0 == id) {
-        return (StatusCode::NOT_FOUND, Html("<p>No such test account</p><a href=\"/demo\">Demo</a>")).into_response();
+        return (StatusCode::NOT_FOUND, Html("<p>No such test account</p><a href=\"/demo\">Back to the guide</a>")).into_response();
     }
-    cookie_redirect(format!("{COOKIE}={id}; Path=/; HttpOnly; SameSite=Lax"), "/ladder/queue")
+    cookie_redirect(format!("{COOKIE}={id}; Path=/; HttpOnly; SameSite=Lax"), "/demo")
 }
 
 async fn sign_out() -> Response {
-    cookie_redirect(format!("{COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"), "/ladder/queue")
+    cookie_redirect(format!("{COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"), "/demo")
 }
 
 fn label_page(status: StatusCode, label: &str) -> Response {
     let page = format!(
         "<!DOCTYPE html><html><head><title>Demo</title></head><body><h1>{label}</h1>\
-         <p><a href=\"/ladder/queue\">Queue</a> · <a href=\"/demo\">Demo</a></p></body></html>"
+         <p><a href=\"/demo\">Back to the guide</a> · <a href=\"/ladder/queue\">Queue page</a></p></body></html>"
     );
     (status, Html(page)).into_response()
 }
@@ -431,8 +444,41 @@ async fn shape_win_lines(state: &AppState, set: i64) {
     recap::build_set_recaps(&mut conn, set, now_unix()).await.expect("recaps");
 }
 
+/// The connect code the guide's one-click step saves for `id`: up to four letters of its tag and
+/// its id (`MAPL#1`), within what a replay can hold.
+fn demo_code(id: i64) -> String {
+    let letters: String = tag(id).chars().filter(char::is_ascii_alphabetic).take(4).collect();
+    format!("{}#{id}", letters.to_ascii_uppercase())
+}
+
+/// Step 2 in one click: saves a connect code (unless one is linked already) the way the queue
+/// page's own Save does, then joins the queue.
+async fn save_and_join(State(demo): State<Demo>, headers: HeaderMap) -> Response {
+    let Some(me) = who(&headers) else { return Redirect::to("/demo").into_response() };
+    let _busy = demo.busy.lock().await;
+    let state = &demo.state;
+    let linked: Option<String> = sqlx::query_scalar("SELECT code FROM ladder_links WHERE account_id = ?")
+        .bind(me)
+        .fetch_optional(&state.db)
+        .await
+        .expect("link row");
+    if linked.is_none() {
+        let Some(code) = replay::normalize_code(&demo_code(me)) else {
+            return label_page(StatusCode::UNPROCESSABLE_ENTITY, "Bad code");
+        };
+        let now = now_unix();
+        exec(state, &format!("INSERT INTO ladder_links (account_id, code, linked_at) VALUES ({me}, '{code}', {now})")).await;
+        exec(state, &format!("UPDATE accounts SET connect_code = '{code}' WHERE id = {me}")).await;
+    }
+    match ladder::queue::join(state, me, now_unix()).await.expect("join") {
+        Ok(()) | Err(ladder::queue::Refusal::InSet(_)) => Redirect::to("/ladder/queue").into_response(),
+        Err(r) => label_page(StatusCode::CONFLICT, &r.message()),
+    }
+}
+
 async fn opponent_joins(State(demo): State<Demo>, headers: HeaderMap) -> Response {
     let Some(me) = who(&headers) else { return Redirect::to("/demo").into_response() };
+    let _busy = demo.busy.lock().await;
     match match_for(&demo.state, me).await {
         Ok(_) => Redirect::to("/ladder/queue").into_response(),
         Err(label) => label_page(StatusCode::CONFLICT, label),
@@ -441,6 +487,7 @@ async fn opponent_joins(State(demo): State<Demo>, headers: HeaderMap) -> Respons
 
 async fn finish_set(State(demo): State<Demo>, headers: HeaderMap) -> Response {
     let Some(me) = who(&headers) else { return Redirect::to("/demo").into_response() };
+    let _busy = demo.busy.lock().await;
     let set = match match_for(&demo.state, me).await {
         Ok(set) => set,
         Err(label) => return label_page(StatusCode::CONFLICT, label),
@@ -451,57 +498,377 @@ async fn finish_set(State(demo): State<Demo>, headers: HeaderMap) -> Response {
     Redirect::to(&format!("/ladder/sets/{set}")).into_response()
 }
 
-// ---- the index --------------------------------------------------------------------------------
+/// Everything back to how the process started: every row of every table goes (one write
+/// transaction, foreign keys checked at commit, when nothing is left), the ladder's in-memory
+/// lists and the replay and share-image files with them, and the demo data is seeded again.
+async fn reset(State(demo): State<Demo>) -> Response {
+    let _busy = demo.busy.lock().await;
+    let state = &demo.state;
+    let tables: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite%' AND name NOT LIKE '%sqlx%'",
+    )
+    .fetch_all(&state.db)
+    .await
+    .expect("tables");
+    let mut tx = autobracket_server::db::begin_write(&state.db).await.expect("write");
+    sqlx::query("PRAGMA defer_foreign_keys = ON").execute(&mut *tx).await.expect("defer");
+    for t in &tables {
+        sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM \"{t}\""))).execute(&mut *tx).await.expect("wipe");
+    }
+    // Ids start from 1 again (the table exists once any AUTOINCREMENT table does).
+    let _ = sqlx::query("DELETE FROM sqlite_sequence").execute(&mut *tx).await;
+    tx.commit().await.expect("commit");
+    let rt = &state.ladder;
+    rt.set_broadcasts(Vec::new());
+    rt.linked.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    rt.sets.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    rt.next_b.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    let _ = std::fs::remove_dir_all(state.cfg.replay_dir.join("ladder"));
+    if let Ok(dir) = std::fs::read_dir(state.cfg.recap_image_dir()) {
+        for f in dir.flatten() {
+            let _ = std::fs::remove_file(f.path());
+        }
+    }
+    let top = seed(state).await;
+    demo.seeded.store(top, Ordering::SeqCst);
+    Redirect::to("/demo?did=reset").into_response()
+}
 
-async fn index(State(demo): State<Demo>, headers: HeaderMap) -> Response {
+// ---- the guide --------------------------------------------------------------------------------
+
+fn character(ext: u8) -> &'static str {
+    const NAMES: [&str; 26] = [
+        "Captain Falcon", "Donkey Kong", "Fox", "Mr. Game & Watch", "Kirby", "Bowser", "Link", "Luigi",
+        "Mario", "Marth", "Mewtwo", "Ness", "Peach", "Pikachu", "Ice Climbers", "Jigglypuff", "Samus",
+        "Yoshi", "Zelda", "Sheik", "Falco", "Young Link", "Dr. Mario", "Roy", "Pichu", "Ganondorf",
+    ];
+    NAMES.get(usize::from(ext)).copied().unwrap_or("?")
+}
+
+/// The site's stylesheet (fonts and Signal tokens), then the guide's own rules.
+const SITE_CSS: &str = include_str!("../assets/site.css");
+const GUIDE_CSS: &str = r#"
+body { display: block; }
+.g { max-width: 760px; margin: 0 auto; padding: 40px var(--gutter) 96px; }
+.g-head { display: flex; align-items: center; gap: 12px; margin-bottom: 28px; color: var(--c-text-2); text-decoration: none; }
+.g-head svg { width: 28px; height: 28px; color: var(--c-text); }
+.g-head span { font: 700 20px var(--f-display); letter-spacing: .04em; color: var(--c-text); }
+.g h1 { font-size: clamp(2.6rem, 2rem + 2.6vw, 4.2rem); line-height: .95; margin: 0 0 14px; }
+.g-lede { max-width: 60ch; margin: 0 0 40px; color: var(--c-text-2); font-size: 16px; }
+.g-flash { margin: 0 0 28px; padding: 12px 16px; border-left: 4px solid var(--tape); background: var(--c-raised); }
+.g section { margin-top: 56px; }
+.g h2 { display: flex; align-items: baseline; gap: 14px; margin-bottom: 8px; }
+.g-sub { margin: 0 0 20px; color: var(--c-text-2); max-width: 62ch; }
+.g a { text-underline-offset: 3px; }
+.g a:focus-visible, .g button:focus-visible { outline: 2px solid var(--tape); outline-offset: 3px; }
+
+/* Who you are */
+.g-me { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; padding: 18px 20px; border: 1px solid var(--c-rule); border-radius: 12px; background: var(--c-raised); }
+.g-me-name { font: 700 34px/1 var(--f-display); text-transform: uppercase; }
+.g-me-meta { color: var(--c-text-2); }
+.g-me form { margin-left: auto; }
+.g-people { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; margin-top: 12px; }
+.g-people form { margin: 0; }
+.g-person { width: 100%; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 10px 12px; border: 1px solid var(--c-rule); border-radius: 8px; background: none; color: var(--c-text); font: inherit; text-align: left; cursor: pointer; }
+.g-person:hover { border-color: var(--c-text-2); }
+.g-person b { font: 700 19px/1.1 var(--f-display); text-transform: uppercase; letter-spacing: .02em; }
+.g-person small { color: var(--c-text-2); font-size: 12.5px; }
+.g-person[aria-current="true"] { border-color: var(--tape); box-shadow: inset 0 0 0 1px var(--tape); }
+.g-person.is-start { position: relative; }
+.g-person.is-start { border-color: rgba(255, 216, 74, .45); }
+.g-person.is-start small::after { content: " · start here"; color: var(--tape); }
+
+/* Try a set */
+.g-steps { list-style: none; margin: 0; padding: 0; counter-reset: step; }
+.g-step { display: grid; grid-template-columns: 76px 1fr; gap: 4px 18px; padding: 22px 0; border-top: 1px solid var(--c-rule); }
+.g-step:last-child { border-bottom: 1px solid var(--c-rule); }
+.g-num { grid-row: span 3; font: 700 76px/.8 var(--f-display); color: var(--c-chart); text-align: right; }
+.g-step h3 { margin: 4px 0 2px; font-size: 24px; text-transform: uppercase; display: flex; align-items: center; gap: 10px; }
+.g-step p { margin: 0; color: var(--c-text-2); max-width: 58ch; }
+.g-act { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin-top: 14px; }
+.g-act form { margin: 0; }
+.g-go { display: inline-flex; align-items: center; justify-content: center; min-height: 52px; padding: 0 26px; border: 2px solid var(--c-chart); border-radius: 10px; background: none; color: var(--c-text); font: 700 20px var(--f-display); text-transform: uppercase; letter-spacing: .04em; text-decoration: none; cursor: pointer; }
+.g-go:hover { border-color: var(--c-text-2); }
+.g-go:disabled { cursor: not-allowed; opacity: .55; }
+.g-why { color: var(--c-muted); font-size: 13.5px; }
+.g-tick { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: var(--tape); color: #17150b; font: 700 16px/1 var(--f-sans); }
+.g-step[data-s="now"] .g-num { color: var(--tape); }
+.g-step[data-s="now"] .g-go { background: var(--tape); border-color: var(--tape); color: #17150b; }
+.g-step[data-s="now"] .g-go:hover { border-color: var(--c-text); }
+.g-step[data-s="done"] .g-num { color: var(--c-rule); }
+.g-step[data-s="later"] { opacity: .42; }
+.g-links { display: flex; flex-wrap: wrap; gap: 8px; }
+
+/* What's new */
+.g-new { list-style: none; margin: 0; padding: 0; }
+.g-new li { display: grid; grid-template-columns: 210px 1fr; gap: 4px 20px; padding: 14px 0; border-top: 1px solid var(--c-rule-soft); }
+.g-new a.g-page { font: 700 20px/1.2 var(--f-display); text-transform: uppercase; color: var(--c-text); }
+.g-new span { color: var(--c-text-2); }
+.g-new .g-also { grid-column: 2; display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 14px; }
+
+/* Reset */
+.g-reset { display: flex; flex-wrap: wrap; align-items: center; gap: 14px 24px; padding: 20px; border: 1px dashed var(--c-chart); border-radius: 12px; }
+.g-reset p { margin: 0; flex: 1 1 320px; color: var(--c-text-2); }
+.g-reset .g-go { border-color: var(--c-accent); color: var(--c-accent); }
+.g-reset .g-go:hover { background: var(--c-accent); color: var(--c-bg); }
+
+@media (max-width: 560px) {
+  .g-step { grid-template-columns: 44px 1fr; gap: 4px 12px; }
+  .g-num { font-size: 46px; }
+  .g-new li { grid-template-columns: 1fr; }
+  .g-new .g-also { grid-column: 1; }
+  .g-me form { margin-left: 0; }
+}
+"#;
+
+fn post_button(action: &str, label: &str, enabled: bool) -> String {
+    let dis = if enabled { "" } else { " disabled" };
+    format!(r#"<form method="post" action="{action}"><button class="g-go" type="submit"{dis}>{label}</button></form>"#)
+}
+
+async fn index(State(demo): State<Demo>, headers: HeaderMap, RawQuery(query): RawQuery) -> Response {
     let db = &demo.state.db;
     let me = who(&headers);
-    let mut out = String::from(
-        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Demo</title></head><body>\
-         <h1>melee.rs ladder · local demo</h1><h2>Test accounts</h2><ul>",
-    );
-    for (id, t, code) in ACCOUNTS {
-        out += &format!(
-            "<li><a href=\"/demo/as/{id}\">sign in as test {id}</a> · {t} · {}</li>",
-            code.unwrap_or("no code")
-        );
-    }
-    out += "</ul><h2>Click path</h2><ol>\
-        <li><a href=\"/demo/as/1\">Sign in as test 1 (Maple)</a></li>\
-        <li>Queue page: save a code (e.g. MAPL#1), then Join queue</li>\
-        <li><a href=\"/demo/match\">Opponent joins</a> (Zest): the queue page shows Matched</li>\
-        <li><a href=\"/demo/finish-set\">Finish set</a>: the set page, 2–1</li>\
-        <li>Player page: recap links per set, the overlay URLs</li>\
-        <li><a href=\"/ladder\">Ladder</a>: the leaderboard</li></ol>\
-        <h2>Pages</h2><ul><li><a href=\"/ladder\">/ladder</a></li><li><a href=\"/ladder/queue\">/ladder/queue</a></li>";
+    let seeded = demo.seeded.load(Ordering::SeqCst);
+
+    // Where the signed-in tester is in the set flow. Only sets made after the seeding count.
+    let (mut code, mut queued, mut set, mut share, mut key) = (None, false, None, None, None);
     if let Some(id) = me {
-        out += &format!("<li><a href=\"/ladder/players/{id}\">/ladder/players/{id}</a> (yours)</li>");
-        let key: Option<String> = sqlx::query_scalar("SELECT key FROM overlay_keys WHERE account_id = ?")
+        code = sqlx::query_scalar::<_, String>("SELECT code FROM ladder_links WHERE account_id = ?")
             .bind(id)
             .fetch_optional(db)
             .await
             .unwrap_or(None);
-        if let Some(key) = key {
-            for kind in ["scorebug", "swing", "recap"] {
-                out += &format!("<li><a href=\"/overlay/{key}/{kind}\">overlay · {kind}</a></li>");
-            }
-        }
-        let recaps: Vec<(i64, String)> = sqlx::query_as(
-            "SELECT subject_id, share_id FROM recaps WHERE account_id = ? AND scope = 'set' ORDER BY subject_id",
+        queued = sqlx::query_scalar::<_, i64>("SELECT 1 FROM ladder_queue WHERE account_id = ?")
+            .bind(id)
+            .fetch_optional(db)
+            .await
+            .unwrap_or(None)
+            .is_some();
+        set = sqlx::query_as::<_, (i64, String)>(
+            "SELECT id, state FROM ladder_sets WHERE id > ? AND (a = ? OR b = ?) ORDER BY id DESC LIMIT 1",
         )
+        .bind(seeded)
         .bind(id)
-        .fetch_all(db)
+        .bind(id)
+        .fetch_optional(db)
         .await
-        .unwrap_or_default();
-        for (set, share) in recaps {
-            out += &format!(
-                "<li><a href=\"/ladder/sets/{set}\">set {set}</a> · <a href=\"/r/{share}\">recap</a> · \
-                 <a href=\"/l/recap/{share}\">share link</a></li>"
+        .unwrap_or(None);
+        if let Some((s, _)) = &set {
+            share = sqlx::query_scalar::<_, String>(
+                "SELECT share_id FROM recaps WHERE account_id = ? AND scope = 'set' AND subject_id = ?",
+            )
+            .bind(id)
+            .bind(s)
+            .fetch_optional(db)
+            .await
+            .unwrap_or(None);
+        }
+        key = sqlx::query_scalar::<_, String>("SELECT key FROM overlay_keys WHERE account_id = ?")
+            .bind(id)
+            .fetch_optional(db)
+            .await
+            .unwrap_or(None);
+    }
+    let signed = me.is_some();
+    let matched = set.is_some();
+    let finished = set.as_ref().is_some_and(|(_, st)| st != "active");
+    let joined = queued || matched;
+    let done = [signed, joined, matched, finished, false];
+    let ready = [true, signed, joined, matched, finished];
+    let now = (0..5).find(|&i| ready[i] && !done[i]).unwrap_or(4);
+    let state_of = |i: usize| {
+        if done[i] {
+            "done"
+        } else if i == now {
+            "now"
+        } else if ready[i] {
+            "open"
+        } else {
+            "later"
+        }
+    };
+
+    let mut o = String::new();
+    o += &format!(
+        "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
+         <meta name=\"color-scheme\" content=\"dark\"><title>Test site guide · melee.rs</title>\
+         <style>{SITE_CSS}\n:root{{--tape:#ffd84a}}\n{GUIDE_CSS}</style></head><body><main class=\"g\">\
+         <a class=\"g-head\" href=\"/\"><svg viewBox=\"0 0 32 32\" aria-hidden=\"true\">\
+         <path d=\"M5 8H13V24H5M13 16H27\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"3.6\" stroke-linecap=\"square\"/>\
+         <circle cx=\"26\" cy=\"16\" r=\"3.4\" fill=\"#ff5a36\"/></svg><span>MELEE.RS</span> test site</a>\
+         <h1>Test site guide</h1>\
+         <p class=\"g-lede\">This is a private copy of the site with made-up players. Nothing here is real \
+         and nothing you do leaves this computer. Pick who you are, play a set with the big buttons below, \
+         then look around. The yellow strip at the top of every page brings you back here.</p>"
+    );
+    if query.as_deref().is_some_and(|q| q.contains("did=reset")) {
+        o += "<p class=\"g-flash\" role=\"status\">Everything is back to the start: the made-up season, \
+              the brackets and no sets of your own.</p>";
+    }
+
+    // Who you are
+    o += "<section aria-labelledby=\"who\"><h2 id=\"who\">Who you are</h2>";
+    match me {
+        Some(id) => {
+            let (c, _) = main_of(id);
+            let code_txt = code.as_deref().map_or("no connect code yet".to_owned(), |c| format!("connect code {c}"));
+            o += &format!(
+                "<div class=\"g-me\"><div><div class=\"g-me-name\">{}</div>\
+                 <div class=\"g-me-meta\">Test player {id} · plays {} · {code_txt}</div></div>{}</div>",
+                tag(id),
+                character(c),
+                post_button("/demo/out", "Sign out", true)
             );
         }
+        None => {
+            o += "<div class=\"g-me\"><div><div class=\"g-me-name\">Not signed in</div>\
+                  <div class=\"g-me-meta\">You are a visitor. Pick a player below to sign in as them.</div></div></div>";
+        }
     }
-    out += "</ul></body></html>";
-    Html(out).into_response()
+    o += "<p class=\"g-sub\" style=\"margin-top:14px\">Click a player to become them. Maple is new and has \
+          no sets yet, which makes Maple the one to start with; the others already have a season behind them.</p>\
+          <div class=\"g-people\">";
+    for (id, t, _) in ACCOUNTS {
+        let (c, _) = main_of(id);
+        let cur = if me == Some(id) { " aria-current=\"true\"" } else { "" };
+        let start = if id == 1 { " is-start" } else { "" };
+        o += &format!(
+            "<form method=\"post\" action=\"/demo/as/{id}\"><button class=\"g-person{start}\" type=\"submit\"{cur}>\
+             <b>{t}</b><small>{}</small></button></form>",
+            character(c)
+        );
+    }
+    o += "</div></section>";
+
+    // Try a set
+    o += "<section aria-labelledby=\"try\"><h2 id=\"try\">Try a set</h2>\
+          <p class=\"g-sub\">Five steps, top to bottom. Each one lights up when it is your turn and gets a tick \
+          when it is done. The buttons take you to the real page; use Guide ▸ in the yellow strip to come back.</p>\
+          <ol class=\"g-steps\">";
+    let step = |i: usize, title: &str, text: &str, action: String| {
+        let s = state_of(i);
+        let tick = if s == "done" { "<span class=\"g-tick\" aria-label=\"done\">✓</span>" } else { "" };
+        format!(
+            "<li class=\"g-step\" data-s=\"{s}\"><div class=\"g-num\" aria-hidden=\"true\">{}</div>\
+             <h3>{title}{tick}</h3><p>{text}</p><div class=\"g-act\">{action}</div></li>",
+            i + 1
+        )
+    };
+    let why = |text: &str| format!("<span class=\"g-why\">{text}</span>");
+    o += &step(
+        0,
+        "Sign in as Maple",
+        "The site signs you in with Discord; here one click does it.",
+        if me == Some(1) {
+            why("You are Maple.")
+        } else if signed {
+            format!("{}{}", post_button("/demo/as/1", "Become Maple", true), why(&format!("You are {} now: that works too.", tag(me.unwrap_or(1)))))
+        } else {
+            post_button("/demo/as/1", "Sign in as Maple", true)
+        },
+    );
+    let code_for = me.map(|id| code.clone().unwrap_or_else(|| demo_code(id))).unwrap_or_default();
+    o += &step(
+        1,
+        "Save a code and join the queue",
+        &format!(
+            "To play on the ladder you save your Slippi connect code, then join the queue. This button does both{}. \
+             You land on the queue page, which says you are waiting for an opponent.",
+            if signed { format!(" with the code {code_for}") } else { String::new() }
+        ),
+        if !signed {
+            format!("{}{}", post_button("/demo/join", "Save code and join", false), why("Sign in first."))
+        } else if finished {
+            format!("{}{}", post_button("/demo/join", "Queue for another set", true), why("Done. You can go again."))
+        } else {
+            post_button("/demo/join", "Save code and join", !joined)
+        },
+    );
+    o += &step(
+        2,
+        "Get matched",
+        "On the real site another player joins and the two of you are paired. This button brings in a made-up \
+         opponent. The queue page then shows who you play and the code to dial.",
+        if !joined {
+            format!("{}{}", post_button("/demo/match", "Find me an opponent", false), why("Join the queue first."))
+        } else {
+            post_button("/demo/match", "Find me an opponent", !matched)
+        },
+    );
+    o += &step(
+        3,
+        "Finish the set",
+        "Normally you play the games in Slippi. This button plays them for you with made-up games and you win \
+         the set. Give it a few seconds, then the set page opens with the score.",
+        if !matched {
+            format!("{}{}", post_button("/demo/finish-set", "Play the set for me", false), why("Get matched first."))
+        } else {
+            post_button("/demo/finish-set", "Play the set for me", !finished)
+        },
+    );
+    let results = match (me, &set) {
+        (Some(id), Some((s, _))) if finished => {
+            let recap = share.as_deref().map_or(String::new(), |sh| format!("<a class=\"g-go\" href=\"/r/{sh}\">The recap</a>"));
+            format!(
+                "<div class=\"g-links\"><a class=\"g-go\" href=\"/ladder/sets/{s}\">The set page</a>{recap}\
+                 <a class=\"g-go\" href=\"/ladder/players/{id}\">Your card</a>\
+                 <a class=\"g-go\" href=\"/ladder\">The ladder</a><a class=\"g-go\" href=\"/\">Home</a></div>"
+            )
+        }
+        _ => why("Finish a set first. Links to its pages show up here."),
+    };
+    o += &step(
+        4,
+        "See the results",
+        "The set page has the score game by game. The recap tells the story of the set with the win chance swinging \
+         back and forth. Your card now has a rank. The ladder lists you, and home shows the latest set.",
+        results,
+    );
+    o += "</ol></section>";
+
+    // What's new to look at
+    let mine = me.map_or("/ladder/players/1".to_owned(), |id| format!("/ladder/players/{id}"));
+    let overlays = match &key {
+        Some(k) => format!(
+            "<div class=\"g-also\"><a href=\"/overlay/{k}/scorebug\">Score bug</a><a href=\"/overlay/{k}/swing\">Swing</a>\
+             <a href=\"/overlay/{k}/recap\">Recap</a></div>"
+        ),
+        None => String::new(),
+    };
+    let rows: [(&str, String, String); 7] = [
+        ("Home", "/".into(), "The Broadcast card near the top: the latest set laid out like a TV score graphic.".into()),
+        ("Ladder", "/ladder".into(), "The podium for the top three and the medals on the players' cards.".into()),
+        ("Underdog card", "/ladder/players/13".into(), "Fennel ranks near the bottom but won a bracket: a gold medal on a copper card, and a shine for the win.".into()),
+        ("Players", "/players".into(), "The binder: every player's card in a sleeve, all the same size, empty sleeves too.".into()),
+        ("Schedule", "/schedule".into(), "The flip-clock countdown to the next bracket and the week's calendar.".into()),
+        ("Brackets", "/events/1".into(), "One bracket in each state: 1 and 2 finished, 3 running now, 4 and 5 open for sign-ups. On 4 or 5, the Sign up button enters you right there on the page.".into()),
+        ("Stream overlays", mine.clone(), format!("{} The overlays a streamer adds to OBS. On your own player page, the links are in the Overlays box on the side.", if signed { "" } else { "Sign in first." })),
+    ];
+    o += "<section aria-labelledby=\"new\"><h2 id=\"new\">What's new to look at</h2>\
+          <p class=\"g-sub\">The redesigned pages. Each line says what changed, so you know where to look.</p><ul class=\"g-new\">";
+    for (name, href, what) in rows {
+        let extra = match name {
+            "Brackets" => "<div class=\"g-also\">Brackets: <a href=\"/events/1\">1 finished</a><a href=\"/events/2\">2 finished</a>\
+                           <a href=\"/events/3\">3 running</a><a href=\"/events/4\">4 sign-ups</a><a href=\"/events/5\">5 sign-ups</a></div>"
+                .to_owned(),
+            "Stream overlays" => overlays.clone(),
+            _ => String::new(),
+        };
+        o += &format!("<li><a class=\"g-page\" href=\"{href}\">{name}</a><span>{what}</span>{extra}</li>");
+    }
+    o += "</ul></section>";
+
+    // Reset
+    o += &format!(
+        "<section aria-labelledby=\"reset\"><h2 id=\"reset\">Reset everything</h2><div class=\"g-reset\">\
+         <p>Puts the test site back to how it started: the made-up season and brackets come back, and every set, \
+         code and queue spot you made goes. You stay signed in. It takes about two minutes: the page keeps loading until it is done.</p>{}</div></section>",
+        post_button("/demo/reset", "Reset everything", true)
+    );
+    o += "</main></body></html>";
+    Html(o).into_response()
 }
 
 // ---- setup ----------------------------------------------------------------------------------
@@ -570,41 +937,9 @@ async fn exec(state: &AppState, sql: &str) {
     sqlx::query(sqlx::AssertSqlSafe(sql.to_owned())).execute(&state.db).await.expect(sql);
 }
 
-#[tokio::main]
-async fn main() {
-    let port: u16 = std::env::args().nth(1).and_then(|p| p.parse().ok()).unwrap_or(43460);
-    // The identity layer wants an https origin; the middleware maps the page's own to it.
-    let origin = autobracket_server::testkit::TEST_ORIGIN.to_owned();
-    let app = TestApp::spawn_identity_wrapped(
-        move |cfg| {
-            cfg.bind = format!("127.0.0.1:{port}");
-            cfg.ladder = Some(LadderConfig {
-                members_only: false,
-                // Nobody is timed out of a set while clicking around.
-                no_show_secs: 7 * 86_400,
-                idle_secs: 7 * 86_400,
-                // The seeded players are established after a few sets, so the board orders
-                // them by rating.
-                provisional_sets: 3,
-                ..LadderConfig::default()
-            });
-            cfg.art = std::env::var_os("ART_DIR")
-                .map(|dir| autobracket_server::art::ArtConfig { dir: dir.into() });
-        },
-        move |router, state, signer| {
-            let demo = Demo { state: state.clone(), signer, origin };
-            let routes = Router::new()
-                .route("/demo", get(index))
-                .route("/demo/as/{id}", get(sign_in_as))
-                .route("/demo/out", get(sign_out))
-                .route("/demo/match", get(opponent_joins).post(opponent_joins))
-                .route("/demo/finish-set", get(finish_set).post(finish_set))
-                .with_state(demo.clone());
-            routes.merge(router).layer(middleware::from_fn_with_state(demo, sign_in_layer))
-        },
-    )
-    .await;
-    let state = &app.state;
+/// The demo data: the test accounts, a season of sets between them, finished brackets and the
+/// schedule's events. Returns the last set id it made.
+async fn seed(state: &AppState) -> i64 {
     for (id, t, code) in ACCOUNTS {
         exec(state, &format!("INSERT INTO accounts (id, sub, created_at, last_seen_at) VALUES ({id}, '{}', 1, 1)", sub(id))).await;
         exec(state, &format!("INSERT INTO players (key, tag, created_at, account_id) VALUES ('demo-key-{id}', '{t}', 1, {id})")).await;
@@ -645,11 +980,60 @@ async fn main() {
         seed_event_as(state, id, name, entrants, now + start, st).await;
     }
 
+    sqlx::query_scalar("SELECT COALESCE(MAX(id), 0) FROM ladder_sets")
+        .fetch_one(&state.db)
+        .await
+        .expect("last seeded set")
+}
+
+#[tokio::main]
+async fn main() {
+    let port: u16 = std::env::args().nth(1).and_then(|p| p.parse().ok()).unwrap_or(43460);
+    // The identity layer wants an https origin; the middleware maps the page's own to it.
+    let origin = autobracket_server::testkit::TEST_ORIGIN.to_owned();
+    let seeded = Arc::new(AtomicI64::new(0));
+    let seeded_r = seeded.clone();
+    let app = TestApp::spawn_identity_wrapped(
+        move |cfg| {
+            cfg.bind = format!("127.0.0.1:{port}");
+            cfg.ladder = Some(LadderConfig {
+                members_only: false,
+                // Nobody is timed out of a set while clicking around.
+                no_show_secs: 7 * 86_400,
+                idle_secs: 7 * 86_400,
+                // The seeded players are established after a few sets, so the board orders
+                // them by rating.
+                provisional_sets: 3,
+                ..LadderConfig::default()
+            });
+            cfg.art = std::env::var_os("ART_DIR")
+                .map(|dir| autobracket_server::art::ArtConfig { dir: dir.into() });
+        },
+        move |router, state, signer| {
+            let demo = Demo {
+                state: state.clone(),
+                signer,
+                origin,
+                seeded: seeded_r,
+                busy: Arc::default(),
+            };
+            let routes = Router::new()
+                .route("/demo", get(index))
+                .route("/demo/as/{id}", get(sign_in_as).post(sign_in_as))
+                .route("/demo/out", get(sign_out).post(sign_out))
+                .route("/demo/join", get(save_and_join).post(save_and_join))
+                .route("/demo/reset", get(|| async { Redirect::to("/demo") }).post(reset))
+                .route("/demo/match", get(opponent_joins).post(opponent_joins))
+                .route("/demo/finish-set", get(finish_set).post(finish_set))
+                .with_state(demo.clone());
+            routes.merge(router).layer(middleware::from_fn_with_state(demo, sign_in_layer))
+        },
+    )
+    .await;
+    seeded.store(seed(&app.state).await, Ordering::SeqCst);
+
     let url = &app.url;
-    println!("flow demo: {url}/demo");
-    println!("sign in as test 1 (Maple): {url}/demo/as/1");
-    println!("queue: {url}/ladder/queue · ladder: {url}/ladder");
-    println!("opponent joins: {url}/demo/match · finish set: {url}/demo/finish-set");
+    println!("flow demo guide: {url}/demo");
     println!("ready");
     std::future::pending::<()>().await;
 }
