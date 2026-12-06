@@ -374,6 +374,22 @@ const AB = (function () {
     fetch("/ladder/api/on", { cache: "no-store" })
       .then((res) => { if (res.ok) q.hidden = false; })
       .catch(() => {});
+    showSignIn();
+  }
+
+  // The top bar's Discord sign-in: on every page for a signed-out visitor (it comes back to the
+  // page it was pressed on). A server without the ladder, or a signed-in visitor, never sees it.
+  function showSignIn() {
+    const b = $("nav-signin");
+    if (!b) return;
+    fetch("/ladder/api/me", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((me) => {
+        if (!me || typeof me.account_id === "number") return;
+        b.href = "/oauth2/sign_in?rd=" + encodeURIComponent(location.pathname + location.search);
+        b.hidden = false;
+      })
+      .catch(() => {});
   }
 
   // A sparkline: `points` (numbers; anything else is skipped) as one polyline, evenly spaced
