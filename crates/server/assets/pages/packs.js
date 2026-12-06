@@ -1,0 +1,190 @@
+// The packs: /packs, the signed-in player's unopened card packs as closed wrappers (each in its
+// kind's colours), and /packs/open/{id}, one pack opened by the 3D pack opener (vendored under
+// /pack/, loaded only here: this page's policy alone allows it). Each kind opens in its own
+// style (`packStyle` event, season or collection) with the event's colours and name, the
+// season's number or the week's on the wrapper. When the last card is shown the cards are laid
+// out flat and they are in the binder. Under reduced motion a Skip ▸ lays them out at once.
+//
+// `?embed=1` (the overlay other pages open this in, `AB.packPrompt`): no site chrome, and when
+// the pack is done the page tells its parent (same origin only) so the overlay closes.
+(function () {
+  const { el, getJson, setNotice, stat, errorLabel } = AB;
+  const $ = (id) => document.getElementById(id);
+  const embed = new URLSearchParams(location.search).get("embed") === "1";
+  if (embed) document.body.classList.add("pk-embed");
+  const KIND = { event: "Event pack", season: "Season pack", collection: "Collection pack" };
+  // Broadcast colours for event packs, by the event's id: background (three stops), accent,
+  // badge, crimp and card back. All original.
+  const EVENT_COLOURS = [
+    { bg: ["#0d1030", "#13c8b4", "#ff3d7f"], accent: "#ffd34d", badge: "#ff3d7f" },
+    { bg: ["#100c24", "#ff5a36", "#ffb02e"], accent: "#fff1c2", badge: "#ff5a36" },
+    { bg: ["#06141f", "#2e86ff", "#7a5cff"], accent: "#9fe7ff", badge: "#2e86ff" },
+    { bg: ["#120a10", "#e0245e", "#6c2bd9"], accent: "#ffd76a", badge: "#e0245e" },
+    { bg: ["#0b1a12", "#1fc46b", "#d7f25a"], accent: "#f5ffd0", badge: "#1fc46b" },
+  ];
+  const still = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  function upperWords(name) {
+    const w = String(name || "").toUpperCase().split(/\s+/).filter(Boolean);
+    if (w.length <= 2) return w.length ? w : ["EVENT"];
+    const half = Math.ceil(w.length / 2);
+    return [w.slice(0, half).join(" "), w.slice(half).join(" ")];
+  }
+
+  // What a pack came from, as a label: the event's name, the season's, or the week.
+  function fromOf(p) {
+    if (p.kind === "event") return (p.event && p.event.name) || "–";
+    if (p.kind === "season") return (p.season && p.season.name) || "–";
+    return p.week ? "Week " + p.week.no : "–";
+  }
+
+  // The kind's style from the opener's own (`/pack/shared/styles.js`), its wrapper words and
+  // colours set from this pack: labels and numbers only.
+  function styleFor(STYLES, p) {
+    const base = STYLES[p.kind];
+    const n = String(p.count);
+    const art = Object.assign({}, base.art, { count: n });
+    if (p.kind === "event") {
+      const c = EVENT_COLOURS[((p.event && p.event.id) || 0) % EVENT_COLOURS.length];
+      Object.assign(art, {
+        title: upperWords(p.event && p.event.name), tag: "#" + ((p.event && p.event.id) || ""),
+        tagline: "EVENT PACK", label: (p.season && p.season.name) || "", backLines: ["Event pack · " + n],
+        background: c.bg, accent: c.accent, badge: c.badge, cardBack: [c.badge, c.bg[0], c.bg[1]], cardBackStar: c.accent,
+      });
+    } else if (p.kind === "season") {
+      const no = String((p.season && p.season.no) || "");
+      Object.assign(art, {
+        title: ["SEASON", no], number: no, tagline: "SEASON PACK", label: (p.season && p.season.name) || "",
+        backLines: ["Season pack · " + n],
+      });
+    } else {
+      const no = String((p.week && p.week.no) || "");
+      Object.assign(art, {
+        title: ["WEEK", no], tagline: "COLLECTION PACK", label: "W" + no, backLines: ["Collection pack · " + n],
+      });
+    }
+    return Object.assign({}, base, { art });
+  }
+
+  // ---- the list -------------------------------------------------------------------------------
+
+  function wrapper(p) {
+    const li = el("li");
+    const a = el("a", "pk-wrap pk-" + p.kind + (p.kind === "event" ? " pk-c" + (((p.event && p.event.id) || 0) % EVENT_COLOURS.length) : ""));
+    a.href = "/packs/open/" + encodeURIComponent(p.id);
+    const top = el("span", "pk-w-kind t-label", KIND[p.kind] || p.kind);
+    const name = el("b", "pk-w-name", p.kind === "season" ? "S" + ((p.season && p.season.no) || "") : fromOf(p));
+    const foot = el("span", "pk-w-foot");
+    foot.append(el("span", "num", String(p.count)), el("span", "pk-w-go", "Open ▸"));
+    a.append(top, name, foot);
+    a.setAttribute("aria-label", (KIND[p.kind] || p.kind) + " · " + fromOf(p) + " · " + p.count);
+    li.append(a);
+    return li;
+  }
+
+  async function showList() {
+    let data;
+    try {
+      data = await getJson("/ladder/api/packs");
+    } catch (e) {
+      signedOut(e);
+      return;
+    }
+    const packs = Array.isArray(data.packs) ? data.packs : [];
+    $("pk-stats").replaceChildren(stat("Packs", String(packs.length)));
+    $("pk-list").replaceChildren(...packs.map(wrapper));
+    $("pk-none").hidden = packs.length > 0;
+    setNotice("status", "");
+  }
+
+  function signedOut(e) {
+    if (e && e.status === 401) {
+      const a = el("a", "btn btn-accent", "Sign in ▸");
+      a.href = "/oauth2/sign_in?rd=" + encodeURIComponent(location.pathname + location.search);
+      $("pk-list").replaceChildren(el("li", null, a));
+      setNotice("status", "");
+    } else {
+      setNotice("status", errorLabel(e));
+    }
+  }
+
+  // ---- one pack -------------------------------------------------------------------------------
+
+  let opened = null;
+  let handle = null;
+
+  // The cards laid flat (the binder has them now), and the overlay told it may close.
+  function finish(pack) {
+    if (handle) {
+      handle.destroy();
+      handle = null;
+    }
+    $("pk-open").hidden = true;
+    const items = pack.cards.map((c) => {
+      const li = el("li", "pk-card pk-r-" + c.rarity + (c.foil ? " pk-foil" : ""));
+      const img = el("img");
+      img.src = c.face;
+      img.alt = c.name;
+      img.decoding = "async";
+      img.addEventListener("error", () => img.replaceWith(el("b", "pk-card-name", c.name)));
+      li.append(img);
+      return li;
+    });
+    $("pk-cards").replaceChildren(...items);
+    $("pk-done").hidden = false;
+    $("pk-binder").focus({ preventScroll: true });
+    if (embed && window.parent !== window) {
+      window.parent.postMessage({ type: "ab-pack-done", id: pack.id }, location.origin);
+    }
+  }
+
+  async function openOne(id) {
+    let pack;
+    try {
+      const res = await fetch("/ladder/api/packs/" + encodeURIComponent(id) + "/open", {
+        method: "POST",
+        headers: { "x-ab-csrf": "1", accept: "application/json" },
+      });
+      if (!res.ok) throw Object.assign(new Error(String(res.status)), { status: res.status });
+      pack = await res.json();
+    } catch (e) {
+      signedOut(e);
+      return;
+    }
+    opened = pack;
+    $("pk-kind").textContent = KIND[pack.kind] || pack.kind;
+    $("pk-from").textContent = fromOf(pack) + " · " + pack.count;
+    $("pk-list").hidden = true;
+    $("pk-open").hidden = false;
+    $("pk-skip").hidden = !still();
+    setNotice("status", "");
+    try {
+      const [mod, styles] = await Promise.all([import("/pack/b/open-pack.js"), import("/pack/shared/styles.js")]);
+      const cards = pack.cards.map((c) => ({ face: c.face, rarity: c.rarity, foil: c.foil }));
+      handle = await mod.openPack($("pk-stage"), cards, {
+        seed: pack.id >>> 0, packStyle: styleFor(styles.STYLES, pack), keys: false,
+        onDone: () => finish(pack),
+      });
+      document.body.classList.add("pk-ready");
+    } catch (e) {
+      // No WebGL (or the opener failed): the cards laid flat.
+      finish(pack);
+    }
+  }
+
+  // Space, → and Enter show the next card (the opener's own keys are off on this page).
+  document.addEventListener("keydown", (e) => {
+    if (!handle || e.target.closest("a,button,input")) return;
+    if (e.key === " " || e.key === "ArrowRight" || e.key === "Enter") {
+      e.preventDefault();
+      handle.next();
+    }
+  });
+  $("pk-skip").addEventListener("click", () => opened && finish(opened));
+  matchMedia("(prefers-reduced-motion: reduce)").addEventListener("change", () => {
+    $("pk-skip").hidden = !still() || $("pk-open").hidden;
+  });
+
+  const m = location.pathname.match(/^\/packs\/open\/(\d+)\/?$/);
+  (m ? openOne(Number(m[1])) : showList()).finally(() => $("main").removeAttribute("aria-busy"));
+})();

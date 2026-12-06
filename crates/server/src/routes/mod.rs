@@ -27,6 +27,8 @@ mod quarantine;
 mod results;
 mod setflow;
 mod sets;
+pub(crate) mod pack_assets;
+pub(crate) mod packs;
 mod site;
 mod stream;
 mod verify_jobs;
@@ -52,6 +54,7 @@ pub fn router() -> Router<AppState> {
         .route("/l/", get(links::twin))
         .route("/l/{*rest}", get(links::twin))
         .route("/assets/stats_engine.wasm", get(view::stats_engine_wasm).layer(wasm_compression()))
+        .route("/pack/{*path}", get(pack_assets::file).layer(wasm_compression()))
         .route("/v1/stream", get(stream::stream))
         .route("/v1/players", post(players::register))
         .route("/v1/players/slippi", post(players::set_slippi_code))
@@ -96,6 +99,7 @@ pub fn router() -> Router<AppState> {
         .merge(setflow::router())
         .merge(site::router())
         .merge(crate::ladder::routes::router())
+        .merge(packs::router())
         .merge(crate::ladder::relay::router())
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)

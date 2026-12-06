@@ -285,3 +285,94 @@ async fn opening_a_pack_fills_the_collection_once() {
     assert_eq!(counts, [(2, 1), (5, 1), (12, 2)]);
     assert!(owned.iter().find(|o| o.account == 12).unwrap().foil);
 }
+
+/// The pack routes: the prompt offers a pack only on the page it belongs to (and nothing to a
+/// visitor signed out); the pack page alone may compile wasm; opening is the owner's, needs the
+/// CSRF header and is idempotent; the collection lists what was opened.
+#[tokio::test]
+async fn pack_routes_prompt_open_and_collect() {
+    use autobracket_server::testkit::TestWeb;
+    let dir = tempfile::tempdir().unwrap();
+    test_pack(dir.path());
+    let art = dir.path().to_owned();
+    let app = TestApp::spawn_identity(move |cfg| {
+        cfg.ladder = Some(LadderConfig { members_only: false, ..LadderConfig::default() });
+        cfg.art = Some(ArtConfig { dir: art });
+    })
+    .await;
+    let db = &app.state.db;
+    seed(db).await;
+    let now = autobracket_server::db::now_unix();
+    sqlx::query("UPDATE ladder_seasons SET started_at = ?").bind(now - 30 * 86_400).execute(db).await.unwrap();
+    complete_event(db, 1, &["k12", "k5", "k2", "k3"], now - 3600).await;
+    autobracket_server::packs::grant_event(&app.state, 1, now).await.unwrap();
+    let id: i64 = sqlx::query_scalar("SELECT id FROM pack_grants WHERE account_id = 12").fetch_one(db).await.unwrap();
+    let me = app.web(&TestWeb::player("s12"));
+    let other = app.web(&TestWeb::player("s5"));
+    let json = |res: reqwest::Response| async move { res.json::<serde_json::Value>().await.unwrap() };
+
+    // The prompt: on the event's page and the landing; not elsewhere; nothing signed out.
+    let prompt = |path: &str| format!("/ladder/api/packs/prompt?path={}", path.replace('/', "%2F"));
+    assert_eq!(json(me.get(&prompt("/events/1")).await).await["id"], id);
+    assert_eq!(json(me.get(&prompt("/")).await).await["id"], id);
+    assert_eq!(json(me.get(&prompt("/ladder")).await).await["id"], serde_json::Value::Null);
+    assert_eq!(json(me.get(&prompt("/events/2")).await).await["id"], serde_json::Value::Null);
+    let anon = reqwest::get(format!("{}{}", app.url, prompt("/events/1"))).await.unwrap();
+    assert_eq!(anon.status(), 200);
+    assert_eq!(json(anon).await["id"], serde_json::Value::Null);
+    let listed = json(me.get("/ladder/api/packs").await).await;
+    assert_eq!(listed["packs"][0]["kind"], "event");
+    assert_eq!(listed["packs"][0]["event"]["name"], "Cup");
+    assert_eq!(listed["packs"][0]["count"], 4);
+
+    // Policies: the pack page alone compiles wasm and runs scripts from this server; it may be
+    // framed by this site only. Every other page keeps the strict policy and may frame it.
+    let c = reqwest::Client::new();
+    let csp = |path: &'static str| {
+        let c = c.clone();
+        let url = format!("{}{path}", app.url);
+        async move {
+            let res = c.get(url).send().await.unwrap();
+            assert_eq!(res.status(), 200, "{path}");
+            res.headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap().to_owned()
+        }
+    };
+    let packs = csp("/packs").await;
+    assert!(packs.contains("script-src 'self' 'wasm-unsafe-eval' 'sha256-"), "{packs}");
+    assert!(packs.contains("frame-ancestors 'self'"), "{packs}");
+    assert!(csp("/packs/open/1").await.contains("'wasm-unsafe-eval'"));
+    for path in ["/", "/ladder", "/players", "/events/1", "/schedule"] {
+        let p = csp(path).await;
+        assert!(!p.contains("wasm-unsafe-eval"), "{path}: {p}");
+        assert!(!p.contains("script-src 'self'"), "{path}: {p}");
+        assert!(p.contains("frame-ancestors 'none'") && p.ends_with("; frame-src 'self'"), "{path}: {p}");
+    }
+    // The opener's files, same-origin.
+    let res = c.get(format!("{}/pack/b/open-pack.js", app.url)).send().await.unwrap();
+    assert_eq!(res.status(), 200);
+    assert!(res.headers()[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/javascript"));
+    let res = c.get(format!("{}/pack/b/pkg/pack_bridge_bg.wasm", app.url)).send().await.unwrap();
+    assert_eq!(res.headers()[header::CONTENT_TYPE], "application/wasm");
+    assert_eq!(c.get(format!("{}/pack/vendor/three/LICENSE", app.url)).send().await.unwrap().status(), 404);
+
+    // Opening: the CSRF header, the owner only, then idempotent.
+    let path = format!("/ladder/api/packs/{id}/open");
+    let res = me.request(reqwest::Method::POST, &path, &["x-ab-csrf"]).send().await.unwrap();
+    assert!(res.status().is_client_error(), "{}", res.status());
+    let res = other.request(reqwest::Method::POST, &path, &[]).send().await.unwrap();
+    assert_eq!(res.status(), 404);
+    let first = json(me.request(reqwest::Method::POST, &path, &[]).send().await.unwrap()).await;
+    let cards = first["cards"].as_array().unwrap();
+    assert_eq!(cards.len(), 4);
+    assert_eq!(cards[0]["face"], "/cards/12/1.png");
+    assert_eq!((&cards[0]["rarity"], &cards[0]["foil"]), (&serde_json::json!("secret"), &serde_json::json!(true)));
+    let again = json(me.request(reqwest::Method::POST, &path, &[]).send().await.unwrap()).await;
+    assert_eq!(again["cards"], first["cards"]);
+    assert_eq!(json(me.get(&prompt("/events/1")).await).await["id"], serde_json::Value::Null, "opened: no prompt");
+    let col = json(me.get("/ladder/api/collection").await).await;
+    let mine = col["cards"].as_array().unwrap();
+    assert_eq!(mine.len(), 3);
+    assert_eq!(mine.iter().map(|c| c["count"].as_i64().unwrap()).sum::<i64>(), 4);
+    assert_eq!(col["unopened"], 0);
+    assert_eq!(other.get("/ladder/api/collection").await.json::<serde_json::Value>().await.unwrap()["cards"], serde_json::json!([]));
+}

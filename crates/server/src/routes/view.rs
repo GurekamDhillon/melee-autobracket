@@ -162,6 +162,11 @@ const SOURCES: &[(&str, &str, &str, &str)] = &[
         "Link",
         include_str!("../../assets/pages/link.html"),
         include_str!("../../assets/pages/link.js"),
+    ),    (
+        "packs",
+        "Packs",
+        include_str!("../../assets/pages/packs.html"),
+        include_str!("../../assets/pages/packs.js"),
     ),
 ];
 
@@ -208,11 +213,13 @@ const OVERLAY_SOURCES: &[(&str, &str, &str, &str, bool)] = &[
 
 /// The `melee://` twin page's styles (`/l/`).
 const LINK_CSS: &str = include_str!("../../assets/pages/link.css");
+/// The pack page's styles.
+const PACKS_CSS: &str = include_str!("../../assets/pages/packs.css");
 
 /// Pages with styles of their own, appended to the shared stylesheet in the page's one
 /// `<style>` block (so its hash pins both).
 const PAGE_CSS: &[(&str, &str)] =
-    &[("recap", RECAP_CSS), ("moonwalk", MOONWALK_CSS), ("link", LINK_CSS)];
+    &[("recap", RECAP_CSS), ("moonwalk", MOONWALK_CSS), ("link", LINK_CSS), ("packs", PACKS_CSS)];
 
 /// A finished page and the policy that pins its inline blocks.
 struct Page {
@@ -414,6 +421,22 @@ pub(crate) fn overlay(name: &'static str) -> Response {
     }
 }
 
+/// The pack page (`/packs`, `/packs/open/{id}`) with the one policy on the site that lets the
+/// pack opener run ([`packs_csp`]).
+pub(crate) fn packs() -> Response {
+    page_with_csp("packs", |p| packs_csp(&p.csp))
+}
+
+/// The pack page's policy: the base one, plus scripts from this server (the opener's modules
+/// under `/pack/`, imported by the page's own pinned script), wasm compilation, the card faces
+/// and the opener's atlas (`'self'`, `blob:`), and framing by this site only (the overlay other
+/// pages open it in). Only this page has it.
+fn packs_csp(base: &str) -> String {
+    base.replacen("script-src ", "script-src 'self' 'wasm-unsafe-eval' ", 1)
+        .replacen(IMG_SRC, &format!("{IMG_SRC} 'self' blob:"), 1)
+        .replacen("frame-ancestors 'none'", "frame-ancestors 'self'", 1)
+}
+
 /// The assembled page `name` (a key of [`SOURCES`]) with its headers.
 pub(crate) fn page(name: &'static str) -> Response {
     page_with_csp(name, |p| p.csp.clone())
@@ -454,6 +477,13 @@ fn served(p: &Page, csp: String, extra_head: &str) -> Response {
         p.html.clone()
     } else {
         p.html.replacen("</head>", &format!("{extra_head}</head>"), 1)
+    };
+    // Every page may frame the pack page (`/packs/open/{id}?embed=1`) in its pack overlay
+    // (`site.js`); a page with a frame source of its own (the stream page) names this site too.
+    let csp = if csp.contains("frame-src ") {
+        csp.replacen("frame-src ", "frame-src 'self' ", 1)
+    } else {
+        format!("{csp}; frame-src 'self'")
     };
     (
         [

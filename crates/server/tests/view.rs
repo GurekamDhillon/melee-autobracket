@@ -301,7 +301,8 @@ async fn stream_page_without_a_stream() {
         .to_str()
         .unwrap()
         .to_owned();
-    assert!(!csp.contains("frame-src"), "{csp}");
+    // No stream to frame: only this site (the pack overlay's frame, `site.js`).
+    assert!(csp.ends_with("; frame-src 'self'"), "{csp}");
     let body = res.text().await.unwrap();
     for needle in [
         "/v1/stream",
@@ -337,7 +338,7 @@ async fn stream_page_frames_only_the_configured_origin() {
         .unwrap()
         .to_owned();
     assert!(
-        csp.contains("; frame-src https://live.example.org:8889"),
+        csp.contains("; frame-src 'self' https://live.example.org:8889"),
         "{csp}"
     );
     assert!(!csp.contains("/melee"), "the origin only: {csp}");
@@ -365,7 +366,8 @@ async fn stream_page_frames_only_the_configured_origin() {
             .to_str()
             .unwrap()
             .to_owned();
-        assert!(!csp.contains("frame-src"), "{path}: {csp}");
+        // Only this site (the pack overlay's frame), never the stream's origin.
+        assert!(csp.ends_with("; frame-src 'self'"), "{path}: {csp}");
         assert!(!csp.contains("live.example.org"), "{path}: {csp}");
         assert!(!csp.contains("http"), "{path}: {csp}");
     }
@@ -975,7 +977,7 @@ fn class_tokens(page: &str) -> Vec<String> {
 #[tokio::test]
 async fn every_page_assembles_and_uses_new_tokens() {
     let pages = autobracket_server::routes::assembled_pages();
-    assert_eq!(pages.len(), 19, "{:?}", pages.iter().map(|p| p.0).collect::<Vec<_>>());
+    assert_eq!(pages.len(), 20, "{:?}", pages.iter().map(|p| p.0).collect::<Vec<_>>());
     for (name, page) in &pages {
         assert!(!own_part(page).contains("{{"), "{name}: a placeholder is left");
         let tokens = class_tokens(page);
@@ -1190,7 +1192,7 @@ async fn wasm_csp_only_on_engine_pages() {
         csp.starts_with("default-src 'none'; script-src 'wasm-unsafe-eval' 'sha256-"),
         "{csp}"
     );
-    assert!(csp.ends_with("; worker-src blob:"), "{csp}");
+    assert!(csp.contains("; worker-src blob:"), "{csp}");
     assert_eq!(csp.matches("unsafe").count(), 1, "{csp}");
     for path in all_pages(&app).await {
         let res = fetch(&app, &path).await;

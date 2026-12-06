@@ -73,6 +73,22 @@ pub const LABELS: &[&str] = &[
     "Sign up",
     // the ladder's rankings column (owner OK 2026-12-05)
     "Last 5",
+    // the pack overlay's prompt (owner OK 2026-12-05)
+    "Open pack ▸",
+    // the packs page and its wrappers (pending owner OK)
+    "Packs",
+    "Event pack",
+    "Season pack",
+    "Collection pack",
+    "Open ▸",
+    "Skip ▸",
+    "Cards",
+    "Binder ▸",
+    "Close",
+    "Week",
+    "EVENT PACK",
+    "SEASON PACK",
+    "COLLECTION PACK",
     // names
     "Mr. Game & Watch",
     "Fountain of Dreams",

@@ -1,0 +1,42 @@
+/* The packs page (/packs): closed wrappers in their kind's colours, the opener's stage, and the
+   cards laid flat once a pack is done. In the overlay (`.pk-embed`) the site's chrome is hidden
+   and the stage fills the frame. */
+.pk-list { list-style: none; margin: 24px 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 22px; }
+.pk-list[hidden], .pk-open[hidden], .pk-done[hidden] { display: none; }
+.pk-wrap { position: relative; display: grid; grid-template-rows: auto 1fr auto; gap: 10px; aspect-ratio: 5 / 8; padding: 18px 16px 14px; border-radius: 10px; overflow: hidden; color: #fff; text-decoration: none;
+  background: linear-gradient(160deg, var(--pk-a), var(--pk-b) 55%, var(--pk-c));
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.55), inset 0 0 0 1px rgba(255, 255, 255, 0.22); transition: transform 0.25s var(--ease), box-shadow 0.25s; }
+/* the crimped ends of a sealed foil wrapper */
+.pk-wrap::before, .pk-wrap::after { content: ""; position: absolute; left: 0; right: 0; height: 12px; background: repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.4) 0 3px, rgba(0, 0, 0, 0.18) 3px 6px); }
+.pk-wrap::before { top: 0; }
+.pk-wrap::after { bottom: 0; }
+.pk-wrap:hover { transform: translateY(-4px) rotate(-1deg); box-shadow: 0 26px 50px rgba(0, 0, 0, 0.6), inset 0 0 0 1px rgba(255, 255, 255, 0.4); }
+.pk-wrap:focus-visible { outline: 2px solid var(--focus); outline-offset: 4px; }
+.pk-w-kind { color: rgba(255, 255, 255, 0.85); margin-top: 6px; }
+.pk-w-name { align-self: center; font: 700 34px/0.9 var(--f-display); text-transform: uppercase; overflow-wrap: anywhere; text-shadow: 0 3px 12px rgba(0, 0, 0, 0.45); }
+.pk-w-foot { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 6px; font: 600 13px var(--f-sans); }
+.pk-w-foot .num { font: 700 26px/1 var(--f-display); }
+.pk-event { --pk-a: #0d1030; --pk-b: #13c8b4; --pk-c: #ff3d7f; }
+.pk-event.pk-c1 { --pk-a: #100c24; --pk-b: #ff5a36; --pk-c: #ffb02e; }
+.pk-event.pk-c2 { --pk-a: #06141f; --pk-b: #2e86ff; --pk-c: #7a5cff; }
+.pk-event.pk-c3 { --pk-a: #120a10; --pk-b: #e0245e; --pk-c: #6c2bd9; }
+.pk-event.pk-c4 { --pk-a: #0b1a12; --pk-b: #1fc46b; --pk-c: #d7f25a; }
+.pk-season { --pk-a: #151008; --pk-b: #050403; --pk-c: #8a6a2a; color: #ffe9a8; }
+.pk-season .pk-w-name { color: #e6b955; font-size: 64px; }
+.pk-collection { --pk-a: #9aa3ad; --pk-b: #5b6f8a; --pk-c: #2c3a4f; }
+.pk-none { margin-top: 24px; color: var(--c-muted); }
+.pk-bar { display: flex; align-items: baseline; gap: 14px; margin: 22px 0 12px; }
+.pk-from { font: 600 15px var(--f-sans); color: var(--c-text-2); }
+.pk-bar .btn { margin-left: auto; }
+.pk-stage { position: relative; width: 100%; height: min(78vh, 760px); border-radius: 10px; overflow: hidden; background: radial-gradient(80% 70% at 50% 40%, #1a1f27, #07090b); }
+.pk-cards { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 16px; }
+.pk-card { aspect-ratio: 400 / 560; border-radius: 12px; overflow: hidden; background: #12161b; box-shadow: 0 14px 30px rgba(0, 0, 0, 0.5); display: grid; place-items: center; }
+.pk-card img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.pk-card.pk-foil { box-shadow: 0 14px 30px rgba(0, 0, 0, 0.5), 0 0 26px -4px rgba(170, 220, 255, 0.6); }
+.pk-card-name { font: 700 22px var(--f-display); text-transform: uppercase; }
+/* the overlay's frame: no site chrome, the stage fills it */
+.pk-embed { background: transparent; }
+.pk-embed header.site, .pk-embed footer, .pk-embed .pk-head { display: none; }
+.pk-embed main.pk { max-width: none; margin: 0; padding: 12px 16px; }
+.pk-embed .pk-stage { height: calc(100vh - 80px); background: transparent; }
+.pk-embed .pk-done { max-width: 980px; margin: 0 auto; }

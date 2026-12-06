@@ -942,8 +942,76 @@ const AB = (function () {
     };
   }
 
+  // ---- the pack prompt: a pack that belongs to this page, opened over it --------------------
+  // A signed-in player with an unopened pack that belongs to the page (the server decides:
+  // `/ladder/api/packs/prompt`) gets a small Open pack ▸ button, never a popup. Clicking it opens
+  // the pack page (`/packs/open/{id}?embed=1`, the only page whose policy runs the opener) in a
+  // same-origin frame over this page; nothing of the opener loads before the click. Esc or
+  // Close leave at any time; when the pack is done the frame says so (`packDone`) and the
+  // overlay closes, telling the page (`ab:packs-opened`) to refresh any binder.
+
+  // Whether `e` (a message event) is the pack frame `frame` saying its pack is done: from this
+  // site's origin, from that frame's window, and of the right shape. Anything else is ignored.
+  function packDone(e, frame) {
+    return Boolean(e && frame && e.origin === location.origin && e.source === frame.contentWindow
+      && e.data && typeof e.data === "object" && e.data.type === "ab-pack-done");
+  }
+
+  function packOverlay(id, opener) {
+    const ov = el("div", "pk-ov");
+    ov.setAttribute("role", "dialog");
+    ov.setAttribute("aria-modal", "true");
+    ov.setAttribute("aria-label", "Packs");
+    const close = el("button", "btn pk-ov-close", "Close");
+    close.type = "button";
+    const frame = el("iframe", "pk-ov-frame");
+    frame.title = "Packs";
+    frame.src = "/packs/open/" + encodeURIComponent(id) + "?embed=1";
+    ov.append(close, frame);
+    const before = document.activeElement;
+    const shut = (done) => {
+      window.removeEventListener("message", onMessage);
+      document.removeEventListener("keydown", onKey, true);
+      ov.remove();
+      document.body.classList.remove("pk-ov-on");
+      if (done) {
+        if (opener) opener.remove();
+        document.dispatchEvent(new CustomEvent("ab:packs-opened", { detail: { id } }));
+      }
+      const back = opener && opener.isConnected ? opener : before;
+      if (back && back.focus) back.focus();
+    };
+    const onMessage = (e) => { if (packDone(e, frame)) shut(true); };
+    const onKey = (e) => {
+      if (e.key === "Escape") { e.preventDefault(); shut(false); }
+      // Focus stays in the dialog: Tab moves between Close and the frame.
+      if (e.key === "Tab" && !ov.contains(document.activeElement)) { e.preventDefault(); close.focus(); }
+    };
+    close.addEventListener("click", () => shut(false));
+    window.addEventListener("message", onMessage);
+    document.addEventListener("keydown", onKey, true);
+    document.body.append(ov);
+    document.body.classList.add("pk-ov-on");
+    close.focus();
+    return ov;
+  }
+
+  function packPrompt() {
+    if (!document.querySelector("header.site") || document.body.dataset.page === "packs") return;
+    fetch("/ladder/api/packs/prompt?path=" + encodeURIComponent(location.pathname), { cache: "no-store", headers: { accept: "application/json" } })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((p) => {
+        if (!p || typeof p.id !== "number") return;
+        const b = el("button", "btn btn-accent pk-prompt", "Open pack ▸");
+        b.type = "button";
+        b.addEventListener("click", () => packOverlay(p.id, b));
+        document.body.append(b);
+      })
+      .catch(() => {});
+  }
+
   return {
-    ladderRows, entrantLadder,
+    ladderRows, entrantLadder, packDone, packOverlay, packPrompt,
     el, icon, getJson, setNotice,
     STATE_LABEL, ROUND_NAMES, roundName, ordinal,
     slotEntrant, doneWinner, isHidden, sideRounds, liveSetLines,
@@ -958,3 +1026,4 @@ const AB = (function () {
 })();
 AB.markNav();
 AB.showQueue();
+AB.packPrompt();
