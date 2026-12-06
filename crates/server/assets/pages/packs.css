@@ -28,6 +28,8 @@
 .pk-bar { display: flex; align-items: baseline; gap: 14px; margin: 22px 0 12px; }
 .pk-from { font: 600 15px var(--f-sans); color: var(--c-text-2); }
 .pk-bar .btn { margin-left: auto; }
+/* the opener's frame-rate readout (its debug box) stays off the site */
+.pk-stage pre { display: none; }
 .pk-stage { position: relative; width: 100%; height: min(78vh, 760px); border-radius: 10px; overflow: hidden; background: radial-gradient(80% 70% at 50% 40%, #1a1f27, #07090b); }
 .pk-cards { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 16px; }
 .pk-card { aspect-ratio: 400 / 560; border-radius: 12px; overflow: hidden; background: #12161b; box-shadow: 0 14px 30px rgba(0, 0, 0, 0.5); display: grid; place-items: center; }

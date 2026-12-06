@@ -116,8 +116,10 @@
   // The cards laid flat (the binder has them now), and the overlay told it may close.
   function finish(pack) {
     if (handle) {
-      handle.destroy();
+      // `onDone` fires inside the opener's frame: free it once that frame has returned.
+      const h = handle;
       handle = null;
+      setTimeout(() => h.destroy(), 0);
     }
     $("pk-open").hidden = true;
     const items = pack.cards.map((c) => {
@@ -172,8 +174,13 @@
     }
   }
 
-  // Space, → and Enter show the next card (the opener's own keys are off on this page).
+  // Space, → and Enter show the next card (the opener's own keys are off on this page); in the
+  // overlay, Esc asks the page around it to close.
   document.addEventListener("keydown", (e) => {
+    if (embed && e.key === "Escape" && window.parent !== window) {
+      window.parent.postMessage({ type: "ab-pack-close" }, location.origin);
+      return;
+    }
     if (!handle || e.target.closest("a,button,input")) return;
     if (e.key === " " || e.key === "ArrowRight" || e.key === "Enter") {
       e.preventDefault();

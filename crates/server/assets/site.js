@@ -950,11 +950,13 @@ const AB = (function () {
   // Close leave at any time; when the pack is done the frame says so (`packDone`) and the
   // overlay closes, telling the page (`ab:packs-opened`) to refresh any binder.
 
-  // Whether `e` (a message event) is the pack frame `frame` saying its pack is done: from this
-  // site's origin, from that frame's window, and of the right shape. Anything else is ignored.
-  function packDone(e, frame) {
-    return Boolean(e && frame && e.origin === location.origin && e.source === frame.contentWindow
-      && e.data && typeof e.data === "object" && e.data.type === "ab-pack-done");
+  // What the pack frame `frame` says in `e` (a message event): "done" (its pack is done) or
+  // "close" (Esc inside it), only from this site's origin, from that frame's window, and of the
+  // right shape; null for anything else, which is ignored.
+  function packMessage(e, frame) {
+    if (!(e && frame && e.origin === location.origin && e.source === frame.contentWindow)) return null;
+    const type = e.data && typeof e.data === "object" ? e.data.type : null;
+    return type === "ab-pack-done" ? "done" : type === "ab-pack-close" ? "close" : null;
   }
 
   function packOverlay(id, opener) {
@@ -981,7 +983,10 @@ const AB = (function () {
       const back = opener && opener.isConnected ? opener : before;
       if (back && back.focus) back.focus();
     };
-    const onMessage = (e) => { if (packDone(e, frame)) shut(true); };
+    const onMessage = (e) => {
+      const what = packMessage(e, frame);
+      if (what) shut(what === "done");
+    };
     const onKey = (e) => {
       if (e.key === "Escape") { e.preventDefault(); shut(false); }
       // Focus stays in the dialog: Tab moves between Close and the frame.
@@ -992,6 +997,8 @@ const AB = (function () {
     document.addEventListener("keydown", onKey, true);
     document.body.append(ov);
     document.body.classList.add("pk-ov-on");
+    // Keys go to the pack (Space, →: the next card; Esc: leave); Tab reaches Close.
+    frame.addEventListener("load", () => frame.focus(), { once: true });
     close.focus();
     return ov;
   }
@@ -1011,7 +1018,7 @@ const AB = (function () {
   }
 
   return {
-    ladderRows, entrantLadder, packDone, packOverlay, packPrompt,
+    ladderRows, entrantLadder, packMessage, packOverlay, packPrompt,
     el, icon, getJson, setNotice,
     STATE_LABEL, ROUND_NAMES, roundName, ordinal,
     slotEntrant, doneWinner, isHidden, sideRounds, liveSetLines,
