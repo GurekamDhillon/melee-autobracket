@@ -93,6 +93,39 @@ async fn sign_in(app: &TestApp, sub: &str, discord: &str) -> i64 {
     id
 }
 
+/// The token hook turns this project's role grants into `groups`, in Zitadel v4's snake_case
+/// shape (`project_id`, `resource_owner`) and the older camelCase one; other projects' grants
+/// are left out.
+#[tokio::test]
+async fn token_hook_reads_v4_and_old_grant_fields() {
+    let app = TestApp::spawn_identity(|_| {}).await;
+    for grants in [
+        json!([
+            {"project_id": "p1", "resource_owner": "o1", "roles": ["autobracket-admins"]},
+            {"project_id": "other", "resource_owner": "o1", "roles": ["x"]},
+        ]),
+        json!([
+            {"projectId": "p1", "orgId": "o1", "roles": ["autobracket-admins"]},
+            {"projectId": "p1", "orgId": "other-org", "roles": ["y"]},
+        ]),
+    ] {
+        let res = hook(
+            &app,
+            "/hooks/zitadel/token",
+            "k-token",
+            &json!({"user": {"id": "sub-g"}, "user_metadata": [], "user_grants": grants}),
+        )
+        .await;
+        assert_eq!(res.status(), 200);
+        let body: Value = res.json().await.unwrap();
+        assert_eq!(
+            body,
+            json!({"append_claims": [{"key": "groups", "value": ["autobracket-admins"]}]}),
+            "{grants}"
+        );
+    }
+}
+
 async fn link(app: &TestApp, sub: &str, code: &str) -> u16 {
     app.web(&TestWeb::player(sub))
         .post_json("/ladder/api/link", &json!({"code": code}))

@@ -196,8 +196,13 @@ async fn token(
     let doc: Value = serde_json::from_slice(&body).map_err(|_| bad())?;
     let mut groups: Vec<String> = Vec::new();
     for grant in doc.get("user_grants").and_then(Value::as_array).into_iter().flatten() {
-        let project = grant.get("projectId").and_then(Value::as_str);
-        let org = grant.get("orgId").and_then(Value::as_str);
+        // Zitadel v4 sends snake_case (`project_id`, the grant's org as `resource_owner`); older
+        // payloads used `projectId` / `orgId`. Read either.
+        let field = |a: &str, b: &str| {
+            grant.get(a).or_else(|| grant.get(b)).and_then(Value::as_str)
+        };
+        let project = field("project_id", "projectId");
+        let org = field("resource_owner", "orgId");
         if project != Some(cfg.project_id.as_str()) || org != Some(cfg.org_id.as_str()) {
             continue;
         }
@@ -209,6 +214,24 @@ async fn token(
             }
         }
     }
+    // Shape only (field names and counts, never values): Zitadel has renamed these fields across
+    // versions, and an unmatched name leaves `groups` empty without any other sign.
+    let grants = doc.get("user_grants").and_then(Value::as_array);
+    let grant_fields: Vec<&str> = grants
+        .and_then(|g| g.first())
+        .and_then(Value::as_object)
+        .map(|o| o.keys().map(String::as_str).collect())
+        .unwrap_or_default();
+    let top_fields: Vec<&str> =
+        doc.as_object().map(|o| o.keys().map(String::as_str).collect()).unwrap_or_default();
+    tracing::info!(
+        hook = "token",
+        grants = grants.map_or(0, Vec::len),
+        groups = groups.len(),
+        ?top_fields,
+        ?grant_fields,
+        "token claims"
+    );
     // Side effect: bind the Discord id from the user's metadata. Errors are logged only.
     let sub = doc.pointer("/user/id").and_then(Value::as_str);
     let discord = doc
