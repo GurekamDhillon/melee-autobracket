@@ -1462,6 +1462,9 @@ open" go to the ladder's Discord webhook when one is configured.
 | POST | `/admin/api/accounts/{id}/disable` | organiser | `{disabled}` | 204 (sets or clears `disabled_at`) | 404, 409 own account |
 | GET | `/admin/api/accounts/{id}/keys` | organiser | none | 200 `{keys}`, as `GET /ladder/api/keys` | 401, 403 |
 | DELETE | `/admin/api/accounts/{id}/keys/{key}` | organiser | none | 204: the install key is revoked | 404 `unknown_key` |
+| GET | `/admin/api/ruleset` | organiser | none | 200 `{ruleset, default, custom, updated_at}`: what new events get, the config file's, whether an organiser set it | 401, 403 |
+| POST | `/admin/api/ruleset` | organiser | a [Ruleset](#ruleset) | 204: events made from now on get it, no restart | 400 naming the field |
+| DELETE | `/admin/api/ruleset` | organiser | none | 204: back to the config file's | 401, 403 |
 | GET | `/v1/events/{id}/signup` | anyone | none | 200 `{signed_in, entered, player, checkin ({opens_at, closes_at} or null), checked_in}` | |
 | POST | `/v1/events/{id}/checkin` | signed in | none | 204 (again: 204) | 409 `code`: `no_player`, `not_entered`, `no_checkin`, `not_open` |
 

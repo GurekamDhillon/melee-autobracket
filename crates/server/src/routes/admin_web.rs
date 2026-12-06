@@ -49,6 +49,7 @@ pub fn router() -> Router<AppState> {
         .route("/admin/api/accounts/{id}/disable", post(disable_account))
         .route("/admin/api/accounts/{id}/keys", get(account_keys))
         .route("/admin/api/accounts/{id}/keys/{key}", axum::routing::delete(revoke_key))
+        .route("/admin/api/ruleset", get(ruleset).post(set_ruleset).delete(reset_ruleset))
 }
 
 /// `GET /admin`: the organiser page; 404 on a server without sign-in.
@@ -818,5 +819,49 @@ async fn revoke_key(
     crate::ladder::upload::revoke_key_of(&state, id, key).await?;
     let mut conn = state.db.acquire().await?;
     audit::record(&mut conn, &actor(&admin), "account.key_revoke", Some(&id.to_string()), Some(json!({"key": key}))).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ---- ruleset ----------------------------------------------------------------------------
+
+/// `GET /admin/api/ruleset`: `{ruleset, default, custom, updated_at}`: what new events get,
+/// the config file's (the fallback), whether an organiser has set one and when.
+async fn ruleset(State(state): State<AppState>, _admin: AdminUser) -> Result<Json<Value>, ApiError> {
+    let mut conn = state.db.acquire().await?;
+    let stored = crate::rules::stored(&mut conn).await?;
+    let custom = stored.is_some();
+    let (current, updated_at) = match stored {
+        Some((r, at)) => (r, Some(at)),
+        None => (state.cfg.ruleset.clone(), None),
+    };
+    Ok(Json(json!({
+        "ruleset": current, "default": state.cfg.ruleset, "custom": custom, "updated_at": updated_at,
+    })))
+}
+
+/// `POST /admin/api/ruleset` (a [`proto::Ruleset`], unknown fields refused): validated with
+/// `Ruleset::validate` and stored; events made from now on get it (ones already made keep theirs).
+async fn set_ruleset(
+    State(state): State<AppState>,
+    admin: AdminUser,
+    body: axum::body::Bytes,
+) -> Result<StatusCode, ApiError> {
+    let r: proto::Ruleset = serde_json::from_slice(&body)
+        .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, format!("ruleset: {e}")))?;
+    r.validate().map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))?;
+    let mut tx = begin_write(&state.db).await?;
+    crate::rules::store(&mut tx, &r, now_unix()).await?;
+    audit::record(&mut tx, &actor(&admin), "ruleset.set", None, Some(json!(r))).await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `DELETE /admin/api/ruleset`: back to the config file's ruleset for new events.
+async fn reset_ruleset(State(state): State<AppState>, admin: AdminUser) -> Result<StatusCode, ApiError> {
+    let mut tx = begin_write(&state.db).await?;
+    if crate::rules::reset(&mut tx).await? {
+        audit::record(&mut tx, &actor(&admin), "ruleset.reset", None, None).await?;
+    }
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

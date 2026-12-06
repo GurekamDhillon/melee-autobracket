@@ -678,3 +678,64 @@ async fn players_disable_keys_and_rekey() {
         assert!(actions.contains(&(a.to_owned(), "account".to_owned())), "{a}: {actions:?}");
     }
 }
+
+// ---- ruleset --------------------------------------------------------------------------------
+
+/// The site ruleset: the config's until an organiser sets one; a bad one is refused with the
+/// field named; a set one applies to the next event made (one-off and series) without a
+/// restart, events already made keep theirs; reset goes back to the config's. Audited; a player
+/// and an organiser without a second factor are refused.
+#[tokio::test]
+async fn ruleset_is_edited_and_applies_to_new_events() {
+    let app = TestApp::spawn_identity(|_| {}).await;
+    let set = json!({"stocks": 3, "timer_secs": 420, "best_of": 5, "best_of_finals": 5,
+        "legal_stages": [31, 32, 3], "banned_characters": [], "allowed_gecko": []});
+    for (method, body) in [(Method::GET, None), (Method::POST, Some(&set)), (Method::DELETE, None)] {
+        for who in [TestWeb::player("sub-p"), admin_no_mfa(), admin_stale()] {
+            assert_eq!(send(&app, &who, method.clone(), "/admin/api/ruleset", body).await.0, 403);
+        }
+    }
+    let r = get(&app, "/admin/api/ruleset").await;
+    assert_eq!(r["custom"], false);
+    assert_eq!(r["ruleset"], r["default"]);
+
+    let before = post(&app, "/admin/api/events", &json!({"name": "Old", "starts_at": 4_000_000_000i64})).await.1["id"].as_i64().unwrap();
+    for (bad, field) in [
+        (json!({"best_of": 4}), "best_of"),
+        (json!({"stocks": 0}), "stocks"),
+        (json!({"legal_stages": []}), "legal_stages"),
+        (json!({"stokcs": 3}), "stokcs"),
+    ] {
+        let (status, v) = post(&app, "/admin/api/ruleset", &bad).await;
+        assert_eq!(status, 400, "{bad}");
+        assert!(v.to_string().contains(field), "{field}: {v}");
+    }
+    assert_eq!(post(&app, "/admin/api/ruleset", &set).await.0, 204);
+    let r = get(&app, "/admin/api/ruleset").await;
+    assert_eq!((r["custom"].as_bool(), r["ruleset"]["best_of"].as_i64()), (Some(true), Some(5)));
+
+    // A new one-off event and a new series event get it; the old event keeps its own.
+    let after = post(&app, "/admin/api/events", &json!({"name": "New", "starts_at": 4_000_000_000i64})).await.1["id"].as_i64().unwrap();
+    let rules = |id: i64| {
+        let db = app.state.db.clone();
+        async move {
+            let j: String = sqlx::query_scalar("SELECT ruleset_json FROM events WHERE id = ?").bind(id).fetch_one(&db).await.unwrap();
+            serde_json::from_str::<Value>(&j).unwrap()
+        }
+    };
+    assert_eq!(rules(after).await["best_of"], 5);
+    assert_eq!(rules(after).await["legal_stages"], json!([31, 32, 3]));
+    assert_ne!(rules(before).await["best_of"], 5);
+    let mut s = weekly();
+    s["best_of"] = Value::Null;
+    let (status, made) = post(&app, "/admin/api/series", &s).await;
+    assert_eq!(status, 201, "{made}");
+    let ev: i64 = sqlx::query_scalar("SELECT id FROM events WHERE series_id IS NOT NULL").fetch_one(&app.state.db).await.unwrap();
+    assert_eq!(rules(ev).await["best_of"], 5);
+
+    assert_eq!(send(&app, &admin(), Method::DELETE, "/admin/api/ruleset", None).await.0, 204);
+    let r = get(&app, "/admin/api/ruleset").await;
+    assert_eq!(r["custom"], false);
+    let actions: Vec<String> = audit_actions(&app).await.into_iter().map(|(a, _, _)| a).collect();
+    assert!(actions.contains(&"ruleset.set".to_owned()) && actions.contains(&"ruleset.reset".to_owned()), "{actions:?}");
+}

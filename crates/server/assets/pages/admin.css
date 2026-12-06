@@ -52,6 +52,12 @@
 .adm-inline > .btn { flex: none; }
 .adm-keys .ld-scroll { margin-top: var(--sp-1); }
 
+/* the ruleset's id lists: toggle buttons, the pressed ones in the accent */
+.adm-pick { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-2); }
+.adm-pick .btn[aria-pressed="true"] { background: var(--color-accent); border-color: var(--color-accent); color: var(--color-on-accent); }
+.adm-f .switch { margin-top: var(--sp-2); }
+.adm-f textarea.field { height: auto; padding-top: var(--sp-2); padding-bottom: var(--sp-2); resize: vertical; }
+
 @media (max-width: 599px) {
   .adm-panel { padding: var(--sp-3); }
   .adm-table td, .adm-table th { padding: var(--sp-2); }

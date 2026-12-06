@@ -129,8 +129,10 @@
     return s;
   }
 
+  const FORM_TAGS = new Set(["INPUT", "SELECT", "TEXTAREA"]);
   function field(label, control, wide) {
-    const f = el("label", "adm-f" + (wide ? " wide" : ""));
+    // A label only around one control: round a group of buttons, a click on it would press one.
+    const f = el(FORM_TAGS.has(control.tagName) ? "label" : "div", "adm-f" + (wide ? " wide" : ""));
     f.append(el("span", "t-label", label));
     if (control.tagName === "SELECT") {
       const box = el("span", "pick-box");
@@ -320,8 +322,9 @@
   }
 
   function placeForm(p, f) {
-    const old = p.querySelector(".adm-form");
+    const old = p.querySelector(".adm-form.adm-pop");
     if (old) old.remove();
+    f.classList.add("adm-pop");
     p.querySelector(".adm-panel-head").after(f);
     const first = f.querySelector("input, select");
     if (first) first.focus();
@@ -597,6 +600,77 @@
     return wrap;
   }
 
+  // ---- Ruleset: what new events are played under --------------------------------------------
+
+  // Toggle buttons over a list of ids: the pressed ones are the value.
+  function picks(options, chosen) {
+    const box = el("div", "adm-pick");
+    const on = new Set(chosen);
+    for (const [id, label] of options) {
+      const b = btn(label, null, () => b.setAttribute("aria-pressed", String(b.getAttribute("aria-pressed") !== "true")));
+      b.dataset.id = String(id);
+      b.setAttribute("aria-pressed", String(on.has(id)));
+      box.append(b);
+    }
+    box.value = () => [...box.querySelectorAll("button[aria-pressed=true]")].map((b) => Number(b.dataset.id));
+    return box;
+  }
+
+  const LEGAL_FIRST = [31, 32, 3, 8, 2, 28];
+
+  async function drawRuleset() {
+    const d = await load("/admin/api/ruleset");
+    const r = d.ruleset;
+    const wrap = el("div", "adm-stack");
+    const p = panel("Ruleset", null, el("span", "ld-chip" + (d.custom ? " ok" : ""), d.custom ? "Custom" : "Default"));
+    if (d.updated_at) p.querySelector(".adm-tools").append(el("span", "ld-sub", when(d.updated_at)));
+
+    const stocks = input("number", r.stocks, { min: 1, max: 99, step: 1 });
+    const timer = input("number", r.timer_secs, { min: 0, max: 5999, step: 1 });
+    const bestOf = select(BEST_OF.filter(([v]) => v !== ""), r.best_of);
+    const finals = select(BEST_OF.filter(([v]) => v !== ""), r.best_of_finals);
+    const bans = input("number", r.stage_bans === undefined || r.stage_bans === null ? "" : r.stage_bans, { min: 0, max: 9, step: 1, placeholder: dash });
+    const anyClient = input("checkbox", null, { checked: !!r.any_client });
+    anyClient.className = "switch";
+    anyClient.setAttribute("role", "switch");
+    const stageIds = [...LEGAL_FIRST, ...Object.keys(AB.STAGES).map(Number).filter((i) => !LEGAL_FIRST.includes(i)).sort((a, b) => a - b)];
+    const stages = picks(stageIds.map((i) => [i, AB.stageName(i)]), r.legal_stages);
+    const starters = picks(stageIds.map((i) => [i, AB.stageName(i)]), r.starter_stages || []);
+    const chars = picks(AB.CHARS.map((n, i) => [i, n]), r.banned_characters);
+    const gecko = el("textarea", "field adm-mono");
+    gecko.rows = 3;
+    gecko.spellcheck = false;
+    gecko.value = (r.allowed_gecko || []).join("
+");
+
+    const f = form([
+      field("Stocks", stocks), field("Timer · s", timer), field("Best of", bestOf), field("Finals", finals),
+      field("Bans", bans), field("Any client", anyClient),
+      field("Stages", stages, true), field("Starters", starters, true), field("Banned", chars, true), field("Gecko", gecko, true),
+    ], () => {
+      const body = {
+        stocks: Number(stocks.value), timer_secs: Number(timer.value),
+        best_of: Number(bestOf.value), best_of_finals: Number(finals.value),
+        legal_stages: stages.value(), banned_characters: chars.value(),
+        allowed_gecko: gecko.value.split(/\s+/).filter(Boolean), any_client: anyClient.checked,
+        starter_stages: starters.value(),
+      };
+      if (bans.value !== "") body.stage_bans = Number(bans.value);
+      return api("POST", "/admin/api/ruleset", body).then(refresh);
+    }, () => {});
+    // The form stays: Close is Reset to the config's ruleset.
+    const bar = f.querySelector(".adm-acts");
+    bar.lastChild.remove();
+    if (d.custom) {
+      bar.append(armed("Reset", async (b) => {
+        if (await act(b, () => api("DELETE", "/admin/api/ruleset"))) refresh();
+      }));
+    }
+    p.append(f);
+    wrap.append(p);
+    return wrap;
+  }
+
   // ---- tabs -------------------------------------------------------------------------------
 
   const TABS = [
@@ -605,6 +679,7 @@
     ["seasons", "Seasons", drawSeasons],
     ["reports", "Reports", drawReports],
     ["players", "Players", drawPlayers],
+    ["ruleset", "Ruleset", drawRuleset],
   ];
   let current = null;
 
