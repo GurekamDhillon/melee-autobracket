@@ -91,7 +91,9 @@ vec3 beams(float t){
     b += exp(-pow((ang - a0) * 7.0, 2.0));
   }
   float env = smoothstep(0.0, 0.15, t) * (1.0 - smoothstep(0.6, 1.0, t));
-  return uColor * b * smoothstep(1.05, 0.15, r) * env * 1.1;
+  // (1 - smoothstep, not reversed edges: those are undefined in GLSL and some drivers keep the
+  // rays at full strength to the plane's square edge)
+  return uColor * b * (1.0 - smoothstep(0.15, 1.05, r)) * env * 1.1;
 }
 void main(){
   float t = clamp(uAge, 0.0, 1.0);
@@ -103,8 +105,10 @@ void main(){
   float n = 12.0 + 6.0 * uRarity;
   float k = floor((ang + 3.14159) / 6.28318 * n);
   float ray = smoothstep(0.9, 1.0, cos((ang * n) * 0.5) * cos((ang * n) * 0.5)) * hash11(k + 7.0);
-  ray *= smoothstep(radius * 1.1, 0.25, r) * smoothstep(0.1, 0.3, r);
+  ray *= (1.0 - smoothstep(0.25, max(radius * 1.1, 0.26), r)) * smoothstep(0.1, 0.3, r);
   float fade = 1.0 - t;
-  vec3 c = uColor * (ring * 1.4 + ray * 0.9) * fade * (0.5 + 0.2 * uRarity);
+  // everything gone before the plane's edge (half size 1.1): a round burst, never a square
+  float edge = 1.0 - smoothstep(0.8, 1.08, r);
+  vec3 c = uColor * (ring * 1.4 + ray * 0.9) * fade * edge * (0.5 + 0.2 * uRarity);
   gl_FragColor = vec4(c, 1.0);
 }`;
