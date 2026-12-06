@@ -433,6 +433,17 @@ pub struct WebSigner {
 }
 
 impl WebSigner {
+    /// A signer whose key comes from `seed`, so a local test front (`examples/xclient_front.rs`)
+    /// keeps one key across restarts. Test-only, like everything in this module.
+    pub fn from_seed(seed: [u8; 32]) -> Self {
+        WebSigner { t1: SigningKey::from_bytes(&seed) }
+    }
+
+    /// The JWKS document serving this signer's key (`kid "t1"`).
+    pub fn jwks(&self) -> Value {
+        json!({ "keys": [ed25519_jwk("t1", &self.t1)] })
+    }
+
     /// The headers the auth proxy adds for `sub` (no groups): `X-Auth-Request-User`,
     /// `X-Id-Token: Bearer <jwt>` (valid for an hour) and `X-Autobracket-Proxy`.
     pub fn headers(&self, sub: &str) -> Vec<(&'static str, String)> {
