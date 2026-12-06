@@ -46,13 +46,18 @@ pub async fn season_finishes(
     conn: &mut SqliteConnection,
     season: i64,
 ) -> Result<HashMap<i64, Finish>, ApiError> {
-    let started: i64 = sqlx::query_scalar("SELECT started_at FROM ladder_seasons WHERE id = ?")
-        .bind(season)
-        .fetch_one(&mut *conn)
-        .await?;
+    let (started, ended): (i64, Option<i64>) =
+        sqlx::query_as("SELECT started_at, ended_at FROM ladder_seasons WHERE id = ?")
+            .bind(season)
+            .fetch_one(&mut *conn)
+            .await?;
     let mut best: HashMap<i64, Finish> = HashMap::new();
     // Newest first, so on an equal place the newest event stays.
     for ev in load_complete_since(db, started).await? {
+        // An ended season counts only the events that started before it ended.
+        if ended.is_some_and(|end| ev.summary.starts_at.unwrap_or(ev.summary.created_at) > end) {
+            continue;
+        }
         for p in placings(&ev) {
             if p.place > MEDAL_PLACES {
                 continue;
@@ -75,9 +80,20 @@ pub async fn last_champion(
     conn: &mut SqliteConnection,
     cfg: &LadderConfig,
 ) -> Result<Option<i64>, sqlx::Error> {
+    champion_before(conn, cfg, i64::MAX).await
+}
+
+/// The account ranked 1 when the latest season before `season` (by id) that has ended closed:
+/// the champion whose title a card of `season` carries ([`achievement`]).
+pub async fn champion_before(
+    conn: &mut SqliteConnection,
+    cfg: &LadderConfig,
+    season: i64,
+) -> Result<Option<i64>, sqlx::Error> {
     let last: Option<(i64, i64)> = sqlx::query_as(
-        "SELECT id, ended_at FROM ladder_seasons WHERE ended_at IS NOT NULL ORDER BY id DESC LIMIT 1",
+        "SELECT id, ended_at FROM ladder_seasons WHERE ended_at IS NOT NULL AND id < ? ORDER BY id DESC LIMIT 1",
     )
+    .bind(season)
     .fetch_optional(&mut *conn)
     .await?;
     let Some((season, ended)) = last else { return Ok(None) };

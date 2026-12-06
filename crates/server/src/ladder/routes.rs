@@ -25,6 +25,7 @@ pub fn router() -> Router<AppState> {
         .route("/ladder/queue", get(|s: State<AppState>| page_if(s, "ladder-queue")))
         .route("/ladder/players/{id}", get(|s: State<AppState>| page_if(s, "ladder-player")))
         .route("/ladder/sets/{id}", get(|s: State<AppState>| page_if(s, "ladder-set")))
+        .route("/cards/{account}/{file}", get(crate::cards::face))
         .route("/ladder/api/leaderboard", get(leaderboard))
         .route("/ladder/api/players/{id}", get(player))
         .route("/ladder/api/sets/{id}", get(set))

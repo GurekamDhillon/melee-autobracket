@@ -20,9 +20,9 @@ const MUTED: &str = "#6b7480";
 const ACCENT: &str = "#ff5a36";
 
 /// The bundled faces (the site's), as their name tables call them.
-const DISPLAY: &str = "Barlow Condensed";
-const MONO: &str = "Hasklig";
-const SANS: &str = "Inter";
+pub(crate) const DISPLAY: &str = "Barlow Condensed";
+pub(crate) const MONO: &str = "Hasklig";
+pub(crate) const SANS: &str = "Inter";
 const FACES: [&[u8]; 5] = [
     include_bytes!("../../assets/fonts/raster/barlow-condensed-700.ttf"),
     include_bytes!("../../assets/fonts/raster/hasklig-400.ttf"),
@@ -113,30 +113,30 @@ pub fn render_png(svg: &str) -> Result<Vec<u8>, String> {
 }
 
 #[derive(Clone, Copy)]
-struct Font {
-    family: &'static str,
-    weight: u16,
+pub(crate) struct Font {
+    pub(crate) family: &'static str,
+    pub(crate) weight: u16,
     /// Letter spacing as a fraction of the size.
-    spacing: f32,
-    upper: bool,
+    pub(crate) spacing: f32,
+    pub(crate) upper: bool,
 }
 
 /// The viewer's display face: Barlow Condensed 700, uppercase.
-const DISP: Font = Font {
+pub(crate) const DISP: Font = Font {
     family: DISPLAY,
     weight: 700,
     spacing: 0.0,
     upper: true,
 };
 /// The viewer's small uppercase labels (mono, as `.rc-label`).
-const LABEL: Font = Font {
+pub(crate) const LABEL: Font = Font {
     family: MONO,
     weight: 500,
     spacing: 0.12,
     upper: true,
 };
 /// Plain text: chips and footers.
-const PLAIN: Font = Font {
+pub(crate) const PLAIN: Font = Font {
     family: SANS,
     weight: 600,
     spacing: 0.0,
@@ -151,7 +151,7 @@ const CREDIT_FONT: Font = Font {
 };
 
 impl Font {
-    fn text(self, s: &str) -> String {
+    pub(crate) fn text(self, s: &str) -> String {
         if self.upper {
             s.to_uppercase()
         } else {
@@ -159,7 +159,7 @@ impl Font {
         }
     }
 
-    fn attrs(self, size: f32) -> String {
+    pub(crate) fn attrs(self, size: f32) -> String {
         // Quoted: an unquoted family name may not contain a token that starts with a digit.
         let mut a = format!(
             r#"font-family="'{}'" font-weight="{}" font-size="{size:.1}""#,
@@ -185,7 +185,7 @@ impl Font {
     }
 
     /// `size`, or smaller so that `s` fits in `max` pixels.
-    fn fit(self, size: f32, s: &str, max: f32) -> f32 {
+    pub(crate) fn fit(self, size: f32, s: &str, max: f32) -> f32 {
         let w = self.width(size, s);
         if w <= max {
             size
@@ -195,7 +195,7 @@ impl Font {
     }
 
     /// `s`, cut short with an ellipsis so that it fits in `max` pixels at `size`.
-    fn clip(self, size: f32, s: &str, max: f32) -> String {
+    pub(crate) fn clip(self, size: f32, s: &str, max: f32) -> String {
         if self.width(size, s) <= max {
             return s.to_owned();
         }
@@ -219,7 +219,7 @@ impl Font {
     }
 }
 
-fn esc(s: &str) -> String {
+pub(crate) fn esc(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         match c {

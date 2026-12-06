@@ -256,3 +256,34 @@ mod tests {
         }
     }
 }
+
+/// The pack's version (the manifest's `v`), when a readable pack is configured.
+pub fn version(art: &ArtConfig) -> Option<String> {
+    let json = manifest(&art.root())?;
+    let v: serde_json::Value = serde_json::from_str(&json).ok()?;
+    v["v"].as_str().map(str::to_owned)
+}
+
+/// The external character ids' internal ids (the pack's folders), as `site.js`'s `INTERNAL`.
+const INTERNAL: [u8; 26] = [2, 3, 1, 24, 4, 5, 6, 17, 0, 18, 16, 8, 9, 12, 10, 15, 13, 14, 19, 7, 22, 20, 21, 26, 23, 25];
+
+/// The file of `main`'s (`[external character, costume]`) picture `kind` ("css" or "stock") in
+/// the pack, chosen as `site.js`'s `art()` does: the costume played if the pack has it, else
+/// costume 0, else its first. `None` without a readable pack or for an unknown character.
+pub fn picture(art: &ArtConfig, main: (i64, i64), kind: &str) -> Option<PathBuf> {
+    let id = *INTERNAL.get(usize::try_from(main.0).ok()?)?;
+    let root = art.root();
+    let json = manifest(&root)?;
+    let m: serde_json::Value = serde_json::from_str(&json).ok()?;
+    let costumes: Vec<i64> =
+        m["chars"][id.to_string()]["costumes"].as_array()?.iter().filter_map(serde_json::Value::as_i64).collect();
+    let costume = if costumes.contains(&main.1) {
+        main.1
+    } else if costumes.contains(&0) {
+        0
+    } else {
+        *costumes.first()?
+    };
+    let file = if kind == "css" { "css.png" } else { "stock.png" };
+    Some(root.join(id.to_string()).join(costume.to_string()).join(file))
+}
