@@ -579,7 +579,7 @@ trusted entry is skipped when the server walks `X-Forwarded-For` from the right,
 whose own address is trusted gets the entry to its left believed, which is one it wrote
 itself. IPv6 clients are limited per /64. Players behind one NAT (a venue) share one
 address: a client polls every 2 s, so raise `rate_per_sec` and `rate_burst` for a venue
-event. `max_connections` (default 512) caps connections handled at once.
+event. `max_connections` (default 4096) caps connections handled at once.
 
 The gateway address `10.203.47.1` was verified with Docker's default userland proxy enabled;
 other setups (userland proxy disabled, rootless Docker, Podman) were not tested, and there the

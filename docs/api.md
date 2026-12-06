@@ -180,7 +180,7 @@ x-ab-sig: e51aa145eb7c2e247a9fb027a2cbd2d222e183115c61c91352bdba242e9820649ef6b0
 | Time for the request body to arrive | 30 s; 120 s for a replay upload (else 408) |
 | Time for the request line and headers to arrive | 30 s, after which the connection is closed |
 | Idle keep-alive connection | closed after 30 s without a new request |
-| Connections served at once | `max_connections` (default 512); more wait to be accepted |
+| Connections served at once | `max_connections` (default 4096); more wait to be accepted |
 | Requests per client | `rate_per_sec` sustained (default 20), `rate_burst` in a burst (default 40), on every route including the public ones; over it, 429 |
 | Clock skew | 120 s either way |
 | Nonce memory | 300 s |

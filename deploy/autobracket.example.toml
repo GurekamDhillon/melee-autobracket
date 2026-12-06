@@ -46,9 +46,14 @@ rate_per_sec = 20
 # Requests one IP address may make in a burst before being limited.
 rate_burst = 40
 # Most connections served at once; more wait to be accepted (every connection is closed after 30 s idle).
-max_connections = 512
+# 4096 covers a few thousand open browsers (each holds a keep-alive connection) and stays well under
+# the service's LimitNOFILE (8192, deploy/autobracket.service).
+max_connections = 4096
 # Reverse proxies whose X-Forwarded-For names the client, as CIDRs: only the proxy's own
-# address, e.g. ["127.0.0.1/32"], never a range holding any client's address (README).
+# address, never a range holding any client's address (README). Behind nginx on this same host
+# (deploy/nginx.conf.example) set ["127.0.0.1/32"]: without it every visitor shares the proxy's
+# one rate-limit bucket. From any other peer X-Forwarded-For is ignored.
+#trusted_proxies = ["127.0.0.1/32"]
 trusted_proxies = []
 # Seconds after a room code is posted during which a "no-show" report is refused (the guest may still be joining).
 no_show_grace_secs = 90

@@ -207,6 +207,17 @@ fn example_config_parses() {
     assert_eq!(cfg.stream_url, None);
 }
 
+/// The players page asks the API for a fixed few things, never one request per player: the
+/// per-tag route belongs to the profile page, and the page's own fetches stay at three.
+#[test]
+fn players_page_makes_a_few_api_requests() {
+    let js = include_str!("../assets/pages/players.js");
+    assert!(!js.contains("/v1/players/"), "no request per player");
+    let calls = js.matches("getJson(").count();
+    // The leaderboard, the event count and the signed-in collection.
+    assert!(calls <= 3, "{calls} getJson calls");
+}
+
 /// Standard base64 (with padding), as CSP hash sources use.
 fn base64(bytes: &[u8]) -> String {
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";

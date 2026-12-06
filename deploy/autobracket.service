@@ -18,6 +18,9 @@ Environment=AUTOBRACKET_LOG=info
 DynamicUser=yes
 StateDirectory=autobracket
 NoNewPrivileges=yes
+# One file descriptor per connection (max_connections = 4096) plus the database, logs and replay
+# files: twice the connection cap, since systemd's default soft limit of 1024 would refuse them.
+LimitNOFILE=8192
 ProtectSystem=strict
 ProtectHome=yes
 

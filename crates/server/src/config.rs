@@ -600,7 +600,7 @@ fn default_worker_enabled() -> bool {
 }
 
 fn default_max_connections() -> usize {
-    512
+    4096
 }
 
 fn default_no_show_grace_secs() -> u64 {
@@ -797,7 +797,7 @@ mod tests {
     #[test]
     fn api_keys_default_and_parse() {
         let cfg = Config::parse(&format!("to_keys = [\"{KEY}\"]\n")).unwrap();
-        assert_eq!(cfg.max_connections, 512);
+        assert_eq!(cfg.max_connections, 4096);
         assert!(cfg.trusted_proxies.is_empty());
         assert_eq!(cfg.no_show_grace_secs, 90);
         assert!(!cfg.allow_direct_connect);

@@ -173,6 +173,35 @@ async fn players_index_counts_events_titles_and_sets() {
     assert_eq!((idle.events, idle.titles, idle.sets), (0, 0, [0, 0]));
 }
 
+/// The one-response index (`GET /v1/players`, what a page of every player uses instead of a
+/// request per tag) says the same as each player's own profile.
+#[tokio::test]
+async fn players_index_matches_every_profile() {
+    let app = TestApp::spawn(|_| {}).await;
+    let (event, _) = played_out_se4(&app).await;
+    app.player("Idle").await;
+    let running_players = [app.player("Rho").await, app.player("Sol").await];
+    let refs: Vec<&TestPlayer> = running_players.iter().collect();
+    app.started_event(Format::SingleElim, &refs).await;
+    let index: Vec<PlayerSummary> = get_json(&app, "/v1/players").await;
+    assert_eq!(index.len(), 7);
+    for row in &index {
+        let profile: PlayerProfile = get_json(&app, &format!("/v1/players/{}", row.tag)).await;
+        assert_eq!(profile.tag, row.tag);
+        assert_eq!(profile.events.len() as u32, row.events, "{}", row.tag);
+        let titles = profile
+            .events
+            .iter()
+            .filter(|e| e.place == Some(1) && e.event.state == "complete")
+            .count() as u32;
+        assert_eq!(titles, row.titles, "{}", row.tag);
+        let won: u32 = profile.events.iter().map(|e| e.sets[0]).sum();
+        let lost: u32 = profile.events.iter().map(|e| e.sets[1]).sum();
+        assert_eq!([won, lost], row.sets, "{}", row.tag);
+    }
+    assert!(index.iter().any(|r| r.titles == 1), "event {event} has a champion");
+}
+
 #[tokio::test]
 async fn player_profile_has_events_and_head_to_head() {
     let app = TestApp::spawn(|_| {}).await;

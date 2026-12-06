@@ -745,10 +745,16 @@ mod tests {
     fn every_page_assembles() {
         assert_eq!(PAGES.len(), SOURCES.len());
         for (name, page) in PAGES.iter() {
-            assert!(
-                !page.html.contains("{{"),
-                "{name}: placeholder left in page"
-            );
+            // The vendored library's own strings (EventCalendar holds a "{{") are not ours.
+            let mut ours = String::new();
+            let mut rest = page.html.as_str();
+            while let Some(start) = rest.find(super::VENDOR_BEGIN) {
+                ours.push_str(&rest[..start]);
+                let after = &rest[start..];
+                rest = after.find(super::VENDOR_END).map_or("", |end| &after[end + super::VENDOR_END.len()..]);
+            }
+            ours.push_str(rest);
+            assert!(!ours.contains("{{"), "{name}: placeholder left in page");
             // An engine page's policy is the base one with wasm and blob: workers allowed.
             let base = page
                 .csp
