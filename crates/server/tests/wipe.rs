@@ -118,7 +118,7 @@ async fn with_a_wipe_pages_carry_its_pinned_style_and_nothing_else() {
                 format!("{} {}", directive(&old_csp, "style-src"), sha(css)),
                 "{path}"
             );
-            assert_eq!(directive(&csp, "img-src"), "img-src data: 'self'", "{path}");
+            assert_eq!(directive(&csp, "img-src"), "img-src data: 'self' https://cdn.discordapp.com", "{path}");
             let others = |c: &str| {
                 c.split(';')
                     .map(str::trim)

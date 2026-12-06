@@ -1892,7 +1892,11 @@
     $("mw-cover-download").hidden = false;
     const picks = $("mw-picks");
     picks.replaceChildren(...CARDS.STYLES.map((k) => {
-      const b = el("button", "mw-btn", k.toUpperCase());
+      const b = el("button", "mw-btn");
+      const sw = el("span", "mw-swatch");
+      sw.dataset.style = k;
+      sw.setAttribute("aria-hidden", "true");
+      b.append(sw, k.toUpperCase());
       b.type = "button";
       b.dataset.style = k;
       b.setAttribute("aria-pressed", String(k === reveal.style));

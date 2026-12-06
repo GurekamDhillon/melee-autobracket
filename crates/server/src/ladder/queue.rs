@@ -59,10 +59,33 @@ pub enum Status {
         wins: [i64; 2],
         /// The opponent's `[character, costume]` (external id) this season, if any game counted.
         opponent_main: Option<[i64; 2]>,
+        /// The rules a game must follow to count: what a client sets up on its own.
+        ruleset: Ruleset,
     },
     Cooldown {
         until: i64,
     },
+}
+
+/// The ruleset of the ladder's sets (`[ladder]`): best of, stocks, timer, legal stages
+/// (external stage ids).
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct Ruleset {
+    pub best_of: u8,
+    pub stocks: u8,
+    pub timer_secs: u32,
+    pub legal_stages: Vec<u16>,
+}
+
+impl Ruleset {
+    pub fn of(cfg: &LadderConfig) -> Self {
+        Ruleset {
+            best_of: cfg.best_of,
+            stocks: cfg.stocks,
+            timer_secs: cfg.timer_secs,
+            legal_stages: cfg.legal_stages.clone(),
+        }
+    }
 }
 
 pub fn window(cfg: &LadderConfig, waited: i64) -> f64 {
@@ -155,6 +178,10 @@ pub async fn status(state: &AppState, account: i64, now: i64) -> Result<Status, 
             opponent_code: opp_code,
             best_of: u8::try_from(best_of).unwrap_or(3),
             wins,
+            ruleset: Ruleset {
+                best_of: u8::try_from(best_of).unwrap_or(cfg.best_of),
+                ..Ruleset::of(cfg)
+            },
         });
     }
     let joined: Option<i64> = sqlx::query_scalar("SELECT joined_at FROM ladder_queue WHERE account_id = ?")

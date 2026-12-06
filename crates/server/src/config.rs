@@ -164,6 +164,11 @@ pub struct IdentityConfig {
     /// The issuer's JWKS; default [`IdentityConfig::jwks_url`].
     #[serde(default)]
     pub jwks_url: Option<String>,
+    /// The game's native sign-in app (authorization code + PKCE, no secret): a bearer token
+    /// whose `aud` contains this id is accepted on the ladder API (`identity::LadderUser`).
+    /// Unset: the ladder API takes the web session only.
+    #[serde(default)]
+    pub native_client_id: Option<String>,
     /// Groups come only from grants of this Zitadel project and organisation.
     pub project_id: String,
     pub org_id: String,
@@ -200,6 +205,7 @@ impl std::fmt::Debug for IdentityConfig {
             .field("issuer", &self.issuer)
             .field("client_id", &self.client_id)
             .field("jwks_url", &self.jwks_url)
+            .field("native_client_id", &self.native_client_id)
             .field("project_id", &self.project_id)
             .field("org_id", &self.org_id)
             .field("discord_idp_id", &self.discord_idp_id)
@@ -264,6 +270,14 @@ impl IdentityConfig {
         ] {
             if value.trim().is_empty() {
                 bail!("identity.{field} must not be empty");
+            }
+        }
+        if let Some(id) = &self.native_client_id {
+            if id.trim().is_empty() {
+                bail!("identity.native_client_id must not be empty when set");
+            }
+            if *id == self.client_id {
+                bail!("identity.native_client_id must be the game's own app, not the web client");
             }
         }
         crate::net::parse_cidrs(&self.hook_peers).context("identity.hook_peers")?;

@@ -76,6 +76,7 @@ async fn sign_in(app: &TestApp, sub: &str, discord: &str) -> i64 {
     let id = me["account_id"].as_i64().unwrap();
     // The top bar's account menu draws its avatar's letter from the name.
     assert_eq!(me["name"], format!("player {id}"));
+    assert!(me["avatar"].is_null(), "no Discord id bound yet: {me}");
     let res = hook(
         app,
         "/hooks/zitadel/token",
@@ -1277,4 +1278,159 @@ async fn queue_code_box_signed_out_offers_sign_in() {
         .unwrap();
     assert_eq!(res.status(), 401);
     assert!(prose_in(&html).is_empty());
+}
+
+/// `/ladder/api/me` carries the account's Discord avatar URL: its own picture when the profile has
+/// a hash, Discord's default avatar when it has none, and a URL only ever built from a numeric id
+/// and a checked hash.
+#[tokio::test]
+async fn me_carries_the_discord_avatar() {
+    let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(base_ladder())).await;
+    let hash = "0123456789abcdef0123456789abcdef";
+    sign_in(&app, "av-1", "4194304").await;
+    sign_in(&app, "av-2", "8388608").await;
+    sign_in(&app, "av-3", "12582912").await;
+    for (id, avatar) in [("4194304", Some(hash)), ("8388608", None), ("12582912", Some("x/../evil"))] {
+        sqlx::query(
+            "INSERT INTO discord_profiles (discord_id, username, global_name, avatar, updated_at)
+             VALUES (?, 'u', NULL, ?, 0)
+             ON CONFLICT(discord_id) DO UPDATE SET avatar = excluded.avatar",
+        )
+        .bind(id)
+        .bind(avatar)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    }
+    let me = |sub: &'static str| {
+        let app = &app;
+        async move {
+            let r: Value = app.web(&TestWeb::player(sub)).get("/ladder/api/me").await.json().await.unwrap();
+            r["avatar"].clone()
+        }
+    };
+    assert_eq!(me("av-1").await, format!("https://cdn.discordapp.com/avatars/4194304/{hash}.png?size=64"));
+    // 8388608 >> 22 = 2.
+    assert_eq!(me("av-2").await, "https://cdn.discordapp.com/embed/avatars/2.png?size=64");
+    // A hash that is not one is not used; the default avatar stands (12582912 >> 22 = 3).
+    assert_eq!(me("av-3").await, "https://cdn.discordapp.com/embed/avatars/3.png?size=64");
+}
+
+/// The game's own sign-in (identity.native_client_id): a bearer token of the native app.
+fn game_token(app: &TestApp, sub: &str, aud: &str, exp_in: i64) -> String {
+    let now = now_unix();
+    app.sign_id_token(
+        "t1",
+        &json!({
+            "iss": autobracket_server::testkit::TEST_ISSUER,
+            "aud": [aud, "p1"],
+            "sub": sub,
+            "iat": now,
+            "exp": now + exp_in,
+            "groups": ["autobracket-admins"],
+            "amr": ["mfa"],
+            "auth_time": now,
+        }),
+    )
+}
+
+/// A request with only `Authorization` (no proxy headers, no Origin, no CSRF header): what the
+/// game sends.
+async fn game_req(app: &TestApp, method: reqwest::Method, path: &str, auth: &str) -> reqwest::Response {
+    reqwest::Client::new()
+        .request(method, format!("{}{path}", app.url))
+        .header("authorization", auth)
+        .send()
+        .await
+        .unwrap()
+}
+
+/// The game signs in once and queues by itself: a native-app bearer token reaches `me`, `link`
+/// and the queue as the same account as the web session, a matched set carries the ruleset the
+/// game sets up, and a token for anything else is refused without falling back.
+#[tokio::test]
+async fn game_bearer_token_reaches_the_ladder_api() {
+    use autobracket_server::testkit::{TEST_CLIENT_ID, TEST_NATIVE_CLIENT_ID};
+    use reqwest::Method;
+    let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(base_ladder())).await;
+    let web_a = sign_in(&app, "sub-1", "111").await;
+    let bearer = |sub: &str| format!("Bearer {}", game_token(&app, sub, TEST_NATIVE_CLIENT_ID, 3600));
+
+    // Same account as the web session; a new sub gets its account on first sight.
+    let me: Value = game_req(&app, Method::GET, "/ladder/api/me", &bearer("sub-1")).await.json().await.unwrap();
+    assert_eq!(me["account_id"], web_a, "{me}");
+    let me_b: Value = game_req(&app, Method::GET, "/ladder/api/me", &bearer("sub-2")).await.json().await.unwrap();
+    let b = me_b["account_id"].as_i64().unwrap();
+
+    // Writes need no Origin or CSRF header with a bearer token.
+    for (sub, code) in [("sub-1", "TEST#001"), ("sub-2", "TEST#002")] {
+        let res = reqwest::Client::new()
+            .post(format!("{}/ladder/api/link", app.url))
+            .header("authorization", bearer(sub))
+            .json(&json!({ "code": code }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 204, "{}", res.text().await.unwrap());
+    }
+    assert_eq!(game_req(&app, Method::POST, "/ladder/api/queue", &bearer("sub-1")).await.status(), 204);
+    let st: Value = game_req(&app, Method::GET, "/ladder/api/queue", &bearer("sub-1")).await.json().await.unwrap();
+    assert_eq!(st["state"], "queued", "{st}");
+    assert_eq!(game_req(&app, Method::DELETE, "/ladder/api/queue", &bearer("sub-1")).await.status(), 204);
+    let st: Value = game_req(&app, Method::GET, "/ladder/api/queue", &bearer("sub-1")).await.json().await.unwrap();
+    assert_eq!(st["state"], "idle", "{st}");
+
+    // Both queue from the game and are paired: the status names the opponent and the rules.
+    for sub in ["sub-1", "sub-2"] {
+        assert_eq!(game_req(&app, Method::POST, "/ladder/api/queue", &bearer(sub)).await.status(), 204);
+    }
+    ladder::queue::pair(&app.state, now_unix()).await.unwrap();
+    let st: Value = game_req(&app, Method::GET, "/ladder/api/queue", &bearer("sub-1")).await.json().await.unwrap();
+    assert_eq!(st["state"], "matched", "{st}");
+    assert_eq!(st["opponent_code"], "TEST#002");
+    assert_eq!(
+        st["ruleset"],
+        json!({"best_of": 3, "stocks": 4, "timer_secs": 480, "legal_stages": [2, 3, 8, 28, 31, 32]})
+    );
+    let me_b: Value = game_req(&app, Method::GET, "/ladder/api/me", &bearer("sub-2")).await.json().await.unwrap();
+    assert_eq!(me_b["queue"]["opponent_code"], "TEST#001", "{me_b}");
+    assert_eq!(me_b["account_id"], b);
+
+    // Refused, never falling back to anything else: the web client's audience, expired, not
+    // Bearer, garbage. `me` answers signed-out; the queue is 401.
+    let web_aud = format!("Bearer {}", game_token(&app, "sub-1", TEST_CLIENT_ID, 3600));
+    let expired = format!("Bearer {}", game_token(&app, "sub-1", TEST_NATIVE_CLIENT_ID, -3600));
+    for auth in [web_aud.as_str(), expired.as_str(), "Basic c3ViLTE6eA==", "Bearer not.a.jwt"] {
+        assert_eq!(game_req(&app, Method::GET, "/ladder/api/queue", auth).await.status(), 401, "{auth}");
+        let me: Value = game_req(&app, Method::GET, "/ladder/api/me", auth).await.json().await.unwrap();
+        assert!(me["account_id"].is_null(), "{auth}: {me}");
+    }
+    // A bad bearer token next to a valid web session is still refused.
+    let res = app
+        .web(&TestWeb::player("sub-1"))
+        .request(Method::GET, "/ladder/api/queue", &[])
+        .header("authorization", "Bearer not.a.jwt")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 401);
+    // The bearer token is for the ladder API only: never the organiser routes, even with the
+    // admin group and mfa in its claims.
+    let res = game_req(&app, Method::GET, "/ladder/api/admin/reports", &bearer("sub-1")).await;
+    assert_eq!(res.status(), 401);
+}
+
+/// Without `identity.native_client_id` the ladder API takes the web session only.
+#[tokio::test]
+async fn bearer_tokens_are_refused_without_a_native_app() {
+    use autobracket_server::testkit::TEST_NATIVE_CLIENT_ID;
+    let app = TestApp::spawn_identity(|cfg| {
+        cfg.ladder = Some(base_ladder());
+        cfg.identity.as_mut().unwrap().native_client_id = None;
+    })
+    .await;
+    let auth = format!("Bearer {}", game_token(&app, "sub-1", TEST_NATIVE_CLIENT_ID, 3600));
+    assert_eq!(game_req(&app, reqwest::Method::GET, "/ladder/api/queue", &auth).await.status(), 401);
+    // The web session still works.
+    sign_in(&app, "sub-1", "111").await;
 }

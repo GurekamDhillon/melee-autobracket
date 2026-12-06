@@ -397,6 +397,7 @@ header.site {
   cursor: pointer;
 }
 .acct-av {
+  overflow: hidden;
   display: grid;
   place-items: center;
   width: 36px;
@@ -409,6 +410,7 @@ header.site {
   text-transform: uppercase;
   transition: border-color var(--dur-short) var(--ease-standard);
 }
+.acct-av img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .acct-btn:hover .acct-av, .acct-btn[aria-expanded="true"] .acct-av { border-color: var(--color-outline-hover); }
 .acct-btn:active .acct-av { background-image: linear-gradient(var(--state-press) 0 0); }
 .acct-badge {
@@ -506,6 +508,8 @@ footer.site {
 /* compact: the nav takes its own row under the lockup */
 @media (max-width: 599px) {
   .bar { flex-wrap: wrap; column-gap: 18px; }
+  /* Phone: QUEUE is for a signed-in visitor, so brand, LIVE and Sign in share one row. */
+  .bar:not([data-signed="in"]) .q-btn { display: none; }
   .nav { order: 3; width: 100%; gap: 18px; }
   .nav a { min-height: 2rem; }
   .foot-credit { margin-left: 0; }
@@ -2751,6 +2755,8 @@ img.tc-pic { position: absolute; left: 50%; top: -2%; width: 96%; height: auto; 
 /* the pack prompt and overlay (site.js packPrompt): a small button in the corner, and the pack
    page in a frame over everything once it is clicked */
 .pk-prompt { position: fixed; right: 18px; bottom: 18px; z-index: 40; box-shadow: 0 10px 26px rgba(0, 0, 0, 0.55); }
+/* the button floats over the last screen of the page: leave it room below the footer so it never sits on text */
+body.has-pk-prompt { padding-bottom: calc(var(--target) + 2 * 18px); }
 .pk-ov { position: fixed; inset: 0; z-index: 10000; display: grid; grid-template-rows: auto 1fr; background: rgba(5, 6, 8, 0.92); }
 .pk-ov-close { justify-self: end; margin: 12px 16px 0; }
 .pk-ov-frame { width: 100%; height: 100%; border: 0; background: transparent; }

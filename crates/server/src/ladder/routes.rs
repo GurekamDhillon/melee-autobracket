@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 
 use super::{board, current_season, display_name, members, queue, rating};
 use crate::db::{begin_write, now_unix};
-use crate::identity::{AdminUser, WebUser};
+use crate::identity::{AdminUser, LadderUser, WebUser};
 use crate::recap;
 use crate::routes::overlay;
 use crate::routes::view::{meta_tags, page, page_with_head};
@@ -586,9 +586,9 @@ async fn set(
 
 /// `GET /ladder/api/me`: membership, the linked code and the queue status. Signed out it is
 /// `{"account_id": null}` (200, not 401: every page asks, and a signed-out visitor is no error).
-async fn me(State(state): State<AppState>, user: Result<WebUser, ApiError>) -> Result<Response, ApiError> {
+async fn me(State(state): State<AppState>, user: Result<LadderUser, ApiError>) -> Result<Response, ApiError> {
     let cfg = cfg(&state)?;
-    let Ok(user) = user else {
+    let Ok(LadderUser(user)) = user else {
         return Ok(per_viewer(Json(json!({ "account_id": null })), false));
     };
     let mut conn = state.db.acquire().await?;
@@ -598,14 +598,26 @@ async fn me(State(state): State<AppState>, user: Result<WebUser, ApiError>) -> R
             .bind(user.account_id)
             .fetch_optional(&mut *conn)
             .await?;
-    // The top bar's account menu draws its avatar from this (the first letter on a disc:
-    // Discord's CDN is not an image source the site's policy allows).
+    // The top bar's account menu draws its avatar from these: the Discord picture (the CDN is
+    // an `img-src` of the shell pages; the URL is built here from a numeric id and a checked
+    // hash only), the first letter of the name on a disc when there is none.
     let name = display_name(&mut conn, user.account_id).await?;
+    let profile: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT a.discord_id, p.avatar FROM accounts a
+         LEFT JOIN discord_profiles p ON p.discord_id = a.discord_id WHERE a.id = ?",
+    )
+    .bind(user.account_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let avatar = profile
+        .and_then(|(id, hash)| crate::accounts::avatar_url(&id?, hash.as_deref()))
+        .map(|u| format!("{u}?size=64"));
     drop(conn);
     let status = queue::status(&state, user.account_id, now_unix()).await?;
     let body = Json(json!({
         "account_id": user.account_id,
         "name": name,
+        "avatar": avatar,
         "member": member,
         "code": link.as_ref().map(|l| l.0.clone()),
         "verified": link.as_ref().is_some_and(|l| l.1.is_some()),
@@ -625,7 +637,7 @@ struct LinkReq {
 /// carry a `code`: `bad_code`, `not_member`, `code_in_use`, `in_set` (with `set_id`).
 async fn link(
     State(state): State<AppState>,
-    user: WebUser,
+    LadderUser(user): LadderUser,
     Json(req): Json<LinkReq>,
 ) -> Result<StatusCode, ApiError> {
     let cfg = cfg(&state)?;
@@ -688,14 +700,14 @@ async fn link(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn queue_status(State(state): State<AppState>, user: WebUser) -> Result<Response, ApiError> {
+async fn queue_status(State(state): State<AppState>, LadderUser(user): LadderUser) -> Result<Response, ApiError> {
     cfg(&state)?;
     Ok(per_viewer(Json(queue::status(&state, user.account_id, now_unix()).await?), true))
 }
 
 /// `POST /ladder/api/queue`: join. Refusals carry a `code`: `not_member`, `no_code`, `in_set` (with
 /// `set_id`) or `cooldown` (with `until`).
-async fn join(State(state): State<AppState>, user: WebUser) -> Result<StatusCode, ApiError> {
+async fn join(State(state): State<AppState>, LadderUser(user): LadderUser) -> Result<StatusCode, ApiError> {
     cfg(&state)?;
     match queue::join(&state, user.account_id, now_unix()).await? {
         Ok(()) => Ok(StatusCode::NO_CONTENT),
@@ -715,7 +727,7 @@ async fn join(State(state): State<AppState>, user: WebUser) -> Result<StatusCode
 }
 
 /// `DELETE /ladder/api/queue`: leave.
-async fn leave(State(state): State<AppState>, user: WebUser) -> Result<StatusCode, ApiError> {
+async fn leave(State(state): State<AppState>, LadderUser(user): LadderUser) -> Result<StatusCode, ApiError> {
     cfg(&state)?;
     queue::leave(&state, user.account_id).await?;
     Ok(StatusCode::NO_CONTENT)

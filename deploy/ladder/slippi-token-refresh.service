@@ -1,0 +1,18 @@
+# /etc/systemd/system/slippi-token-refresh.service
+# Trades the ladder Slippi account's refresh token for a fresh Firebase ID token and writes
+# /etc/ladder/slippi-token for user ladder (slippi-viewer --token-file). Run by the timer.
+[Unit]
+Description=Refresh the ladder viewer's Slippi (Firebase) ID token
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/bin/python3 -I /usr/local/sbin/slippi-token-refresh
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/ladder
+ProtectHome=yes
+PrivateTmp=yes

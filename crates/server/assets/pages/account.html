@@ -1,15 +1,39 @@
-<p class="notice error" id="status" role="status" hidden></p>
-<main id="main" class="ld" aria-busy="true">
-  <div class="ld-head">
-    <div class="ld-title">
-      <div class="t-label">Account</div>
-      <div class="ld-name"><span class="ld-num ld-big">Settings</span></div>
+<main id="main" class="ld ac" aria-busy="true">
+  <div class="ld-head ac-head">
+    <div class="ac-id">
+      <span class="ac-av" id="ac-av" aria-hidden="true"></span>
+      <div class="ld-title">
+        <div class="t-label">Account</div>
+        <div class="ld-name"><span class="ld-num ld-big ac-name" id="ac-name"><span class="ac-skel ac-skel-name"></span></span></div>
+        <div class="ac-chips" id="ac-chips"></div>
+      </div>
     </div>
+    <dl class="ld-stats" id="ac-stats" hidden></dl>
   </div>
-  <div class="ld-stage ld-full">
-    <section class="ld-panel ld-settings-panel" aria-labelledby="ld-privacy-label">
-      <div class="t-label" id="ld-privacy-label">Recaps</div>
-      <ul class="ld-settings" id="settings"></ul>
+  <div class="ac-out" id="ac-out" hidden>
+    <a class="btn btn-discord ac-signin" href="/oauth2/sign_in?rd=/account/"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M19.6 5.6A17 17 0 0 0 15.4 4.3l-.5 1.1a15.700 15.700 0 0 0-5.800 0L8.600 4.300A17 17 0 0 0 4.400 5.600C1.700 9.600 1 13.500 1.400 17.300a17.200 17.200 0 0 0 5.200 2.600l1.100-1.800a11 11 0 0 1-1.800-.9l.400-.300a12.200 12.200 0 0 0 11.400 0l.400.300a11 11 0 0 1-1.800.900l1.100 1.800a17.200 17.200 0 0 0 5.200-2.600c.500-4.400-.800-8.300-3-11.700ZM8.700 14.900c-1 0-1.900-1-1.900-2.100s.800-2.100 1.900-2.100 1.900 1 1.900 2.100-.800 2.100-1.900 2.100Zm6.600 0c-1 0-1.900-1-1.900-2.100s.800-2.100 1.900-2.100 1.900 1 1.900 2.100-.800 2.100-1.900 2.100Z"/></svg>Sign in</a>
+  </div>
+  <div class="ld-stage ac-stage" id="ac-stage">
+    <section class="ld-panel ac-panel" aria-labelledby="ac-set-label">
+      <div class="ld-panel-head">
+        <span class="t-label" id="ac-set-label">Settings</span>
+      </div>
+      <div class="ac-row">
+        <div class="ac-row-text">
+          <span class="ac-row-label" id="ac-recaps-label">Show my set recaps publicly</span>
+        </div>
+        <div class="ac-row-ctl">
+          <span class="ac-state" id="ac-recaps-state" role="status" aria-live="polite"></span>
+          <button type="button" class="ac-switch" id="ac-recaps" role="switch" aria-checked="false" aria-labelledby="ac-recaps-label" aria-describedby="ac-recaps-state" disabled><span class="ac-knob" aria-hidden="true"></span></button>
+        </div>
+      </div>
     </section>
+    <aside class="ld-side ac-side">
+      <nav class="ld-box ac-links" aria-label="Account">
+        <a class="btn" id="ac-profile" href="/players"><span>My profile</span><svg class="ac-chev" aria-hidden="true" focusable="false"><use href="#i-chev"/></svg></a>
+        <a class="btn" href="/packs"><span>Packs</span><svg class="ac-chev" aria-hidden="true" focusable="false"><use href="#i-chev"/></svg></a>
+        <a class="btn ac-signout" href="/oauth2/sign_out?rd=/">Sign out</a>
+      </nav>
+    </aside>
   </div>
 </main>

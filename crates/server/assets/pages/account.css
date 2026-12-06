@@ -1,0 +1,126 @@
+/* ---- the account page (/account/): the identity as the title row, the settings panel beside
+   the account's links. Built from the shared ld-* pieces; only what they lack is here. ---- */
+.ac-head { align-items: center; }
+.ac-id { display: flex; align-items: center; gap: var(--sp-5); min-width: 0; }
+.ac-av {
+  flex: none;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  width: 112px;
+  height: 112px;
+  border-radius: 50%;
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-outline);
+  box-shadow: 0 0 0 4px var(--color-surface), 0 0 0 5px var(--color-rule);
+  color: var(--color-text);
+  font: 700 56px/1 var(--f-display);
+  text-transform: uppercase;
+}
+.ac-av img { display: block; width: 100%; height: 100%; object-fit: cover; }
+[data-state="out"] .ac-av, [data-state="error"] .ac-av, [data-state="out"] .ac-head .t-label { display: none; }
+.ac-name { min-height: 0.9em; }
+.ac-chips { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-top: var(--sp-3); }
+.ac-chips:empty { display: none; }
+.ld-chip.ac-code { color: var(--color-text); border-color: var(--color-outline-strong); }
+.ld-chip.ac-ok { display: inline-flex; align-items: center; gap: 6px; color: var(--color-text); border-color: var(--color-outline-strong); }
+.ld-chip.ac-ok::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--color-accent); }
+
+/* before the first answer: empty seats where the name and the switch will be */
+.ac-skel {
+  display: inline-block;
+  vertical-align: middle;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+  border: 1px dashed color-mix(in srgb, var(--color-outline-strong) 45%, transparent);
+}
+.ac-skel-name { width: 5.5ch; height: 0.8em; }
+[aria-busy="true"] .ac-av { border-style: dashed; }
+
+.ac-out { margin-top: 28px; }
+.ac-signin { height: 48px; padding: 0 24px; font-size: 15px; }
+
+/* the settings panel: a row per setting, its label left, the switch right */
+.ac-panel { padding-bottom: 24px; }
+.ac-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px 24px;
+  margin-top: var(--sp-4);
+  padding: 20px 22px;
+  background: var(--color-surface-sunk);
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-lg);
+}
+.ac-row-text { min-width: 0; }
+.ac-row-label { font: 600 16px/1.35 var(--f-sans); color: var(--color-text); }
+.ac-row-help { margin: 6px 0 0; max-width: 40rem; color: var(--color-text-muted); font-size: 14px; }
+.ac-row-ctl { display: flex; align-items: center; gap: 14px; flex: none; }
+.ac-state { display: inline-flex; align-items: center; min-width: 20px; justify-content: flex-end; }
+.ac-tick { width: 20px; height: 20px; fill: none; stroke: var(--color-accent); stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+
+/* the switch: a track with a knob; on is the accent */
+.ac-switch {
+  position: relative;
+  flex: none;
+  width: 56px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid var(--color-outline-strong);
+  border-radius: var(--radius-full);
+  background: var(--color-surface-sunk);
+  cursor: pointer;
+  transition: background var(--dur-medium) var(--ease-standard), border-color var(--dur-medium) var(--ease-standard);
+}
+.ac-knob {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--color-text-muted);
+  transition: translate var(--dur-medium) var(--ease-standard), background var(--dur-medium) var(--ease-standard);
+}
+.ac-switch:hover { border-color: var(--color-text-muted); }
+.ac-switch[aria-checked="true"] { background: var(--color-accent); border-color: var(--color-accent); }
+.ac-switch[aria-checked="true"] .ac-knob { translate: 24px 0; background: var(--color-on-accent); }
+.ac-switch[aria-checked="true"]:hover { border-color: var(--color-text); }
+.ac-switch:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 3px; }
+.ac-switch:disabled { cursor: progress; opacity: 0.45; }
+.ac-switch[aria-busy="true"] { cursor: progress; }
+.ac-switch[aria-busy="true"] .ac-knob { opacity: 0.6; }
+@media (prefers-reduced-motion: reduce) {
+  .ac-switch, .ac-knob { transition: none; }
+}
+
+/* the account's links: one button a line in the side column */
+.ac-links { display: flex; flex-direction: column; gap: 10px; }
+.ac-links .btn { justify-content: space-between; width: 100%; height: 48px; padding: 0 14px 0 18px; }
+.ac-chev { width: 16px; height: 16px; fill: none; stroke: var(--color-text-muted); stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; transition: translate var(--dur-short) var(--ease-standard); }
+.ac-links .btn:hover .ac-chev { stroke: var(--color-text); translate: 2px 0; }
+.ac-links .ac-signout { margin-top: 6px; justify-content: center; border-color: transparent; background: var(--color-surface); color: var(--color-text-muted); }
+.ac-links .ac-signout:hover { color: var(--color-text); }
+
+@media (max-width: 1023px) {
+  .ac-av { width: 80px; height: 80px; font-size: 40px; }
+  .ac-id { gap: 18px; }
+  .ac-links { flex-direction: row; flex-wrap: wrap; }
+  .ac-links .btn { width: auto; flex: 1 1 auto; }
+  .ac-links .ac-signout { margin-top: 0; }
+}
+@media (max-width: 599px) {
+  .ac-head { align-items: flex-start; }
+  .ac-av { width: 64px; height: 64px; font-size: 32px; box-shadow: 0 0 0 3px var(--color-surface), 0 0 0 4px var(--color-rule); }
+  .ac-id { gap: 14px; align-items: center; }
+  .ac-row { flex-wrap: wrap; padding: 16px; gap: 12px 16px; }
+  .ac-row-text { flex: 1 1 0; }
+  .ac-row-ctl { display: contents; }
+  .ac-switch { order: 2; }
+  .ac-state { order: 3; flex-basis: 100%; justify-content: flex-start; }
+  .ac-state:empty { display: none; }
+  .ac-row-label { font-size: 15px; }
+  .ac-links .btn { flex: 1 1 calc(50% - 5px); }
+  .ac-links .ac-signout { flex-basis: 100%; }
+}

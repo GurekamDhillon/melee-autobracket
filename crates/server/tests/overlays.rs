@@ -197,7 +197,7 @@ async fn overlay_pages_serve_with_transparent_body_and_csp() {
             let hash = base64::engine::general_purpose::STANDARD.encode(Sha256::digest(inner.as_bytes()));
             assert!(csp.contains(&format!("{directive} 'sha256-{hash}'")), "{kind}: {tag} pinned: {csp}");
         }
-        for directive in ["default-src 'none'", "img-src data:", "connect-src 'self'", "font-src 'self'"] {
+        for directive in ["default-src 'none'", "img-src data: https://cdn.discordapp.com", "connect-src 'self'", "font-src 'self'"] {
             assert!(csp.contains(directive), "{kind}: {directive} in {csp}");
         }
         assert!(!csp.contains("unsafe"), "{kind}: {csp}");
