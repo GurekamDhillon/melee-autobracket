@@ -182,47 +182,104 @@ impl FromRequestParts<AppState> for WebUser {
         };
         let now = now_unix();
         let claims = verified_claims(parts, state, cfg, now).await?;
+        user_of(parts, state, cfg, claims, now, true).await
+    }
+}
 
-        // Reads first, on a plain connection: most requests write nothing.
-        let mut conn = state.db.acquire().await?;
-        if is_tombstoned(&mut conn, &claims.sub).await? {
-            return Err(deleted());
+/// The account of verified `claims`: the tombstone and `disabled_at` checks, the CSRF check
+/// when `csrf` (a cookie session; a bearer token carries no ambient credential), and the
+/// account row created or its `last_seen_at` refreshed.
+async fn user_of(
+    parts: &Parts,
+    state: &AppState,
+    cfg: &IdentityConfig,
+    claims: crate::jwks::IdClaims,
+    now: i64,
+    csrf: bool,
+) -> Result<WebUser, ApiError> {
+    // Reads first, on a plain connection: most requests write nothing.
+    let mut conn = state.db.acquire().await?;
+    if is_tombstoned(&mut conn, &claims.sub).await? {
+        return Err(deleted());
+    }
+    let row: Option<(i64, Option<i64>, i64, Option<String>)> = sqlx::query_as(
+        "SELECT a.id, a.disabled_at, a.last_seen_at, COALESCE(p.global_name, p.username)
+         FROM accounts a LEFT JOIN discord_profiles p ON p.discord_id = a.discord_id
+         WHERE a.sub = ?",
+    )
+    .bind(&claims.sub)
+    .fetch_optional(&mut *conn)
+    .await?;
+    // At most one pool connection per request: never acquire another while this is held.
+    drop(conn);
+    if matches!(row, Some((_, Some(_), _, _))) {
+        return Err(disabled());
+    }
+    if csrf && !csrf_ok(parts, cfg) {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "cross-site request refused",
+        ));
+    }
+    let (account_id, display_name) = match row {
+        Some((id, _, seen, name)) if now.saturating_sub(seen) < LAST_SEEN_REFRESH_SECS => {
+            (id, name)
         }
-        let row: Option<(i64, Option<i64>, i64, Option<String>)> = sqlx::query_as(
-            "SELECT a.id, a.disabled_at, a.last_seen_at, COALESCE(p.global_name, p.username)
-             FROM accounts a LEFT JOIN discord_profiles p ON p.discord_id = a.discord_id
-             WHERE a.sub = ?",
-        )
-        .bind(&claims.sub)
-        .fetch_optional(&mut *conn)
-        .await?;
-        // At most one pool connection per request: never acquire another while this is held.
-        drop(conn);
-        if matches!(row, Some((_, Some(_), _, _))) {
-            return Err(disabled());
-        }
-        if !csrf_ok(parts, cfg) {
-            return Err(ApiError::new(
-                StatusCode::FORBIDDEN,
-                "cross-site request refused",
-            ));
-        }
-        let (account_id, display_name) = match row {
-            Some((id, _, seen, name)) if now.saturating_sub(seen) < LAST_SEEN_REFRESH_SECS => {
-                (id, name)
-            }
-            Some((_, _, _, name)) => (touch_account(state, &claims.sub, now).await?, name),
-            // A new account has no Discord id yet, so no name.
-            None => (touch_account(state, &claims.sub, now).await?, None),
+        Some((_, _, _, name)) => (touch_account(state, &claims.sub, now).await?, name),
+        // A new account has no Discord id yet, so no name.
+        None => (touch_account(state, &claims.sub, now).await?, None),
+    };
+    Ok(WebUser {
+        account_id,
+        sub: claims.sub,
+        groups: claims.groups,
+        amr: claims.amr,
+        auth_time: claims.auth_time,
+        display_name,
+    })
+}
+
+/// A signed-in user of the ladder API (`/ladder/api/me`, `link`, `queue`): the web session, or
+/// the game's own sign-in. A request carrying `Authorization: Bearer <jwt>` is checked as a
+/// token of the game's native app (`identity.native_client_id`): signature against the
+/// issuer's keys, `iss`, `aud` containing that id, `exp`, `sub`. It needs no proxy header and
+/// no CSRF header (no cookie is involved), and it never grants a group: a bearer token is
+/// never an organiser. Without `Authorization` the request is a [`WebUser`] as anywhere else.
+/// A bearer token that fails is 401: it never falls back to the session headers.
+#[derive(Clone, Debug)]
+pub struct LadderUser(pub WebUser);
+
+impl FromRequestParts<AppState> for LadderUser {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
+        let Some(cfg) = state.cfg.identity.as_ref() else {
+            return Err(ApiError::new(StatusCode::NOT_FOUND, "no such route"));
         };
-        Ok(WebUser {
-            account_id,
-            sub: claims.sub,
-            groups: claims.groups,
-            amr: claims.amr,
-            auth_time: claims.auth_time,
-            display_name,
-        })
+        let Some(auth) = parts.headers.get(axum::http::header::AUTHORIZATION) else {
+            return WebUser::from_request_parts(parts, state).await.map(LadderUser);
+        };
+        let jwt = auth
+            .to_str()
+            .ok()
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .ok_or_else(not_signed_in)?;
+        let Some(audience) = cfg.native_client_id.as_deref() else {
+            return Err(not_signed_in());
+        };
+        let now = now_unix();
+        let mut claims = match state.jwks.verify_for(cfg, jwt.trim(), now, audience).await {
+            Ok(claims) => claims,
+            Err(TokenError::Invalid) => return Err(not_signed_in()),
+            Err(TokenError::Unavailable) => {
+                return Err(ApiError::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "sign-in service unavailable",
+                ))
+            }
+        };
+        claims.groups.clear();
+        user_of(parts, state, cfg, claims, now, false).await.map(LadderUser)
     }
 }
 

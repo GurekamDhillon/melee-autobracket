@@ -168,6 +168,24 @@ account's Spectator ID. Its **Spectate Remote Control** feature (Launcher settin
   0xE0 build message goes only to netplay peers and is not in the broadcast feed, so nothing
   known in the .slp identifies Melee Unlocked yet.
 
+## The game's own client
+
+Our Rust client signs in from the game (game repo, docs/rust-port/notes/ladder-client.md): authorization code +
+PKCE with a loopback redirect, against Zitadel as a **native app** (no secret, `offline_access` for a refresh
+token). It calls `/ladder/api/me`, `/ladder/api/link` and `/ladder/api/queue` with `Authorization: Bearer <JWT>`.
+
+- `identity.native_client_id` names that app. A bearer token is accepted on those three routes only
+  (`identity::LadderUser`): signature against the issuer's JWKS, `iss`, `aud` containing the native client id,
+  `exp`, `sub`. The same `sub` as the web sign-in, so the same account. No proxy header and no CSRF header are
+  needed (no cookie is involved); groups are never taken from it (never an organiser). A bad bearer token is 401
+  and never falls back to the session headers. Unset: bearer tokens are refused.
+- nginx strips `Authorization` at server level; it must pass it through for `/ladder/api/` (see the game's
+  report for the exact change).
+- A matched queue status carries `ruleset {best_of, stocks, timer_secs, legal_stages}`: the game sets up Slippi
+  Direct with the opponent's code by itself and limits the stage pick to these stages.
+- `examples/ladder_game_demo.rs`: this API plus a fake identity provider on 127.0.0.1, for the game's local
+  end-to-end run.
+
 ## Ratings
 
 - Glicko-2 (`crates/bracket/src/glicko.rs`), one outcome per set, per season. Deviation grows

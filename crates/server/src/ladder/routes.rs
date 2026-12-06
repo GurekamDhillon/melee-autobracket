@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 
 use super::{board, current_season, display_name, members, queue, rating};
 use crate::db::{begin_write, now_unix};
-use crate::identity::{AdminUser, WebUser};
+use crate::identity::{AdminUser, LadderUser, WebUser};
 use crate::recap;
 use crate::routes::overlay;
 use crate::routes::view::{meta_tags, page, page_with_head};
@@ -586,9 +586,9 @@ async fn set(
 
 /// `GET /ladder/api/me`: membership, the linked code and the queue status. Signed out it is
 /// `{"account_id": null}` (200, not 401: every page asks, and a signed-out visitor is no error).
-async fn me(State(state): State<AppState>, user: Result<WebUser, ApiError>) -> Result<Response, ApiError> {
+async fn me(State(state): State<AppState>, user: Result<LadderUser, ApiError>) -> Result<Response, ApiError> {
     let cfg = cfg(&state)?;
-    let Ok(user) = user else {
+    let Ok(LadderUser(user)) = user else {
         return Ok(per_viewer(Json(json!({ "account_id": null })), false));
     };
     let mut conn = state.db.acquire().await?;
@@ -637,7 +637,7 @@ struct LinkReq {
 /// carry a `code`: `bad_code`, `not_member`, `code_in_use`, `in_set` (with `set_id`).
 async fn link(
     State(state): State<AppState>,
-    user: WebUser,
+    LadderUser(user): LadderUser,
     Json(req): Json<LinkReq>,
 ) -> Result<StatusCode, ApiError> {
     let cfg = cfg(&state)?;
@@ -700,14 +700,14 @@ async fn link(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn queue_status(State(state): State<AppState>, user: WebUser) -> Result<Response, ApiError> {
+async fn queue_status(State(state): State<AppState>, LadderUser(user): LadderUser) -> Result<Response, ApiError> {
     cfg(&state)?;
     Ok(per_viewer(Json(queue::status(&state, user.account_id, now_unix()).await?), true))
 }
 
 /// `POST /ladder/api/queue`: join. Refusals carry a `code`: `not_member`, `no_code`, `in_set` (with
 /// `set_id`) or `cooldown` (with `until`).
-async fn join(State(state): State<AppState>, user: WebUser) -> Result<StatusCode, ApiError> {
+async fn join(State(state): State<AppState>, LadderUser(user): LadderUser) -> Result<StatusCode, ApiError> {
     cfg(&state)?;
     match queue::join(&state, user.account_id, now_unix()).await? {
         Ok(()) => Ok(StatusCode::NO_CONTENT),
@@ -727,7 +727,7 @@ async fn join(State(state): State<AppState>, user: WebUser) -> Result<StatusCode
 }
 
 /// `DELETE /ladder/api/queue`: leave.
-async fn leave(State(state): State<AppState>, user: WebUser) -> Result<StatusCode, ApiError> {
+async fn leave(State(state): State<AppState>, LadderUser(user): LadderUser) -> Result<StatusCode, ApiError> {
     cfg(&state)?;
     queue::leave(&state, user.account_id).await?;
     Ok(StatusCode::NO_CONTENT)

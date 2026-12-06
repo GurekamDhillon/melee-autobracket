@@ -307,6 +307,8 @@ pub const TEST_ISSUER: &str = "https://auth.test";
 pub const TEST_ORIGIN: &str = "https://bracket.test";
 /// The bracket web client id (the ID token's audience) in tests.
 pub const TEST_CLIENT_ID: &str = "client-test";
+/// The game's native sign-in app id (a bearer token's audience on the ladder API) in tests.
+pub const TEST_NATIVE_CLIENT_ID: &str = "native-test";
 /// `identity.proxy_secret` in tests.
 pub const TEST_PROXY_SECRET: &str = "test-proxy-secret-test-proxy-secret-00";
 
@@ -464,6 +466,21 @@ impl WebSigner {
             ("x-autobracket-proxy", TEST_PROXY_SECRET.to_owned()),
         ]
     }
+
+    /// The game's sign-in for `sub`: a JWT of the native app ([`TEST_NATIVE_CLIENT_ID`]),
+    /// valid for `secs`, as a fake identity provider's token endpoint would issue it
+    /// (`examples/ladder_game_demo.rs`).
+    pub fn native_token(&self, sub: &str, secs: i64) -> String {
+        let now = now_unix();
+        let claims = json!({
+            "iss": TEST_ISSUER,
+            "aud": [TEST_NATIVE_CLIENT_ID, "p1"],
+            "sub": sub,
+            "iat": now,
+            "exp": now + secs,
+        });
+        jwt("EdDSA", "t1", &claims, Some(&self.t1))
+    }
 }
 
 /// The public JWK of an Ed25519 key.
@@ -543,6 +560,7 @@ impl TestApp {
                 issuer: TEST_ISSUER.into(),
                 client_id: TEST_CLIENT_ID.into(),
                 jwks_url: Some(format!("http://{jwks_addr}/oauth/v2/keys")),
+                native_client_id: Some(TEST_NATIVE_CLIENT_ID.into()),
                 project_id: "p1".into(),
                 org_id: "o1".into(),
                 discord_idp_id: "idp1".into(),

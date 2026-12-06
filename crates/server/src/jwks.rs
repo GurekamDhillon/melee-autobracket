@@ -117,13 +117,26 @@ impl Jwks {
         jwt: &str,
         now: i64,
     ) -> Result<IdClaims, TokenError> {
+        self.verify_for(cfg, jwt, now, &cfg.client_id).await
+    }
+
+    /// As [`Jwks::verify`], with `aud` containing `audience` instead of the web client id:
+    /// the game's native app (`identity.native_client_id`) for a bearer token. An ID token or
+    /// a JWT access token of that app both pass; nothing else about the check changes.
+    pub async fn verify_for(
+        &self,
+        cfg: &IdentityConfig,
+        jwt: &str,
+        now: i64,
+        audience: &str,
+    ) -> Result<IdClaims, TokenError> {
         if jwt.len() > MAX_TOKEN_BYTES {
             return Err(TokenError::Invalid);
         }
         let header = jsonwebtoken::decode_header(jwt).map_err(|_| TokenError::Invalid)?;
         let kid = header.kid.ok_or(TokenError::Invalid)?;
         let key = self.key(cfg, &kid).await?;
-        check_token(&key, cfg, jwt, now)
+        check_token(&key, cfg, jwt, now, audience)
     }
 
     /// The key named `kid`, fetching the key set when needed.
@@ -326,10 +339,11 @@ fn check_token(
     cfg: &IdentityConfig,
     jwt: &str,
     now: i64,
+    audience: &str,
 ) -> Result<IdClaims, TokenError> {
     let mut validation = Validation::new(key.alg);
     validation.set_issuer(&[&cfg.issuer]);
-    validation.set_audience(&[&cfg.client_id]);
+    validation.set_audience(&[audience]);
     validation.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
     // `exp` is checked below against `now`, not the library's own clock reading.
     validation.validate_exp = false;
@@ -388,7 +402,7 @@ mod tests {
 
     #[test]
     fn rs256_token_verifies() {
-        let claims = check_token(&rsa_key(), &cfg(), RSA_TOKEN.trim(), 1_999_999_000).unwrap();
+        let claims = check_token(&rsa_key(), &cfg(), RSA_TOKEN.trim(), 1_999_999_000, &cfg().client_id).unwrap();
         assert_eq!(
             claims,
             IdClaims {
@@ -404,21 +418,21 @@ mod tests {
     fn rs256_token_checks_exp_iss_aud_and_signature() {
         let token = RSA_TOKEN.trim();
         // exp 2000000000 with 60 s leeway.
-        assert!(check_token(&rsa_key(), &cfg(), token, 2_000_000_060).is_ok());
+        assert!(check_token(&rsa_key(), &cfg(), token, 2_000_000_060, &cfg().client_id).is_ok());
         assert_eq!(
-            check_token(&rsa_key(), &cfg(), token, 2_000_000_061),
+            check_token(&rsa_key(), &cfg(), token, 2_000_000_061, &cfg().client_id),
             Err(TokenError::Invalid)
         );
         let mut other = cfg();
         other.issuer = "https://auth.other".into();
         assert_eq!(
-            check_token(&rsa_key(), &other, token, 1_999_999_000),
+            check_token(&rsa_key(), &other, token, 1_999_999_000, &other.client_id),
             Err(TokenError::Invalid)
         );
         let mut other = cfg();
         other.client_id = "p2".into();
         assert_eq!(
-            check_token(&rsa_key(), &other, token, 1_999_999_000),
+            check_token(&rsa_key(), &other, token, 1_999_999_000, &other.client_id),
             Err(TokenError::Invalid)
         );
         // A flipped signature character.
@@ -426,7 +440,19 @@ mod tests {
         let last = bad.pop().unwrap();
         bad.push(if last == 'A' { 'B' } else { 'A' });
         assert_eq!(
-            check_token(&rsa_key(), &cfg(), &bad, 1_999_999_000),
+            check_token(&rsa_key(), &cfg(), &bad, 1_999_999_000, &cfg().client_id),
+            Err(TokenError::Invalid)
+        );
+    }
+
+    /// The audience is the caller's: the native app's id passes only where it is asked for.
+    #[test]
+    fn audience_is_the_callers() {
+        let token = RSA_TOKEN.trim();
+        // aud is ["client-test", "p1"]
+        assert!(check_token(&rsa_key(), &cfg(), token, 1_999_999_000, "p1").is_ok());
+        assert_eq!(
+            check_token(&rsa_key(), &cfg(), token, 1_999_999_000, "native-other"),
             Err(TokenError::Invalid)
         );
     }
@@ -444,7 +470,7 @@ mod tests {
         ] {
             let token = format!("{}.{payload}.", b64.encode(header));
             assert_eq!(
-                check_token(&rsa_key(), &cfg(), &token, 1_999_999_000),
+                check_token(&rsa_key(), &cfg(), &token, 1_999_999_000, &cfg().client_id),
                 Err(TokenError::Invalid),
                 "{header}"
             );
