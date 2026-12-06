@@ -449,6 +449,16 @@ impl WebSigner {
     /// The headers the auth proxy adds for `sub` (no groups): `X-Auth-Request-User`,
     /// `X-Id-Token: Bearer <jwt>` (valid for an hour) and `X-Autobracket-Proxy`.
     pub fn headers(&self, sub: &str) -> Vec<(&'static str, String)> {
+        self.headers_as(sub, &[], &["user"])
+    }
+
+    /// The headers for an organiser: in the `autobracket-admins` group, signed in a minute ago
+    /// with a second factor (the default `admin_group`, as [`TestWeb::admin`]).
+    pub fn admin_headers(&self, sub: &str) -> Vec<(&'static str, String)> {
+        self.headers_as(sub, &["autobracket-admins"], &["user", "mfa"])
+    }
+
+    fn headers_as(&self, sub: &str, groups: &[&str], amr: &[&str]) -> Vec<(&'static str, String)> {
         let now = now_unix();
         let claims = json!({
             "iss": TEST_ISSUER,
@@ -457,8 +467,8 @@ impl WebSigner {
             "iat": now,
             "exp": now + 3600,
             "auth_time": now - 60,
-            "groups": Vec::<String>::new(),
-            "amr": ["user"],
+            "groups": groups,
+            "amr": amr,
         });
         vec![
             ("x-auth-request-user", sub.to_owned()),

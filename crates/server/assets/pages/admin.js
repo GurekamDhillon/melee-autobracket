@@ -640,8 +640,7 @@
     const gecko = el("textarea", "field adm-mono");
     gecko.rows = 3;
     gecko.spellcheck = false;
-    gecko.value = (r.allowed_gecko || []).join("
-");
+    gecko.value = (r.allowed_gecko || []).join("\n");
 
     const f = form([
       field("Stocks", stocks), field("Timer · s", timer), field("Best of", bestOf), field("Finals", finals),

@@ -88,6 +88,10 @@ const STRENGTH: [i64; 13] = [5, 3, 6, 7, 8, 4, 9, 2, 10, 11, 12, 13, 14];
 const COOKIE: &str = "demo_as";
 const STAGE_BF: u16 = 31;
 
+/// The test account that is also an organiser (in the admin group, signed in with a second
+/// factor): `/admin/` opens for it.
+const ADMIN: i64 = 1;
+
 fn sub(id: i64) -> String {
     format!("demo-{id}")
 }
@@ -175,7 +179,8 @@ async fn sign_in_layer(State(demo): State<Demo>, mut req: Request, next: Next) -
         h.remove(name);
     }
     if let Some(id) = me {
-        for (name, value) in demo.signer.headers(&sub(id)) {
+        let headers = if id == ADMIN { demo.signer.admin_headers(&sub(id)) } else { demo.signer.headers(&sub(id)) };
+        for (name, value) in headers {
             h.insert(name, HeaderValue::from_str(&value).expect("header value"));
         }
     }
@@ -995,11 +1000,68 @@ async fn seed(state: &AppState) -> i64 {
     }
 
     seed_packs(state).await;
+    seed_admin(state).await;
 
     sqlx::query_scalar("SELECT COALESCE(MAX(id), 0) FROM ladder_sets")
         .fetch_one(&state.db)
         .await
         .expect("last seeded set")
+}
+
+/// What the organiser page (`/admin/`, as [`ADMIN`]) has to show: two series (one paused; the
+/// series tick makes the live one's next event within seconds), an event starting in twenty
+/// minutes with check-in open (two of its five entrants checked in, [`ADMIN`] not yet), the
+/// last seeded ladder set disputed, a report on a game of the set before it and a review-queue
+/// item on the running bracket's open set.
+async fn seed_admin(state: &AppState) {
+    use autobracket_server::audit::Actor;
+    use autobracket_server::series::{insert_event, NewEvent};
+    let now = now_unix();
+    exec(state, &format!(
+        "INSERT INTO event_series (name_pattern, format, best_of, cadence, weekday, time_mins, tz, checkin_mins, created_at)
+         VALUES ('Harbour Weekly #{{n}}', 'single_elim', 3, 'weekly', 3, 1170, 'Europe/London', 30, {now})"
+    )).await;
+    exec(state, &format!(
+        "INSERT INTO event_series (name_pattern, format, cadence, every, monthday, time_mins, tz, checkin_mins, paused_at, created_at)
+         VALUES ('Lantern Monthly #{{n}}', 'double_elim', 'monthly', 1, 1, 1080, 'America/New_York', 45, {now}, {now})"
+    )).await;
+    let mut conn = state.db.acquire().await.expect("conn");
+    let ruleset = autobracket_server::rules::current(&mut conn, &state.cfg).await.expect("ruleset");
+    let ev = NewEvent {
+        name: "Driftwood Doubles 2".into(),
+        format: bracket::Format::SingleElim,
+        ruleset,
+        starts_at: Some(now + 20 * 60),
+        description: None,
+        series_id: None,
+        checkin_mins: Some(30),
+    };
+    let id = insert_event(&mut conn, &Actor::System, &ev, now).await.expect("check-in event");
+    for (seed, account) in [ADMIN, 3, 6, 7, 8].into_iter().enumerate() {
+        let checked = if seed == 1 || seed == 2 { format!("{}", now - 120) } else { "NULL".into() };
+        exec(state, &format!(
+            "INSERT INTO entrants (event_id, player_key, seed, engine_build, checked_in_at) VALUES ({id}, 'demo-key-{account}', {seed}, 'demo', {checked})"
+        )).await;
+    }
+    exec(state, &format!("UPDATE events SET checkin_posted_at = {now}, signup_posted_at = {now} WHERE id = {id}")).await;
+
+    let last: i64 = sqlx::query_scalar("SELECT MAX(id) FROM ladder_sets").fetch_one(&state.db).await.expect("sets");
+    exec(state, &format!("UPDATE ladder_sets SET state = 'disputed', reason = 'mismatch' WHERE id = {last}")).await;
+    exec(state, &format!(
+        "UPDATE ladder_games SET state = 'disputed', reason = 'mismatch' WHERE id = (SELECT MAX(id) FROM ladder_games WHERE set_id = {last})"
+    )).await;
+    let (game, who): (i64, i64) = sqlx::query_as(
+        "SELECT g.id, s.b FROM ladder_games g JOIN ladder_sets s ON s.id = g.set_id WHERE g.set_id = ? ORDER BY g.id LIMIT 1",
+    )
+    .bind(last - 1)
+    .fetch_one(&state.db)
+    .await
+    .expect("reported game");
+    exec(state, &format!("INSERT INTO game_reports (game_id, account_id, created_at) VALUES ({game}, {who}, {})", now - 900)).await;
+    exec(state, &format!(
+        "INSERT INTO queue (event_id, set_id, game_id, reason, state, created_at, detail) VALUES (3, 1, NULL, 'no-show', 'open', {}, NULL)",
+        now - 600
+    )).await;
 }
 
 /// One card pack of each kind for every test account, to open on `/packs`: the grant jobs'
