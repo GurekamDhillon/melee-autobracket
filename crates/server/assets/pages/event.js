@@ -1,4 +1,6 @@
-// The bracket viewer: /events/{id}.
+// An event: /events/{id}. A broadcast hero (status, start, name, facts, the action), the podium's
+// top three as trading cards with their placement medals once it is done, the entrants as a grid
+// of stock icons (a live dot on anyone playing now), and the bracket viewer.
 (function () {
   const POLL_MS = 10000;
   const { el, icon, getJson, setNotice, STATE_LABEL, slotEntrant, doneWinner, isHidden, sideRounds, stat, errorLabel } = AB;
@@ -379,31 +381,127 @@
     return strip;
   }
 
-  // Before the bracket: the entrants as a table, seed order.
-  function renderSignup(tags) {
-    const box = el("div", "ld-signup");
-    box.append(el("div", "t-label", "Entrants · " + tags.length));
-    const t = el("table", "ld-table");
-    t.append(el("thead"));
-    t.tHead.append(el("tr"));
-    t.tHead.rows[0].append(el("th", "ld-rank", "Seed"), el("th", null, "Player"));
-    const body = el("tbody");
-    tags.forEach((tag, i) => {
-      const tr = el("tr", "c" + Math.min(i, 12));
-      const who = el("td", "ld-who");
-      who.append(tagLink(tag));
-      tr.append(el("td", "n ld-rank", String(i + 1)), who);
-      body.append(tr);
-    });
-    if (!tags.length) {
-      const tr = el("tr");
-      tr.append(el("td", "n ld-rank", "–"), el("td", "q", "–"));
-      body.append(tr);
-    }
-    t.append(body);
-    box.append(t);
-    return box;
+  // ---- the hero, the entrants and the podium ----------------------------------
+
+  // Ladder players by lower-cased name: a tag's main (its stock icon) and its card.
+  let ladderBy = new Map();
+  // This event's placings once it is complete (/v1/history).
+  let placings = null;
+
+  const STATUS = { running: "Live", signup: "Sign-ups", complete: "Done" };
+
+  function heroState(state) {
+    const tag = $("ev-state");
+    tag.className = "ev-state st-" + state;
+    const i = el("i");
+    if (state === "running") i.append(el("b", "lv-dot"));
+    i.append(STATUS[state] || state);
+    tag.replaceChildren(i);
   }
+
+  function heroGo(state) {
+    const go = [];
+    if (state === "signup") {
+      const a = el("a", "btn btn-accent", "Enter ▸");
+      a.href = "#ev-client";
+      go.push(a);
+    } else {
+      const a = el("a", "btn btn-accent", "Bracket ▸");
+      a.href = "#ev-bracket";
+      go.push(a);
+    }
+    $("ev-go").replaceChildren(...go);
+  }
+
+  // Everyone entered, in seed order: the main's stock icon when the ladder knows the player,
+  // the seed, the tag; a live dot on anyone in a set being played now.
+  function renderEntrants(tags, playing) {
+    const items = tags.map((tag, i) => {
+      const li = el("li", "ev-ent" + (playing.has(tag) ? " live" : ""));
+      const p = ladderBy.get(String(tag).toLowerCase());
+      const icon = p ? AB.art(p.main, "stock") : null;
+      const pic = el("span", "ev-ico");
+      if (icon) {
+        icon.addEventListener("error", () => icon.remove());
+        pic.append(icon);
+      }
+      const link = tagLink(tag);
+      link.prepend(pic);
+      li.append(el("span", "ev-seed num", String(i + 1)), link);
+      if (playing.has(tag)) {
+        const dot = el("b", "lv-dot");
+        dot.setAttribute("role", "img");
+        dot.setAttribute("aria-label", "Live");
+        li.append(dot);
+      }
+      return li;
+    });
+    if (!items.length) items.push(el("li", "ev-ent ev-none", "–"));
+    $("ev-grid").replaceChildren(...items);
+    $("ev-count").textContent = String(tags.length);
+    AB.creditIfArt($("main"));
+  }
+
+  // The client's two commands, before the bracket is drawn.
+  function renderClient(show) {
+    const b = $("ev-client");
+    b.hidden = !show;
+    if (!show || b.childElementCount) return;
+    b.append(el("div", "t-label", "Client"),
+      el("div", "t-label ld-cmd-label", "Register"),
+      el("code", "ld-cmd", "autobracket-client register --server " + location.origin + " --tag YOURTAG"),
+      el("div", "t-label ld-cmd-label", "Sign up"),
+      el("code", "ld-cmd", "autobracket-client signup " + eventId));
+  }
+
+  // A podium place without a ladder card: the name on a plate.
+  function namePlate(tag) {
+    const a = el("a", "ev-plate", tag);
+    a.href = AB.playerHref(tag);
+    return a;
+  }
+
+  // Done: the top three as trading cards on the ladder's podium, each with its placement medal.
+  function renderPodium(sum) {
+    const pod = $("ev-pod");
+    const top = (placings || []).filter((p) => p.place >= 1 && p.place <= 3)
+      .sort((a, b) => a.place - b.place).slice(0, 3);
+    if (sum.state !== "complete" || !top.length) {
+      pod.hidden = true;
+      return;
+    }
+    const key = JSON.stringify([top, [...ladderBy.keys()]]);
+    if (pod.dataset.key === key) return;
+    pod.dataset.key = key;
+    const used = new Set();
+    const slots = top.map((f) => {
+      // Two thirds in a double elimination: the second sits in the second plinth's spot.
+      let place = f.place;
+      while (used.has(place) && place < 3) place++;
+      used.add(place);
+      const slot = el("li", "slot s" + place);
+      const p = ladderBy.get(String(f.tag).toLowerCase());
+      if (p) {
+        const host = el("div");
+        AB.tradingCard(host, Object.assign({}, p, { season: ladderSeason.name, season_no: ladderSeason.no }), {
+          href: AB.playerHref(f.tag), frame: ["gold", "silver", "bronze"][place - 1],
+          medal: { place: f.place, event: sum.name }, medalLabel: "Place",
+        });
+        slot.append(host);
+      } else {
+        slot.append(namePlate(f.tag));
+      }
+      const plinth = el("div", "plinth");
+      plinth.setAttribute("aria-hidden", "true");
+      plinth.append(el("b", null, String(f.place)));
+      slot.append(plinth);
+      return slot;
+    });
+    pod.replaceChildren(...slots);
+    pod.hidden = false;
+    AB.creditIfArt($("main"));
+  }
+  let ladderSeason = { name: null, no: null };
 
   // The format and the rules as title-row facts.
   const FORMAT = { SingleElim: "Single", DoubleElim: "Double" };
@@ -415,8 +513,10 @@
     const sum = view.summary;
     const format = view.bracket ? view.bracket.format : null;
     const when = AB.knownTime(sum.starts_at) ? AB.shortWhen(sum.starts_at) : null;
-    $("ld-where").textContent = (STATE_LABEL[sum.state] || sum.state) + (when ? " · " + when : "");
+    $("ld-where").textContent = when || "–";
     $("ld-name").textContent = sum.name;
+    heroState(sum.state);
+    heroGo(sum.state);
     const r = view.ruleset;
     const stats = [stat("Entrants", String(sum.entrants || 0))];
     if (FORMAT[format]) stats.push(stat("Format", FORMAT[format]));
@@ -453,16 +553,22 @@
     document.body.classList.toggle("enter", what !== enteredFor);
     enteredFor = what;
 
+    const playing = new Set(view.bracket ? AB.liveSetLines(view).flatMap((l) => [l.a, l.b]) : []);
+    renderEntrants(tags, playing);
+    renderClient(sum.state === "signup");
+    renderPodium(sum);
     if (view.bracket) {
       $("strip").replaceChildren(renderStrip(view));
       $("board").replaceChildren(renderBracket(view, tagOf));
       hasBracket = true;
       $("jump-live").hidden = !document.querySelector(".set.live");
+      $("ev-bracket").hidden = false;
     } else {
       $("strip").replaceChildren();
-      $("board").replaceChildren(renderSignup(tags));
+      $("board").replaceChildren();
       hasBracket = false;
       $("jump-live").hidden = true;
+      $("ev-bracket").hidden = true;
     }
     labelBoard();
     // Arrived from a scoreboard elsewhere: bring that set into view, once.
@@ -475,6 +581,25 @@
 
   // ---- polling -----------------------------------------------------------
 
+  // The ladder (cards, stock icons) and the results (the podium): asked once, either may be
+  // missing (no ladder on this server; a bracket still running).
+  let extrasAsked = false;
+  async function extras(state) {
+    if (extrasAsked && (placings || state !== "complete")) return;
+    extrasAsked = true;
+    const [board, history] = await Promise.all([
+      getJson("/ladder/api/leaderboard").catch(() => null),
+      state === "complete" ? getJson("/v1/history").catch(() => null) : null,
+    ]);
+    if (board && Array.isArray(board.players)) {
+      ladderBy = new Map(board.players.map((p) => [String(p.name).toLowerCase(), p]));
+      ladderSeason = { name: board.season, no: board.season_no };
+    }
+    const mine = (Array.isArray(history) ? history : []).find((h) => h.summary && h.summary.id === eventId);
+    if (mine) placings = mine.placings || [];
+    drawnKey = "";
+  }
+
   async function refresh() {
     try {
       const [list, view, live] = await Promise.all([
@@ -483,6 +608,7 @@
         getJson("/v1/live?event=" + encodeURIComponent(eventId)).catch(() => []),
       ]);
       streamed = new Set((Array.isArray(live) ? live : []).filter((g) => !g.ended).map((g) => g.set_id));
+      await extras(view.summary.state);
       const events = (Array.isArray(list) ? list : []).slice().sort((a, b) => b.id - a.id);
       renderPicker(events);
       renderView(view);

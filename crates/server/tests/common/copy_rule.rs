@@ -44,6 +44,10 @@ pub const LABELS: &[&str] = &[
     "View",
     "Sign-ups",
     "Champion",
+    // the event page's podium medal label and its section heads (pending owner OK)
+    "Place",
+    "Entrants",
+    "Bracket",
     // the ladder's rankings column (owner OK 2026-12-05)
     "Last 5",
     // names

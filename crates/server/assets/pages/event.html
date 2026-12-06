@@ -1,23 +1,33 @@
 <p class="notice" id="status" role="status" hidden></p>
-<main id="main" class="ld">
-  <div class="ld-head">
-    <div class="ld-title">
-      <div class="t-label" id="ld-where">Bracket</div>
-      <div class="ld-name"><span class="ld-num ld-big" id="ld-name"></span></div>
+<main id="main" class="ld ev">
+  <section class="ev-hero" id="ev-hero" aria-labelledby="ld-name">
+    <div class="ev-top"><span class="ev-state" id="ev-state"></span><span class="ev-when num" id="ld-where"></span></div>
+    <div class="ev-mid">
+      <h2 class="ev-name" id="ld-name"></h2>
+      <div class="ev-go" id="ev-go"></div>
     </div>
-    <dl class="ld-stats" id="ld-stats"></dl>
-  </div>
-  <div class="toolbar ld-toolbar" id="toolbar">
-    <label class="pick" hidden id="pick-label"><span class="t-label">Event</span>
-      <span class="pick-box"><select id="picker"></select></span>
-    </label>
-    <div class="layout" role="group" aria-label="Layout"><button type="button" id="lay-h" aria-pressed="false"><svg class="seg-ico" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><rect x="1" y="2" width="4" height="12" rx="1"/><rect x="6" y="2" width="4" height="12" rx="1"/><rect x="11" y="2" width="4" height="12" rx="1"/></svg><span>Horizontal</span></button><button type="button" id="lay-v" aria-pressed="false"><svg class="seg-ico" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><rect x="2" y="1" width="12" height="4" rx="1"/><rect x="2" y="6" width="12" height="4" rx="1"/><rect x="2" y="11" width="12" height="4" rx="1"/></svg><span>Vertical</span></button></div>
-    <button type="button" id="jump-live" class="jump" hidden><span class="live-dot" aria-hidden="true"></span>Live set ▸</button>
-    <p class="fresh" id="fresh"><span class="fresh-dot" aria-hidden="true"></span><span class="t-label">Updated</span> <time id="updated">–</time></p>
-  </div>
-  <p class="notice warn" id="unverified" hidden></p>
-  <section class="ld-panel ld-bracket-panel" aria-label="Bracket">
-    <div id="strip"></div>
-    <div id="board" class="board"></div>
+    <dl class="ev-facts" id="ld-stats"></dl>
+  </section>
+  <ol class="pod ev-pod" id="ev-pod" aria-label="Podium" hidden></ol>
+  <section class="ev-sec" id="ev-entrants" aria-labelledby="h-entrants">
+    <div class="sec-h"><h2 id="h-entrants">Entrants</h2><span class="ev-count num" id="ev-count"></span></div>
+    <ul class="ev-grid" id="ev-grid"></ul>
+    <div class="sc-client ev-client" id="ev-client" hidden></div>
+  </section>
+  <section class="ev-sec" id="ev-bracket" aria-labelledby="h-bracket">
+    <div class="sec-h"><h2 id="h-bracket">Bracket</h2></div>
+    <div class="toolbar ld-toolbar" id="toolbar">
+      <label class="pick" hidden id="pick-label"><span class="t-label">Event</span>
+        <span class="pick-box"><select id="picker"></select></span>
+      </label>
+      <div class="layout" role="group" aria-label="Layout"><button type="button" id="lay-h" aria-pressed="false"><svg class="seg-ico" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><rect x="1" y="2" width="4" height="12" rx="1"/><rect x="6" y="2" width="4" height="12" rx="1"/><rect x="11" y="2" width="4" height="12" rx="1"/></svg><span>Horizontal</span></button><button type="button" id="lay-v" aria-pressed="false"><svg class="seg-ico" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><rect x="2" y="1" width="12" height="4" rx="1"/><rect x="2" y="6" width="12" height="4" rx="1"/><rect x="2" y="11" width="12" height="4" rx="1"/></svg><span>Vertical</span></button></div>
+      <button type="button" id="jump-live" class="jump" hidden><span class="live-dot" aria-hidden="true"></span>Live set ▸</button>
+      <p class="fresh" id="fresh"><span class="fresh-dot" aria-hidden="true"></span><span class="t-label">Updated</span> <time id="updated">–</time></p>
+    </div>
+    <p class="notice warn" id="unverified" hidden></p>
+    <section class="ld-panel ld-bracket-panel" aria-label="Bracket">
+      <div id="strip"></div>
+      <div id="board" class="board"></div>
+    </section>
   </section>
 </main>

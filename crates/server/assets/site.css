@@ -2115,3 +2115,69 @@ img.tc-pic { position: absolute; left: 50%; top: -2%; width: 96%; height: auto; 
   .pt-card .tc-host { --tc-w: 124px; }
   .pt-n { font-size: 52px; }
 }
+
+/* ---- an event (/events/N): a broadcast hero, the podium once done, the entrants as a grid, and
+   the bracket re-skinned in the broadcast language (slanted round tags, a coral live set, the
+   winner's row in ink). The bracket's layout and logic are the viewer's own, above. */
+.ev-hero { position: relative; isolation: isolate; overflow: hidden; display: grid; gap: 18px; margin-top: 8px; padding: 22px 28px 0; border-radius: 6px;
+  background: linear-gradient(100deg, rgba(255, 90, 54, 0.22) 0%, rgba(255, 90, 54, 0) 42%), repeating-linear-gradient(115deg, rgba(255, 255, 255, 0.025) 0 2px, transparent 2px 14px), linear-gradient(180deg, #14181e, #0b0e11);
+  box-shadow: inset 0 0 0 1px var(--c-rule); }
+.ev-hero::after { content: ""; position: absolute; z-index: -1; top: -20%; bottom: -20%; right: 30%; width: 5px; background: var(--c-accent); transform: skewX(-14deg); box-shadow: 0 0 24px 2px rgba(255, 90, 54, 0.6); opacity: 0.8; }
+.ev-top { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.ev-state { display: inline-block; padding: 5px 14px 4px; font: 700 17px/1 var(--f-display); letter-spacing: 0.04em; transform: skewX(-14deg); background: rgba(6, 8, 10, 0.88); color: var(--c-text); box-shadow: inset 0 0 0 1px var(--c-line); }
+.ev-state i { display: inline-flex; align-items: center; gap: 8px; font-style: normal; transform: skewX(14deg); }
+.ev-state.st-running { background: var(--c-accent); color: #fff; box-shadow: none; }
+.ev-state.st-signup { background: var(--c-text); color: var(--c-bg); box-shadow: none; }
+.ev-when { font: 500 13px var(--f-mono); color: var(--c-text-2); font-variant-ligatures: none; }
+.ev-mid { display: flex; align-items: flex-end; justify-content: space-between; gap: 18px 32px; flex-wrap: wrap; }
+.ev-name { margin: 0; min-width: 0; font: italic 700 clamp(56px, 7.5vw, 112px)/0.82 var(--f-display); text-transform: uppercase; letter-spacing: -0.01em; transform: skewX(-6deg); transform-origin: left bottom; overflow-wrap: anywhere; text-shadow: 0 5px 0 rgba(0, 0, 0, 0.45); }
+.ev-go { display: flex; gap: 8px; }
+.ev-go .btn { height: 46px; padding: 0 24px; font-size: 16px; }
+.ev-facts { display: flex; flex-wrap: wrap; margin: 0 -28px; padding: 14px 28px; gap: 10px 0; background: rgba(6, 8, 10, 0.88); border-top: 1px solid var(--c-rule); }
+.ev-facts > div { padding: 0 26px; border-left: 1px solid var(--c-line); }
+.ev-facts > div:first-child { padding-left: 0; border-left: 0; }
+.ev-facts dt { font: 600 12px var(--f-sans); letter-spacing: 0; text-transform: none; color: var(--c-text-2); }
+.ev-facts dd { margin: 2px 0 0; font: italic 700 40px/0.9 var(--f-display); white-space: nowrap; }
+.ev-facts dd a, .ev-facts dd a.tag { font: inherit; color: inherit; text-decoration: none; overflow: visible; }
+.ev-facts .ld-acc { color: var(--c-accent); }
+.ev-pod[hidden] { display: none; }
+.ev-plate { display: block; padding: 8px 22px 6px; margin-bottom: 4px; font: 700 40px/1 var(--f-display); text-transform: uppercase; color: var(--c-text); text-decoration: none; transform: skewX(-14deg); background: rgba(233, 237, 245, 0.1); box-shadow: inset 0 0 0 1px var(--c-line); }
+.ev-sec[hidden] { display: none; }
+.ev-count { font: italic 700 32px/1 var(--f-display); color: var(--c-text-2); }
+.ev-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 6px; margin: 0; padding: 0; list-style: none; }
+.ev-ent { display: flex; align-items: center; gap: 10px; min-width: 0; height: 44px; padding: 0 12px 0 10px; background: var(--c-raised); box-shadow: inset 0 0 0 1px var(--c-rule); }
+.ev-ent.live { box-shadow: inset 3px 0 0 var(--c-accent), inset 0 0 0 1px rgba(255, 90, 54, 0.35); }
+.ev-ent .lv-dot { flex: none; margin-left: auto; background: var(--c-accent); box-shadow: 0 0 0 3px rgba(255, 90, 54, 0.3); }
+.ev-seed { flex: none; width: 1.6em; font: 500 12px var(--f-mono); color: var(--c-muted); text-align: right; }
+.ev-ent a.tag { display: flex; align-items: center; gap: 8px; min-width: 0; font: 700 20px/1 var(--f-display); text-transform: uppercase; }
+.ev-ico { flex: none; width: 24px; height: 24px; }
+.ev-ico img { width: 24px; height: 24px; object-fit: contain; }
+.ev-none { color: var(--c-muted); }
+.ev-client { margin-top: 16px; }
+.ev .ld-toolbar { margin-bottom: 14px; }
+/* the bracket, broadcast: slanted round tags, square sets, the live set in coral */
+.ev .round-head { border-bottom: 1px solid var(--c-line); }
+.ev .round-chip { border-radius: 0; transform: skewX(-14deg); padding: 6px 16px 6px 8px; }
+.ev .round-chip > * { transform: skewX(14deg); }
+.ev .round-no { border-radius: 0; font-family: var(--f-display); }
+.ev .round-chip h2 { font: 700 20px/1 var(--f-display); text-transform: uppercase; letter-spacing: 0.02em; }
+.ev .set { border-radius: 2px; background: linear-gradient(180deg, #161a20, #101317); border-color: var(--c-rule); }
+.ev .set .tag { font: 700 18px/1 var(--f-display); text-transform: uppercase; letter-spacing: 0.01em; }
+.ev .set .score { font: italic 700 22px/1 var(--f-display); }
+.ev .seed { font-family: var(--f-mono); }
+.ev .row.win { border-radius: 0; background: var(--c-text); color: var(--c-bg); }
+.ev .row.win .seed { color: var(--c-chart); }
+.ev .row.win .tick { border-color: var(--c-bg); }
+.ev .set.live, .ev .set.live:hover { background: linear-gradient(100deg, rgba(255, 90, 54, 0.28), rgba(255, 90, 54, 0.08)); border-color: var(--c-accent); box-shadow: 0 0 24px -6px rgba(255, 90, 54, 0.6); }
+.ev .set.live .flag { position: absolute; top: -12px; right: 8px; padding: 3px 10px 2px; font: 700 13px/1 var(--f-display); background: var(--c-accent); color: #fff; transform: skewX(-14deg); border-radius: 0; }
+.ev .set.live .flag::before { background: #fff; }
+@media (max-width: 720px) {
+  .ev-hero { padding: 16px 16px 0; }
+  .ev-hero::after { right: 12%; }
+  .ev-facts { margin: 0 -16px; padding: 12px 16px; }
+  .ev-facts > div { padding: 0 14px; }
+  .ev-facts dd { font-size: 30px; }
+  .ev-go { width: 100%; }
+  .ev-go .btn { flex: 1; }
+  .ev-grid { grid-template-columns: 1fr 1fr; }
+}

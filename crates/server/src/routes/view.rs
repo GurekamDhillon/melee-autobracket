@@ -568,7 +568,8 @@ pub async fn event(State(state): State<AppState>, uri: Uri) -> Result<Response, 
     if exists.is_none() {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "no such event"));
     }
-    Ok(page("event"))
+    // The podium's cards and the entrants' stock icons come from the art pack.
+    Ok(crate::art::with_art(&state, page("event")).await)
 }
 
 /// `GET /stream`: the stream page. With a `stream_url` configured its CSP alone gains
