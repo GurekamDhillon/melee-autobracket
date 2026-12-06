@@ -1424,10 +1424,32 @@ This continues the route table of [section 4](#4-routes).
 
 ### 8.3 Admin web
 
-This continues the route table of [section 4](#4-routes).
+This continues the route table of [section 4](#4-routes). The organiser page is `GET /admin/`
+(and `/admin`; 404 without `[identity]`). Every `/admin/api/...` route takes an organiser
+(the `identity.admin_group` group, signed in with a second factor within
+`identity.admin_max_auth_age_secs`): otherwise 401 signed out, 403 for anyone else (the 403 of a
+missing or stale second factor carries `sign_in_url` and `mfa_setup_url`). Writes need the CSRF
+header and origin like every web write. Each change is a row of the audit log, the account as
+its actor; the signed `/v1/admin/...` routes write one too, the key as actor. A web event always
+has check-in: it opens `checkin_mins` (1 to 1440, default 30) before `starts_at` and closes at
+it, when entrants who did not check in are dropped and the bracket is drawn (an event left with
+fewer than two is cancelled). Series events are made by the server's 10-second tick: a series'
+next event as soon as its previous one is complete or cancelled. "Signups open" and "Check-in
+open" go to the ladder's Discord webhook when one is configured.
 
 | Method | Path | Who | Request body | Success | Other statuses |
 |---|---|---|---|---|---|
+| GET | `/admin/api/series` | organiser | none | 200 `{series: [{id, name_pattern, format, best_of, cadence, every, weekday, monthday, time_mins, tz, checkin_mins, description, next_n, paused, next}]}` | 401, 403 |
+| POST | `/admin/api/series` | organiser | `{name_pattern ("{n}" is the event's number), format ("single_elim" or "double_elim"), best_of?, cadence ("daily", "weekly", "monthly"), every? (1 to 12), weekday? (0 = Monday; weekly), monthday? (1 to 28; monthly), time_mins (0 to 1439), tz (IANA), checkin_mins?, description?}` | 201 `{id, event}`: the first event is made at once | 400 naming the field |
+| POST | `/admin/api/series/{id}` | organiser | as creating | 204; the next event is made from these | 400, 404 |
+| POST | `/admin/api/series/{id}/pause` | organiser | `{paused}` | 204; resuming makes the next event when none is open | 404 |
+| GET | `/admin/api/events` | organiser | none | 200 `{upcoming, recent, now}`: each `{id, name, state, starts_at, created_at, description, series_id, checkin_mins, format, best_of, entrants, checked_in}` | 401, 403 |
+| POST | `/admin/api/events` | organiser | `{name, format?, best_of?, starts_at, description?, checkin_mins?}` | 201 [EventSummary](#eventsummary) | 400 |
+| POST | `/admin/api/events/{id}` | organiser | `{name, starts_at, description?, checkin_mins?}` | 204 | 400, 404, 409 started |
+| POST | `/admin/api/events/{id}/cancel` | organiser | none | 204 (state `cancelled`; it leaves `GET /v1/events`) | 404, 409 started |
+| POST | `/admin/api/events/{id}/start` | organiser | none | 200 [EventView](#eventview); check-in closes first once it has opened | 404, 409 |
+| GET | `/v1/events/{id}/signup` | anyone | none | 200 `{signed_in, entered, player, checkin ({opens_at, closes_at} or null), checked_in}` | |
+| POST | `/v1/events/{id}/checkin` | signed in | none | 204 (again: 204) | 409 `code`: `no_player`, `not_entered`, `no_checkin`, `not_open` |
 
 ### 8.4 Home and badge
 

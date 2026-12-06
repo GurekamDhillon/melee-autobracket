@@ -65,6 +65,7 @@ pub fn router() -> Router<AppState> {
         .route("/v1/players/{tag}", get(results::player))
         .route("/v1/events/{id}/entrants", post(events::signup))
         .route("/v1/events/{id}/signup", get(events::web_signup_status).post(events::web_signup).delete(events::web_withdraw))
+        .route("/v1/events/{id}/checkin", post(events::web_checkin))
         .route("/v1/admin/events", post(admin::create_event))
         .route("/v1/admin/events/{id}/start", post(admin::start_event))
         .route("/v1/admin/events/{id}/schedule", post(admin::schedule))

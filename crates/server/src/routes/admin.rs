@@ -8,8 +8,10 @@ use std::collections::HashMap;
 
 use axum::Json;
 use bracket::Bracket;
+use bracket::Format;
 use proto::{
     EventCreateReq, EventScheduleReq, EventSummary, EventView, QueueItem, RekeyReq, Resolve,
+    Ruleset,
 };
 use rand::rngs::OsRng;
 use rand::Rng;
@@ -18,7 +20,9 @@ use sqlx::SqliteConnection;
 
 use super::events::{event_view, summary};
 use super::{check_schedule, check_text, parse_body, ApiError, MAX_EVENT_NAME_CHARS};
+use crate::audit::{self, Actor};
 use crate::auth::To;
+use crate::series;
 use crate::db::{begin_write, now_unix};
 use crate::lifecycle::{self, format_to_str};
 use crate::logging::key_prefix;
@@ -37,50 +41,117 @@ pub async fn create_event(
     to: To,
 ) -> Result<(StatusCode, Json<EventSummary>), ApiError> {
     let req: EventCreateReq = parse_body(&to.body)?;
-    check_text("name", &req.name, MAX_EVENT_NAME_CHARS)?;
-    let mut ruleset = req.ruleset.unwrap_or_else(|| state.cfg.ruleset.clone());
+    let created = new_event(
+        &state,
+        &Actor::Key(to.key.clone()),
+        EventFields {
+            name: req.name,
+            format: req.format,
+            ruleset: req.ruleset,
+            best_of: req.best_of,
+            starts_at: req.starts_at,
+            description: req.description,
+            checkin_mins: None,
+        },
+    )
+    .await?;
+    Ok((StatusCode::CREATED, Json(created)))
+}
+
+/// What an organiser gives for a new event (the signed API or the web page).
+pub(crate) struct EventFields {
+    pub name: String,
+    pub format: Format,
+    pub ruleset: Option<Ruleset>,
+    pub best_of: Option<u8>,
+    pub starts_at: Option<i64>,
+    pub description: Option<String>,
+    /// Check-in window, minutes; `None` for an event without check-in.
+    pub checkin_mins: Option<i64>,
+}
+
+/// The ruleset of a new event: `ruleset`, or else the site's, with `best_of` overridden when
+/// given. It must pass [`proto::Ruleset::validate`] (400 naming the field otherwise).
+pub(crate) async fn event_ruleset(
+    state: &AppState,
+    ruleset: Option<Ruleset>,
+    best_of: Option<u8>,
+) -> Result<Ruleset, ApiError> {
+    let mut ruleset = match ruleset {
+        Some(r) => r,
+        None => {
+            let mut conn = state.db.acquire().await?;
+            crate::rules::current(&mut conn, &state.cfg).await?
+        }
+    };
     ruleset
         .validate()
         .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))?;
-    if let Some(best_of) = req.best_of {
+    if let Some(best_of) = best_of {
         ruleset.best_of = best_of;
         ruleset
             .validate()
             .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))?;
     }
-    let description = check_schedule(req.starts_at, req.description)?;
-    let ruleset_json = serde_json::to_string(&ruleset).map_err(ApiError::internal)?;
+    Ok(ruleset)
+}
+
+/// 400 unless a check-in window is 1 to [`series::MAX_CHECKIN_MINS`] minutes.
+pub(crate) fn check_checkin(mins: Option<i64>) -> Result<(), ApiError> {
+    match mins {
+        Some(m) if !(1..=series::MAX_CHECKIN_MINS).contains(&m) => Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            format!("checkin_mins must be 1 to {}", series::MAX_CHECKIN_MINS),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Validates and creates a one-off event open for sign-up, recorded in the audit log as
+/// `actor`'s. Shared by `POST /v1/admin/events` and `POST /admin/api/events`.
+pub(crate) async fn new_event(
+    state: &AppState,
+    actor: &Actor,
+    f: EventFields,
+) -> Result<EventSummary, ApiError> {
+    check_text("name", &f.name, MAX_EVENT_NAME_CHARS)?;
+    if f.name.trim().is_empty() {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "name must not be empty"));
+    }
+    check_checkin(f.checkin_mins)?;
+    let ruleset = event_ruleset(state, f.ruleset, f.best_of).await?;
+    let description = check_schedule(f.starts_at, f.description)?;
+    let best_of = ruleset.best_of;
     let created_at = now_unix();
-    let id: i64 = sqlx::query_scalar(
-        "INSERT INTO events (name, format, ruleset_json, state, created_at, starts_at, description)
-         VALUES (?, ?, ?, 'signup', ?, ?, ?) RETURNING id",
-    )
-    .bind(&req.name)
-    .bind(format_to_str(req.format))
-    .bind(ruleset_json)
-    .bind(created_at)
-    .bind(req.starts_at)
-    .bind(&description)
-    .fetch_one(&state.db)
-    .await?;
+    let ev = series::NewEvent {
+        name: f.name,
+        format: f.format,
+        ruleset,
+        starts_at: f.starts_at,
+        description,
+        series_id: None,
+        checkin_mins: f.checkin_mins,
+    };
+    let mut tx = begin_write(&state.db).await?;
+    let id = series::insert_event(&mut tx, actor, &ev, created_at).await?;
+    tx.commit().await?;
     tracing::info!(
         event = id,
-        name = %crate::logging::detail(&req.name),
-        format = %format_to_str(req.format),
-        best_of = ruleset.best_of,
-        starts_at = req.starts_at,
+        name = %crate::logging::detail(&ev.name),
+        format = %format_to_str(ev.format),
+        best_of,
+        starts_at = ev.starts_at,
         "event created"
     );
-    let created = summary(
+    summary(
         id,
-        req.name,
+        ev.name,
         "signup".into(),
         0,
-        req.starts_at,
-        description,
+        ev.starts_at,
+        ev.description,
         created_at,
-    )?;
-    Ok((StatusCode::CREATED, Json(created)))
+    )
 }
 
 /// `POST /v1/admin/events/{id}/schedule` (`EventScheduleReq`): sets when the event starts and
@@ -94,16 +165,26 @@ pub async fn schedule(
     let Path(event) = path.map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e.to_string()))?;
     let req: EventScheduleReq = parse_body(&to.body)?;
     let description = check_schedule(req.starts_at, req.description)?;
+    let mut tx = begin_write(&state.db).await?;
     let changed = sqlx::query("UPDATE events SET starts_at = ?, description = ? WHERE id = ?")
         .bind(req.starts_at)
         .bind(&description)
         .bind(event)
-        .execute(&state.db)
+        .execute(&mut *tx)
         .await?
         .rows_affected();
     if changed == 0 {
         return Err(lifecycle::LifecycleError::NoSuchEvent.into());
     }
+    audit::record(
+        &mut tx,
+        &Actor::Key(to.key.clone()),
+        "event.schedule",
+        Some(&event.to_string()),
+        Some(json!({"starts_at": req.starts_at})),
+    )
+    .await?;
+    tx.commit().await?;
     tracing::info!(
         event,
         starts_at = req.starts_at,
@@ -149,6 +230,14 @@ pub async fn remove_entrant(
     let (key, seed) =
         entrant.ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "no such entrant"))?;
     lifecycle::remove_entrant_on(&mut tx, event, &key, seed).await?;
+    audit::record(
+        &mut tx,
+        &Actor::Key(to.key.clone()),
+        "event.entrant_remove",
+        Some(&event.to_string()),
+        Some(json!({"tag": tag})),
+    )
+    .await?;
     tx.commit().await?;
     tracing::info!(
         event,
@@ -179,10 +268,20 @@ pub async fn create_invite(
 pub async fn start_event(
     State(state): State<AppState>,
     Path(id): Path<i64>,
-    _to: To,
+    to: To,
 ) -> Result<Json<EventView>, ApiError> {
-    lifecycle::start_event(&state, id).await?;
-    event_view(&state.db, id).await.map(Json)
+    start_as(&state, &Actor::Key(to.key), id).await.map(Json)
+}
+
+/// Starts event `id` for `actor`: an event with check-in whose window has opened drops the
+/// entrants who did not check in first; then the bracket is drawn. Recorded in the audit log.
+pub(crate) async fn start_as(state: &AppState, actor: &Actor, id: i64) -> Result<EventView, ApiError> {
+    series::close_checkin(state, id, actor, now_unix()).await?;
+    lifecycle::start_event(state, id).await?;
+    let mut conn = state.db.acquire().await?;
+    audit::record(&mut conn, actor, "event.start", Some(&id.to_string()), None).await?;
+    drop(conn);
+    event_view(&state.db, id).await
 }
 
 /// `GET /v1/admin/queue`: the open queue items, oldest first, with the judged verdict of the

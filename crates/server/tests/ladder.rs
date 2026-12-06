@@ -615,9 +615,9 @@ async fn website_sign_up_enters_the_accounts_player() {
         .execute(&app.state.db)
         .await
         .unwrap();
-    assert_eq!(get_json(&app, "/v1/events/1/signup").await, json!({"signed_in": false, "entered": false, "player": false}));
-    assert_eq!(get_as(&app, "sub-a", "/v1/events/1/signup").await, json!({"signed_in": true, "entered": false, "player": true}));
-    assert_eq!(get_as(&app, "sub-b", "/v1/events/1/signup").await, json!({"signed_in": true, "entered": false, "player": false}));
+    assert_eq!(get_json(&app, "/v1/events/1/signup").await, json!({"signed_in": false, "entered": false, "player": false, "checkin": null, "checked_in": false}));
+    assert_eq!(get_as(&app, "sub-a", "/v1/events/1/signup").await, json!({"signed_in": true, "entered": false, "player": true, "checkin": null, "checked_in": false}));
+    assert_eq!(get_as(&app, "sub-b", "/v1/events/1/signup").await, json!({"signed_in": true, "entered": false, "player": false, "checkin": null, "checked_in": false}));
     let post = |sub: &'static str, id: i64| {
         let app = &app;
         async move {
@@ -635,7 +635,7 @@ async fn website_sign_up_enters_the_accounts_player() {
     let anon = reqwest::Client::new().post(format!("{}/v1/events/1/signup", app.url)).send().await.unwrap();
     assert!(matches!(anon.status().as_u16(), 401 | 403), "{}", anon.status());
     assert_eq!(post("sub-a", 1).await, (201, None));
-    assert_eq!(get_as(&app, "sub-a", "/v1/events/1/signup").await, json!({"signed_in": true, "entered": true, "player": true}));
+    assert_eq!(get_as(&app, "sub-a", "/v1/events/1/signup").await, json!({"signed_in": true, "entered": true, "player": true, "checkin": null, "checked_in": false}));
     assert_eq!(post("sub-a", 1).await, (409, Some("entered".into())));
     assert_eq!(post("sub-a", 2).await, (409, Some("not_open".into())));
     assert_eq!(post("sub-b", 1).await, (409, Some("no_player".into())));
@@ -705,7 +705,7 @@ async fn website_withdraw_removes_the_entry_while_signups_are_open() {
     assert_eq!(call(Method::DELETE, "sub-a", &[]).await, (204, None));
     assert_eq!(entrants().await, 1);
     assert_eq!(seeds().await, [("k-b".to_owned(), 0)]);
-    assert_eq!(get_as(&app, "sub-a", "/v1/events/1/signup").await, json!({"signed_in": true, "entered": false, "player": true}));
+    assert_eq!(get_as(&app, "sub-a", "/v1/events/1/signup").await, json!({"signed_in": true, "entered": false, "player": true, "checkin": null, "checked_in": false}));
     assert_eq!(call(Method::DELETE, "sub-a", &[]).await, (409, Some("not_entered".into())));
 
     // And sign up again, at the back.

@@ -22,7 +22,7 @@ pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<EventSummary
         "SELECT e.id, e.name, e.state,
                 (SELECT COUNT(*) FROM entrants n WHERE n.event_id = e.id),
                 e.starts_at, e.description, e.created_at
-         FROM events e ORDER BY e.id",
+         FROM events e WHERE e.state != 'cancelled' ORDER BY e.id",
     )
     .fetch_all(&state.db)
     .await?;
@@ -127,30 +127,97 @@ pub async fn signup(
 /// is the game's to prove when its replays reach the server.
 pub const WEB_SIGNUP_BUILD: &str = "web";
 
-/// `GET /v1/events/{id}/signup`: `{signed_in, entered, player}`: whether a visitor is signed in,
-/// whether the account's player is entered, and whether the account has a player at all.
+/// `GET /v1/events/{id}/signup`: `{signed_in, entered, player, checkin, checked_in}`: whether a
+/// visitor is signed in, whether the account's player is entered, whether the account has a
+/// player at all, the event's check-in window (`{opens_at, closes_at}`, or `null` for an event
+/// without check-in) and whether the player has checked in.
 pub async fn web_signup_status(
     State(state): State<AppState>,
     Path(id): Path<i64>,
     user: Result<WebUser, ApiError>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let Ok(user) = user else {
-        return Ok(Json(json!({ "signed_in": false, "entered": false, "player": false })));
-    };
     let mut conn = state.db.acquire().await?;
+    let window: Option<(Option<i64>, Option<i64>)> =
+        sqlx::query_as("SELECT starts_at, checkin_mins FROM events WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&mut *conn)
+            .await?;
+    let checkin = match window {
+        Some((Some(starts_at), Some(mins))) => json!({
+            "opens_at": crate::series::checkin_opens_at(starts_at, mins),
+            "closes_at": starts_at,
+        }),
+        _ => serde_json::Value::Null,
+    };
+    let Ok(user) = user else {
+        return Ok(Json(json!({
+            "signed_in": false, "entered": false, "player": false,
+            "checkin": checkin, "checked_in": false,
+        })));
+    };
     let player = account_player(&mut conn, user.account_id).await?;
-    let entered = match &player {
-        Some((key, _)) => sqlx::query_scalar::<_, i64>(
-            "SELECT 1 FROM entrants WHERE event_id = ? AND player_key = ?",
+    let entry: Option<Option<i64>> = match &player {
+        Some((key, _)) => sqlx::query_scalar(
+            "SELECT checked_in_at FROM entrants WHERE event_id = ? AND player_key = ?",
         )
         .bind(id)
         .bind(key)
         .fetch_optional(&mut *conn)
-        .await?
-        .is_some(),
-        None => false,
+        .await?,
+        None => None,
     };
-    Ok(Json(json!({ "signed_in": true, "entered": entered, "player": player.is_some() })))
+    Ok(Json(json!({
+        "signed_in": true,
+        "entered": entry.is_some(),
+        "player": player.is_some(),
+        "checkin": checkin,
+        "checked_in": entry.flatten().is_some(),
+    })))
+}
+
+/// `POST /v1/events/{id}/checkin`: the signed-in account's entered player checks in, while the
+/// event's check-in is open (from `checkin_mins` before `starts_at` until `starts_at`). Again:
+/// 204. Refusals carry a `code`: `no_player`, `not_entered`, `no_checkin` (the event has
+/// none), `not_open` (before or after the window, or the bracket is drawn).
+pub async fn web_checkin(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    user: WebUser,
+) -> Result<StatusCode, ApiError> {
+    let now = crate::db::now_unix();
+    let mut tx = begin_write(&state.db).await?;
+    let Some((key, tag)) = account_player(&mut tx, user.account_id).await? else {
+        return Err(ApiError::coded(StatusCode::CONFLICT, "no_player", "the account has no player yet"));
+    };
+    let row: Option<(String, Option<i64>, Option<i64>)> =
+        sqlx::query_as("SELECT state, starts_at, checkin_mins FROM events WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some((event_state, starts_at, mins)) = row else {
+        return Err(LifecycleError::NoSuchEvent.into());
+    };
+    let (Some(starts_at), Some(mins)) = (starts_at, mins) else {
+        return Err(ApiError::coded(StatusCode::CONFLICT, "no_checkin", "this event has no check-in"));
+    };
+    if event_state != "signup" || now < crate::series::checkin_opens_at(starts_at, mins) || now >= starts_at {
+        return Err(ApiError::coded(StatusCode::CONFLICT, "not_open", "check-in is not open"));
+    }
+    let done = sqlx::query(
+        "UPDATE entrants SET checked_in_at = COALESCE(checked_in_at, ?) WHERE event_id = ? AND player_key = ?",
+    )
+    .bind(now)
+    .bind(id)
+    .bind(&key)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if done == 0 {
+        return Err(ApiError::coded(StatusCode::CONFLICT, "not_entered", "not entered"));
+    }
+    tx.commit().await?;
+    tracing::info!(event = id, tag = %label(&tag), "checked in");
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// `POST /v1/events/{id}/signup`: the signed-in account enters its player from the website, in

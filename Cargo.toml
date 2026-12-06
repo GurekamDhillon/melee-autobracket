@@ -44,6 +44,9 @@ tempfile = "3"
 regex = "1"
 libc = "0.2"
 tracing = "0.1"
+# Event series: start times in the organiser's time zone. The tz database is built in (the
+# runtime image has no tzdata).
+jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-bundle-always"] }
 # Identity (phase 2b): hook signatures, JWT encoding, ID-token verification. Pinned exactly.
 hmac = "=0.12.1"
 base64 = "=0.22.1"

@@ -2463,6 +2463,9 @@ img.tc-pic { position: absolute; left: 50%; top: -2%; width: 96%; height: auto; 
 .ev-in { display: inline-flex; align-items: center; height: 46px; padding: 0 18px; border: 1px solid var(--color-accent); border-radius: 8px; color: var(--color-accent); font: 600 15px var(--f-sans); }
 .ev-why { color: var(--color-text-muted); font-size: 14px; }
 .ev-withdraw { display: inline-flex; align-items: center; gap: 10px 14px; }
+/* check-in: Check in ▸ while the window is open, then the Checked in chip; before it, when it opens */
+.ev-checkin { display: inline-flex; align-items: center; gap: var(--sp-2) var(--sp-3); }
+.ev-checked, .ev-checkin-at { align-self: center; }
 .ev-signup .ev-out.armed { border-color: var(--color-danger); color: var(--color-danger); }
 .ev .ld-toolbar { margin-bottom: 14px; }
 /* the bracket, broadcast: slanted round tags, square sets, the live set in coral */

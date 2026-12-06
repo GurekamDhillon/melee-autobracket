@@ -1,1 +1,435 @@
-(function () {})();
+// The organiser page: /admin/ (organisers with a recent second factor; nginx lets only the
+// organiser group reach it). One tab per job, each drawn from /admin/api/...; every change is a
+// POST with the CSRF header, and a destructive one takes two clicks (the first arms it).
+(function () {
+  const { el, getJson, setNotice, shortWhen, errorLabel } = AB;
+  const $ = (id) => document.getElementById(id);
+  const dash = "–";
+  const main = $("main");
+  const body = $("adm-body");
+
+  // ---- talking to the server --------------------------------------------------------------
+
+  async function api(method, path, data) {
+    const init = { method, headers: { "x-ab-csrf": "1", accept: "application/json" } };
+    if (data !== undefined) {
+      init.headers["content-type"] = "application/json";
+      init.body = JSON.stringify(data);
+    }
+    const res = await fetch(path, init);
+    let json = null;
+    try { json = await res.json(); } catch (_) { /* no body */ }
+    if (!res.ok) {
+      const err = new Error(path + " " + res.status);
+      err.status = res.status;
+      err.body = json || {};
+      throw err;
+    }
+    return json;
+  }
+
+  async function load(path) {
+    try {
+      return await getJson(path);
+    } catch (e) {
+      // getJson drops the body; ask again for it so a refusal can say where to sign in.
+      if (e.status === 403 || e.status === 401) {
+        try { await api("GET", path); } catch (full) { gate(full); throw full; }
+      }
+      throw e;
+    }
+  }
+
+  // Not an organiser, or the second factor is missing or stale: the page offers the way back.
+  function gate(e) {
+    const b = e.body || {};
+    $("adm-gate").hidden = false;
+    if (typeof b.sign_in_url === "string" && b.sign_in_url.startsWith("/")) $("adm-signin").href = b.sign_in_url;
+    if (typeof b.mfa_setup_url === "string" && /^https:\/\//.test(b.mfa_setup_url)) {
+      $("adm-mfa").href = b.mfa_setup_url;
+      $("adm-mfa").hidden = false;
+    }
+  }
+
+  function done() {
+    main.removeAttribute("aria-busy");
+  }
+
+  // A refusal or a failure, as a label on the control's row.
+  function errChip(e) {
+    const b = (e && e.body) || {};
+    const field = typeof b.error === "string" ? b.error.split(" ")[0] : "";
+    const known = /^[a-z_]+$/.test(field) && field.length < 20 ? " · " + field : "";
+    return el("span", "ld-chip ld-err adm-err", errorLabel(e) + known);
+  }
+
+  // ---- small parts ------------------------------------------------------------------------
+
+  function btn(label, cls, onClick) {
+    const b = el("button", "btn btn-sm" + (cls ? " " + cls : ""), label);
+    b.type = "button";
+    if (onClick) b.addEventListener("click", onClick);
+    return b;
+  }
+
+  // A destructive action: the first click arms it as Confirm for a few seconds.
+  const ARM_MS = 4000;
+  function armed(label, run) {
+    const b = btn(label, "adm-danger");
+    let at = 0;
+    let timer = null;
+    const reset = () => { at = 0; clearTimeout(timer); b.textContent = label; b.classList.remove("armed"); };
+    b.addEventListener("click", async () => {
+      if (!at) {
+        at = Date.now();
+        b.textContent = "Confirm";
+        b.classList.add("armed");
+        timer = setTimeout(reset, ARM_MS);
+        return;
+      }
+      if (Date.now() - at < 400) return;
+      reset();
+      b.disabled = true;
+      await run(b);
+      b.disabled = false;
+    });
+    return b;
+  }
+
+  // Runs `fn` for a button; on failure the error chip goes after the button.
+  async function act(b, fn) {
+    const old = b.parentNode && b.parentNode.querySelector(".adm-err");
+    if (old) old.remove();
+    try {
+      await fn();
+      return true;
+    } catch (e) {
+      if (e.status === 401 || e.status === 403) gate(e);
+      b.after(errChip(e));
+      return false;
+    }
+  }
+
+  function input(type, value, extra) {
+    const i = el("input", "field");
+    i.type = type;
+    if (value !== undefined && value !== null) i.value = String(value);
+    Object.assign(i, extra || {});
+    return i;
+  }
+
+  function select(options, value) {
+    const s = el("select");
+    for (const [v, label] of options) {
+      const o = el("option", null, label);
+      o.value = String(v);
+      s.append(o);
+    }
+    if (value !== undefined && value !== null) s.value = String(value);
+    return s;
+  }
+
+  function field(label, control, wide) {
+    const f = el("label", "adm-f" + (wide ? " wide" : ""));
+    f.append(el("span", "t-label", label));
+    if (control.tagName === "SELECT") {
+      const box = el("span", "pick-box");
+      box.append(control);
+      f.append(box);
+    } else {
+      f.append(control);
+    }
+    return f;
+  }
+
+  function table(heads, rows) {
+    if (!rows.length) {
+      const e = el("div", "empty adm-empty");
+      e.append(el("span", "ld-num", "0"));
+      return e;
+    }
+    const wrap = el("div", "ld-scroll");
+    const t = el("table", "ld-table adm-table");
+    const tr = el("tr");
+    for (const h of heads) tr.append(el("th", null, h));
+    const thead = el("thead");
+    thead.append(tr);
+    const tb = el("tbody");
+    for (const cells of rows) {
+      const r = el("tr");
+      for (const c of cells) {
+        const td = el("td");
+        if (c instanceof Node) td.append(c);
+        else td.textContent = c === null || c === undefined ? dash : String(c);
+        r.append(td);
+      }
+      tb.append(r);
+    }
+    t.append(thead, tb);
+    wrap.append(t);
+    return wrap;
+  }
+
+  function panel(label, count, ...tools) {
+    const p = el("section", "ld-panel adm-panel");
+    const head = el("div", "ld-panel-head adm-panel-head");
+    const l = el("span", "t-label", label);
+    head.append(l);
+    if (count !== null && count !== undefined) head.append(el("span", "count quiet", String(count)));
+    const t = el("span", "adm-tools");
+    t.append(...tools);
+    head.append(t);
+    p.append(head);
+    return p;
+  }
+
+  function cell(...parts) {
+    const s = el("span", "adm-cell");
+    s.append(...parts);
+    return s;
+  }
+
+  function when(unix) {
+    return AB.knownTime(unix) ? shortWhen(unix) : dash;
+  }
+
+  // A unix time as a datetime-local value, and back.
+  function toLocal(unix) {
+    if (!AB.knownTime(unix)) return "";
+    const d = new Date(unix * 1000);
+    const p = (n) => String(n).padStart(2, "0");
+    return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + "T" + p(d.getHours()) + ":" + p(d.getMinutes());
+  }
+  function fromLocal(v) {
+    const t = new Date(v).getTime();
+    return Number.isFinite(t) ? Math.floor(t / 1000) : null;
+  }
+
+  const STATE = { signup: "Signups", running: "Live", complete: "Done", cancelled: "Cancelled" };
+  function stateTag(s) {
+    return el("span", "status " + (s === "running" ? "running" : s === "signup" ? "signup" : ""), STATE[s] || s);
+  }
+
+  const FORMATS = [["single_elim", "Single elim"], ["double_elim", "Double elim"]];
+  const BEST_OF = [["", dash], [1, "Bo1"], [3, "Bo3"], [5, "Bo5"], [7, "Bo7"]];
+  const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+  const UNIT = { daily: "d", weekly: "wk", monthly: "mo" };
+
+  function hhmm(mins) {
+    return String(Math.floor(mins / 60)).padStart(2, "0") + ":" + String(mins % 60).padStart(2, "0");
+  }
+
+  function seriesWhen(s) {
+    const day = s.cadence === "weekly" ? DAYS[s.weekday] || dash : s.cadence === "monthly" ? "Day " + s.monthday : "Daily";
+    const parts = [day, hhmm(s.time_mins)];
+    if (s.every > 1) parts.push(s.every + " " + UNIT[s.cadence]);
+    parts.push(s.tz);
+    return parts.join(" · ");
+  }
+
+  // The zones the browser knows, for the zone field's suggestions.
+  function zoneList() {
+    const id = "adm-zones";
+    if ($(id)) return id;
+    const dl = el("datalist");
+    dl.id = id;
+    const zones = typeof Intl.supportedValuesOf === "function" ? Intl.supportedValuesOf("timeZone") : ["UTC"];
+    for (const z of zones) {
+      const o = el("option");
+      o.value = z;
+      dl.append(o);
+    }
+    document.body.append(dl);
+    return id;
+  }
+
+  // A form in a panel: fields, then Save and Close. `submit` gets the form's values.
+  function form(fields, submit, close) {
+    const f = el("form", "adm-form");
+    f.noValidate = true;
+    const grid = el("div", "adm-grid");
+    grid.append(...fields);
+    const save = el("button", "btn btn-accent btn-sm", "Save");
+    save.type = "submit";
+    const bar = el("div", "adm-acts");
+    bar.append(save, btn("Close", "btn-quiet", close));
+    f.append(grid, bar);
+    f.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      save.disabled = true;
+      const ok = await act(save, submit);
+      save.disabled = false;
+      if (ok) close();
+    });
+    return f;
+  }
+
+  // ---- Events: series and events ----------------------------------------------------------
+
+  async function drawEvents() {
+    const [series, events] = await Promise.all([load("/admin/api/series"), load("/admin/api/events")]);
+    const wrap = el("div", "adm-stack");
+
+    // Series
+    const sp = panel("Series", series.series.length, btn("New series", null, () => seriesForm(sp, null)));
+    sp.append(table(
+      ["Name", "When", "Check-in", "Next", ""],
+      series.series.map((s) => {
+        const next = s.next ? cell(el("span", null, s.next.name), el("span", "ld-sub", when(s.next.starts_at))) : dash;
+        const tools = el("span", "adm-row-acts");
+        tools.append(
+          btn("Edit", null, () => seriesForm(sp, s)),
+          btn(s.paused ? "Resume" : "Pause", null, async (e) => {
+            if (await act(e.currentTarget, () => api("POST", "/admin/api/series/" + s.id + "/pause", { paused: !s.paused }))) refresh();
+          }));
+        const name = cell(el("span", "ld-who", s.name_pattern));
+        if (s.paused) name.append(el("span", "ld-chip", "Paused"));
+        return [name, seriesWhen(s), s.checkin_mins + " min", next, tools];
+      })));
+    wrap.append(sp);
+
+    // Events
+    const ep = panel("Events", events.upcoming.length, btn("New event", null, () => eventForm(ep, null)));
+    ep.append(table(
+      ["Name", "Start", "State", "Entrants", "Check-in", ""],
+      events.upcoming.map((e) => {
+        const tools = el("span", "adm-row-acts");
+        tools.append(el("a", "btn btn-sm", "Open"));
+        tools.lastChild.href = AB.eventHref(e.id);
+        if (e.state === "signup") {
+          tools.append(
+            btn("Edit", null, () => eventForm(ep, e)),
+            armed("Start", async (b) => { if (await act(b, () => api("POST", "/admin/api/events/" + e.id + "/start", {}))) refresh(); }),
+            armed("Cancel", async (b) => { if (await act(b, () => api("POST", "/admin/api/events/" + e.id + "/cancel", {}))) refresh(); }));
+        }
+        const checkin = e.checkin_mins === null ? dash : e.checked_in + " / " + e.entrants;
+        return [el("span", "ld-who", e.name), when(e.starts_at), stateTag(e.state), String(e.entrants), checkin, tools];
+      })));
+    const rp = el("div", "adm-sub");
+    rp.append(el("span", "t-label", "Recent"));
+    rp.append(table(
+      ["Name", "Start", "State", "Entrants"],
+      events.recent.map((e) => {
+        const a = el("a", "tag", e.name);
+        a.href = AB.eventHref(e.id);
+        return [a, when(e.starts_at), stateTag(e.state), String(e.entrants)];
+      })));
+    ep.append(rp);
+    wrap.append(ep);
+    return wrap;
+  }
+
+  function placeForm(p, f) {
+    const old = p.querySelector(".adm-form");
+    if (old) old.remove();
+    p.querySelector(".adm-panel-head").after(f);
+    const first = f.querySelector("input, select");
+    if (first) first.focus();
+  }
+
+  function seriesForm(p, s) {
+    const v = s || { name_pattern: "", format: "double_elim", best_of: null, cadence: "weekly", every: 1, weekday: 4, monthday: 1, time_mins: 19 * 60, tz: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", checkin_mins: 30, description: "" };
+    const name = input("text", v.name_pattern, { placeholder: "Weekly #{n}", maxLength: 60, required: true });
+    const format = select(FORMATS, v.format);
+    const bestOf = select(BEST_OF, v.best_of === null ? "" : v.best_of);
+    const cadence = select([["daily", "Daily"], ["weekly", "Weekly"], ["monthly", "Monthly"]], v.cadence);
+    const every = input("number", v.every, { min: 1, max: 12, step: 1 });
+    const weekday = select(DAYS.map((d, i) => [i, d]), v.weekday === null ? 4 : v.weekday);
+    const monthday = input("number", v.monthday || 1, { min: 1, max: 28, step: 1 });
+    const time = input("time", hhmm(v.time_mins));
+    const tz = input("text", v.tz, { spellcheck: false });
+    tz.setAttribute("list", zoneList());
+    const checkin = input("number", v.checkin_mins, { min: 1, max: 1440, step: 1 });
+    const desc = input("text", v.description || "", { maxLength: 280 });
+    const dayF = field("Day", weekday);
+    const dateF = field("Day", monthday);
+    const sync = () => {
+      dayF.hidden = cadence.value !== "weekly";
+      dateF.hidden = cadence.value !== "monthly";
+    };
+    cadence.addEventListener("change", sync);
+    sync();
+    const f = form([
+      field("Name", name, true), field("Format", format), field("Best of", bestOf),
+      field("Repeat", cadence), field("Every", every), dayF, dateF, field("Time", time), field("Zone", tz),
+      field("Check-in · min", checkin), field("Description", desc, true),
+    ], () => {
+      const [h, m] = (time.value || "00:00").split(":").map(Number);
+      const data = {
+        name_pattern: name.value, format: format.value, best_of: bestOf.value === "" ? null : Number(bestOf.value),
+        cadence: cadence.value, every: Number(every.value), weekday: Number(weekday.value), monthday: Number(monthday.value),
+        time_mins: h * 60 + m, tz: tz.value.trim(), checkin_mins: Number(checkin.value), description: desc.value,
+      };
+      return api("POST", s ? "/admin/api/series/" + s.id : "/admin/api/series", data).then(refresh);
+    }, () => f.remove());
+    placeForm(p, f);
+  }
+
+  function eventForm(p, e) {
+    const soon = Math.floor(Date.now() / 1000 / 3600 + 24) * 3600;
+    const name = input("text", e ? e.name : "", { maxLength: 80, required: true });
+    const start = input("datetime-local", toLocal(e ? e.starts_at : soon));
+    const checkin = input("number", e && e.checkin_mins !== null ? e.checkin_mins : 30, { min: 1, max: 1440, step: 1 });
+    const desc = input("text", e ? e.description || "" : "", { maxLength: 280 });
+    const fields = [field("Name", name, true)];
+    let format = null;
+    let bestOf = null;
+    if (!e) {
+      format = select(FORMATS, "double_elim");
+      bestOf = select(BEST_OF, "");
+      fields.push(field("Format", format), field("Best of", bestOf));
+    }
+    fields.push(field("Start", start), field("Check-in · min", checkin), field("Description", desc, true));
+    const f = form(fields, () => {
+      const data = { name: name.value, starts_at: fromLocal(start.value), checkin_mins: Number(checkin.value), description: desc.value };
+      if (!e) {
+        data.format = format.value;
+        data.best_of = bestOf.value === "" ? null : Number(bestOf.value);
+      }
+      return api("POST", e ? "/admin/api/events/" + e.id : "/admin/api/events", data).then(refresh);
+    }, () => f.remove());
+    placeForm(p, f);
+  }
+
+  // ---- tabs -------------------------------------------------------------------------------
+
+  const TABS = [
+    ["events", "Events", drawEvents],
+  ];
+  let current = null;
+
+  async function show(name, focus) {
+    const tab = TABS.find((t) => t[0] === name) || TABS[0];
+    current = tab[0];
+    for (const b of $("adm-tabs").children) b.setAttribute("aria-pressed", String(b.dataset.tab === current));
+    $("adm-name").textContent = tab[1];
+    if (location.hash.slice(1) !== current) history.replaceState(null, "", "#" + current);
+    main.setAttribute("aria-busy", "true");
+    try {
+      const drawn = await tab[2]();
+      if (current !== tab[0]) return;
+      body.replaceChildren(drawn);
+      setNotice("status", "");
+    } catch (e) {
+      if (current !== tab[0]) return;
+      body.replaceChildren();
+      setNotice("status", errorLabel(e));
+    }
+    done();
+    if (focus) $("adm-tabs").querySelector("[aria-pressed=true]").focus();
+  }
+
+  function refresh() {
+    return show(current);
+  }
+
+  for (const [name, label] of TABS) {
+    const b = el("button", null, label);
+    b.type = "button";
+    b.dataset.tab = name;
+    b.addEventListener("click", () => show(name));
+    $("adm-tabs").append(b);
+  }
+  window.addEventListener("hashchange", () => { if (location.hash.slice(1) !== current) show(location.hash.slice(1)); });
+  show(location.hash.slice(1));
+})();

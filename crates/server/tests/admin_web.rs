@@ -1,0 +1,444 @@
+//! The organiser page's API (`/admin/api/...`): organisers only, with a recent second factor;
+//! series, events, check-in, and the audit log of each change.
+
+use autobracket_server::db::now_unix;
+use autobracket_server::ladder::LadderConfig;
+use autobracket_server::series;
+use autobracket_server::testkit::{TestApp, TestWeb};
+use reqwest::Method;
+use serde_json::{json, Value};
+
+fn admin() -> TestWeb {
+    TestWeb::admin("sub-admin")
+}
+
+/// An organiser whose sign-in had no second factor.
+fn admin_no_mfa() -> TestWeb {
+    TestWeb { amr: vec!["user".into()], ..TestWeb::admin("sub-nomfa") }
+}
+
+/// An organiser whose second-factor sign-in is older than `admin_max_auth_age_secs`.
+fn admin_stale() -> TestWeb {
+    TestWeb { auth_time_ago: 50_000, ..TestWeb::admin("sub-stale") }
+}
+
+async fn send(app: &TestApp, who: &TestWeb, method: Method, path: &str, body: Option<&Value>) -> (u16, Value) {
+    let mut req = app.web(who).request(method, path, &[]);
+    if let Some(b) = body {
+        req = req.json(b);
+    }
+    let res = req.send().await.unwrap();
+    let status = res.status().as_u16();
+    let text = res.text().await.unwrap();
+    (status, serde_json::from_str(&text).unwrap_or(Value::Null))
+}
+
+async fn get(app: &TestApp, path: &str) -> Value {
+    let (status, v) = send(app, &admin(), Method::GET, path, None).await;
+    assert_eq!(status, 200, "{path}: {v}");
+    v
+}
+
+async fn post(app: &TestApp, path: &str, body: &Value) -> (u16, Value) {
+    send(app, &admin(), Method::POST, path, Some(body)).await
+}
+
+/// The account of `sub` (made on first sight), with a player tagged `tag`.
+async fn player(app: &TestApp, sub: &str, tag: &str) -> i64 {
+    let res = app.web(&TestWeb::player(sub)).get("/account/api/ping").await;
+    assert_eq!(res.status(), 204);
+    let id: i64 = sqlx::query_scalar("SELECT id FROM accounts WHERE sub = ?")
+        .bind(sub)
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO players (key, tag, created_at, account_id) VALUES (?, ?, 1, ?)")
+        .bind(format!("key-{sub}"))
+        .bind(tag)
+        .bind(id)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    id
+}
+
+async fn as_player(app: &TestApp, sub: &str, method: Method, path: &str) -> (u16, Option<String>) {
+    let res = app.web(&TestWeb::player(sub)).request(method, path, &[]).send().await.unwrap();
+    let status = res.status().as_u16();
+    let code = res.json::<Value>().await.ok().and_then(|v| v["code"].as_str().map(str::to_owned));
+    (status, code)
+}
+
+async fn audit_actions(app: &TestApp) -> Vec<(String, String, Option<String>)> {
+    sqlx::query_as("SELECT action, actor_kind, target FROM audit_log ORDER BY id")
+        .fetch_all(&app.state.db)
+        .await
+        .unwrap()
+}
+
+fn weekly() -> Value {
+    json!({
+        "name_pattern": "Weekly #{n}", "format": "double_elim", "best_of": 3,
+        "cadence": "weekly", "weekday": 3, "time_mins": 19 * 60 + 30, "tz": "UTC",
+        "checkin_mins": 45,
+    })
+}
+
+/// Every admin route refuses a signed-out visitor, a player, an organiser without a second
+/// factor and one whose second factor is stale; nothing is written.
+#[tokio::test]
+async fn admin_routes_need_the_group_and_a_recent_second_factor() {
+    let app = TestApp::spawn_identity(|_| {}).await;
+    let routes: &[(Method, &str, Value)] = &[
+        (Method::GET, "/admin/api/series", Value::Null),
+        (Method::POST, "/admin/api/series", weekly()),
+        (Method::POST, "/admin/api/series/1", weekly()),
+        (Method::POST, "/admin/api/series/1/pause", json!({"paused": true})),
+        (Method::GET, "/admin/api/events", Value::Null),
+        (Method::POST, "/admin/api/events", json!({"name": "Cup", "starts_at": now_unix() + 3600})),
+        (Method::POST, "/admin/api/events/1", json!({"name": "Cup", "starts_at": now_unix() + 3600})),
+        (Method::POST, "/admin/api/events/1/cancel", json!({})),
+        (Method::POST, "/admin/api/events/1/start", json!({})),
+    ];
+    for (method, path, body) in routes {
+        let anon = reqwest::Client::new()
+            .request(method.clone(), format!("{}{path}", app.url))
+            .json(body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(anon.status(), 401, "{path} signed out");
+        for who in [TestWeb::player("sub-p"), admin_no_mfa(), admin_stale()] {
+            let (status, v) = send(&app, &who, method.clone(), path, Some(body)).await;
+            assert_eq!(status, 403, "{path} as {}: {v}", who.sub);
+        }
+    }
+    let (status, v) = send(&app, &admin_no_mfa(), Method::GET, "/admin/api/series", None).await;
+    assert_eq!(status, 403);
+    assert_eq!(v["sign_in_url"], "/oauth2/sign_in?rd=/admin/", "{v}");
+    let events: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM events").fetch_one(&app.state.db).await.unwrap();
+    let series: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM event_series").fetch_one(&app.state.db).await.unwrap();
+    assert_eq!((events, series), (0, 0));
+    assert!(audit_actions(&app).await.is_empty());
+}
+
+/// `/admin` and `/admin/` serve the page; without sign-in configured they are 404.
+#[tokio::test]
+async fn the_admin_page_is_served_with_identity_only() {
+    let app = TestApp::spawn_identity(|_| {}).await;
+    for path in ["/admin", "/admin/"] {
+        let res = reqwest::get(format!("{}{path}", app.url)).await.unwrap();
+        assert_eq!(res.status(), 200, "{path}");
+        assert!(res.text().await.unwrap().contains("data-page=\"admin\""));
+    }
+    let plain = TestApp::spawn(|_| {}).await;
+    let res = reqwest::get(format!("{}/admin/", plain.url)).await.unwrap();
+    assert_eq!(res.status(), 404);
+}
+
+/// Bad series and event bodies are 400s naming the field.
+#[tokio::test]
+async fn series_and_event_validation() {
+    let app = TestApp::spawn_identity(|_| {}).await;
+    let cases = [
+        (json!({"tz": "Mars/Olympus"}), "tz"),
+        (json!({"cadence": "hourly"}), "cadence"),
+        (json!({"weekday": null}), "weekday"),
+        (json!({"weekday": 7}), "weekday"),
+        (json!({"cadence": "monthly", "monthday": 30}), "monthday"),
+        (json!({"time_mins": 1440}), "time_mins"),
+        (json!({"every": 0}), "every"),
+        (json!({"checkin_mins": 0}), "checkin_mins"),
+        (json!({"best_of": 4}), "best_of"),
+        (json!({"format": "swiss"}), "format"),
+        (json!({"name_pattern": " "}), "name_pattern"),
+    ];
+    for (patch, field) in cases {
+        let mut body = weekly();
+        for (k, v) in patch.as_object().unwrap() {
+            body[k] = v.clone();
+        }
+        let (status, v) = post(&app, "/admin/api/series", &body).await;
+        assert_eq!(status, 400, "{patch}: {v}");
+        assert!(v["error"].as_str().unwrap().contains(field), "{patch}: {v}");
+    }
+    let later = now_unix() + 3600;
+    let events = [
+        (json!({"name": "", "starts_at": later}), "name"),
+        (json!({"name": "Cup", "starts_at": -1}), "starts_at"),
+        (json!({"name": "Cup", "starts_at": later, "checkin_mins": 2000}), "checkin_mins"),
+        (json!({"name": "Cup", "starts_at": later, "best_of": 2}), "best_of"),
+    ];
+    for (body, field) in events {
+        let (status, v) = post(&app, "/admin/api/events", &body).await;
+        assert_eq!(status, 400, "{body}: {v}");
+        assert!(v["error"].as_str().unwrap().contains(field), "{body}: {v}");
+    }
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM event_series").fetch_one(&app.state.db).await.unwrap();
+    assert_eq!(count, 0);
+}
+
+fn upcoming_of(events: &Value) -> Vec<Value> {
+    events["upcoming"].as_array().unwrap().clone()
+}
+
+/// A series makes its first event at once; when it ends (cancelled or complete) the tick makes
+/// the next, a week on, counting the name up; a paused series makes none until resumed. Each
+/// step is in the audit log.
+#[tokio::test]
+async fn series_rolls_over_to_the_next_event() {
+    let app = TestApp::spawn_identity(|_| {}).await;
+    let (status, made) = post(&app, "/admin/api/series", &weekly()).await;
+    assert_eq!(status, 201, "{made}");
+    let sid = made["id"].as_i64().unwrap();
+
+    let up = upcoming_of(&get(&app, "/admin/api/events").await);
+    assert_eq!(up.len(), 1);
+    let first = &up[0];
+    assert_eq!(first["name"], "Weekly #1");
+    assert_eq!(first["state"], "signup");
+    assert_eq!(first["series_id"], sid);
+    assert_eq!(first["checkin_mins"], 45);
+    assert_eq!(first["format"], "double_elim");
+    let t1 = first["starts_at"].as_i64().unwrap();
+    assert!(t1 > now_unix() && t1 - now_unix() <= 7 * 86_400, "{t1}");
+    // Thursday 19:30 UTC.
+    let z = jiff::Timestamp::from_second(t1).unwrap().to_zoned(jiff::tz::TimeZone::UTC);
+    assert_eq!((z.weekday(), z.hour(), z.minute()), (jiff::civil::Weekday::Thursday, 19, 30));
+
+    let list = get(&app, "/admin/api/series").await;
+    assert_eq!(list["series"][0]["next"]["name"], "Weekly #1");
+    assert_eq!(list["series"][0]["paused"], false);
+
+    // Ticking while it is open changes nothing.
+    series::tick(&app.state, now_unix()).await.unwrap();
+    assert_eq!(upcoming_of(&get(&app, "/admin/api/events").await).len(), 1);
+
+    // Cancelled: the next one is a week after it.
+    let e1 = first["id"].as_i64().unwrap();
+    let (status, _) = post(&app, &format!("/admin/api/events/{e1}/cancel"), &json!({})).await;
+    assert_eq!(status, 204);
+    series::tick(&app.state, now_unix()).await.unwrap();
+    let up = upcoming_of(&get(&app, "/admin/api/events").await);
+    assert_eq!(up.len(), 1);
+    assert_eq!(up[0]["name"], "Weekly #2");
+    assert_eq!(up[0]["starts_at"].as_i64().unwrap(), t1 + 7 * 86_400);
+    let recent = get(&app, "/admin/api/events").await["recent"].clone();
+    assert_eq!(recent[0]["state"], "cancelled");
+    // A cancelled event leaves the public list.
+    let public: Value = reqwest::get(format!("{}/v1/events", app.url)).await.unwrap().json().await.unwrap();
+    assert_eq!(public.as_array().unwrap().len(), 1);
+
+    // Complete: the next.
+    let e2 = up[0]["id"].as_i64().unwrap();
+    sqlx::query("UPDATE events SET state = 'complete' WHERE id = ?").bind(e2).execute(&app.state.db).await.unwrap();
+    series::tick(&app.state, now_unix()).await.unwrap();
+    let up = upcoming_of(&get(&app, "/admin/api/events").await);
+    assert_eq!(up[0]["name"], "Weekly #3");
+    assert_eq!(up[0]["starts_at"].as_i64().unwrap(), t1 + 14 * 86_400);
+
+    // Paused: the open one stays, no new one after it ends.
+    let (status, _) = post(&app, &format!("/admin/api/series/{sid}/pause"), &json!({"paused": true})).await;
+    assert_eq!(status, 204);
+    let e3 = up[0]["id"].as_i64().unwrap();
+    post(&app, &format!("/admin/api/events/{e3}/cancel"), &json!({})).await;
+    series::tick(&app.state, now_unix()).await.unwrap();
+    assert!(upcoming_of(&get(&app, "/admin/api/events").await).is_empty());
+    assert_eq!(get(&app, "/admin/api/series").await["series"][0]["paused"], true);
+
+    // Edited while paused, then resumed: the next one comes from the new settings.
+    let mut edit = weekly();
+    edit["name_pattern"] = json!("Thursday {n}");
+    edit["checkin_mins"] = json!(20);
+    let (status, v) = post(&app, &format!("/admin/api/series/{sid}"), &edit).await;
+    assert_eq!(status, 204, "{v}");
+    let (status, _) = post(&app, &format!("/admin/api/series/{sid}/pause"), &json!({"paused": false})).await;
+    assert_eq!(status, 204);
+    let up = upcoming_of(&get(&app, "/admin/api/events").await);
+    assert_eq!(up[0]["name"], "Thursday 4");
+    assert_eq!(up[0]["checkin_mins"], 20);
+
+    let (status, _) = post(&app, "/admin/api/series/999", &weekly()).await;
+    assert_eq!(status, 404);
+
+    let actions: Vec<(String, String)> =
+        audit_actions(&app).await.into_iter().map(|(a, k, _)| (a, k)).collect();
+    let has = |a: &str, k: &str| actions.contains(&(a.to_owned(), k.to_owned()));
+    for (a, k) in [
+        ("series.create", "account"),
+        ("event.create", "system"),
+        ("event.cancel", "account"),
+        ("series.pause", "account"),
+        ("series.edit", "account"),
+        ("series.resume", "account"),
+    ] {
+        assert!(has(a, k), "{a} by {k}: {actions:?}");
+    }
+}
+
+/// Check-in opens `checkin_mins` before the start and closes at it: entrants who did not check
+/// in are dropped and the bracket is drawn with the rest, seeds closed up.
+#[tokio::test]
+async fn check_in_drops_entrants_who_did_not() {
+    let app = TestApp::spawn_identity(|_| {}).await;
+    for (sub, tag) in [("sub-a", "Ava"), ("sub-b", "Bo"), ("sub-c", "Cy"), ("sub-d", "Di")] {
+        player(&app, sub, tag).await;
+    }
+    let now = now_unix();
+    let (status, ev) = post(&app, "/admin/api/events", &json!({"name": "Cup", "starts_at": now + 3600, "checkin_mins": 30})).await;
+    assert_eq!(status, 201, "{ev}");
+    let id = ev["id"].as_i64().unwrap();
+    let signup = format!("/v1/events/{id}/signup");
+    let checkin = format!("/v1/events/{id}/checkin");
+    for sub in ["sub-a", "sub-b", "sub-c", "sub-d"] {
+        assert_eq!(as_player(&app, sub, Method::POST, &signup).await, (201, None));
+    }
+    // Before the window: refused.
+    assert_eq!(as_player(&app, "sub-a", Method::POST, &checkin).await, (409, Some("not_open".into())));
+    let st: Value = app.web(&TestWeb::player("sub-a")).get(&signup).await.json().await.unwrap();
+    assert_eq!(st["checkin"], json!({"opens_at": now + 1800, "closes_at": now + 3600}));
+    assert_eq!(st["checked_in"], false);
+
+    // The window opens (the start moves nearer).
+    let (status, v) = post(&app, &format!("/admin/api/events/{id}"), &json!({"name": "Cup", "starts_at": now + 600})).await;
+    assert_eq!(status, 204, "{v}");
+    for sub in ["sub-a", "sub-c", "sub-d"] {
+        assert_eq!(as_player(&app, sub, Method::POST, &checkin).await, (204, None), "{sub}");
+    }
+    // Again: fine. Not entered: refused.
+    assert_eq!(as_player(&app, "sub-a", Method::POST, &checkin).await, (204, None));
+    player(&app, "sub-e", "Ed").await;
+    assert_eq!(as_player(&app, "sub-e", Method::POST, &checkin).await, (409, Some("not_entered".into())));
+    let st: Value = app.web(&TestWeb::player("sub-a")).get(&signup).await.json().await.unwrap();
+    assert_eq!(st["checked_in"], true);
+    // Withdrawing takes the check-in with it.
+    assert_eq!(as_player(&app, "sub-d", Method::DELETE, &signup).await, (204, None));
+    let counts = &upcoming_of(&get(&app, "/admin/api/events").await)[0];
+    assert_eq!((counts["entrants"].as_i64(), counts["checked_in"].as_i64()), (Some(3), Some(2)));
+
+    // The start comes: Bo is dropped, the bracket is drawn with Ava and Cy.
+    series::tick(&app.state, now + 601).await.unwrap();
+    let view: Value = reqwest::get(format!("{}/v1/events/{id}", app.url)).await.unwrap().json().await.unwrap();
+    assert_eq!(view["summary"]["state"], "running", "{view}");
+    assert_eq!(view["tags"], json!(["Ava", "Cy"]));
+    let seeds: Vec<i64> = sqlx::query_scalar("SELECT seed FROM entrants WHERE event_id = ? ORDER BY seed")
+        .bind(id)
+        .fetch_all(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(seeds, vec![0, 1]);
+    assert_eq!(as_player(&app, "sub-a", Method::POST, &checkin).await, (409, Some("not_open".into())));
+    let actions = audit_actions(&app).await;
+    assert!(actions.iter().any(|(a, k, t)| a == "event.checkin_close" && k == "system" && t.as_deref() == Some(&id.to_string())), "{actions:?}");
+    assert!(actions.iter().any(|(a, k, _)| a == "event.start" && k == "system"), "{actions:?}");
+}
+
+/// An organiser starting an event once check-in has opened drops those who did not check in;
+/// a due event with fewer than two checked in is cancelled. An event without check-in
+/// (the signed API's) is left alone by the tick.
+#[tokio::test]
+async fn start_drops_and_too_few_cancels() {
+    let app = TestApp::spawn_identity(|_| {}).await;
+    for (sub, tag) in [("sub-a", "Ava"), ("sub-b", "Bo"), ("sub-c", "Cy")] {
+        player(&app, sub, tag).await;
+    }
+    let now = now_unix();
+    let make = |starts_at: i64| {
+        let app = &app;
+        async move {
+            let (status, ev) = post(app, "/admin/api/events", &json!({"name": "Cup", "starts_at": starts_at, "checkin_mins": 30})).await;
+            assert_eq!(status, 201, "{ev}");
+            ev["id"].as_i64().unwrap()
+        }
+    };
+    let one = make(now + 600).await;
+    let two = make(now + 900).await;
+    for id in [one, two] {
+        for sub in ["sub-a", "sub-b", "sub-c"] {
+            assert_eq!(as_player(&app, sub, Method::POST, &format!("/v1/events/{id}/signup")).await.0, 201);
+        }
+    }
+    for sub in ["sub-a", "sub-b"] {
+        assert_eq!(as_player(&app, sub, Method::POST, &format!("/v1/events/{one}/checkin")).await.0, 204);
+    }
+    assert_eq!(as_player(&app, "sub-c", Method::POST, &format!("/v1/events/{two}/checkin")).await.0, 204);
+
+    let (status, view) = post(&app, &format!("/admin/api/events/{one}/start"), &json!({})).await;
+    assert_eq!(status, 200, "{view}");
+    assert_eq!(view["tags"], json!(["Ava", "Bo"]));
+    let (status, _) = post(&app, &format!("/admin/api/events/{one}/start"), &json!({})).await;
+    assert_eq!(status, 409);
+    let (status, _) = post(&app, &format!("/admin/api/events/{one}/cancel"), &json!({})).await;
+    assert_eq!(status, 409, "a started event is not cancelled");
+
+    // A signed-API event without check-in, already "due".
+    sqlx::query(
+        "INSERT INTO events (id, name, format, ruleset_json, state, created_at, starts_at)
+         VALUES (50, 'Old', 'single_elim', '{}', 'signup', 1, ?)",
+    )
+    .bind(now - 10)
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+    series::tick(&app.state, now + 901).await.unwrap();
+    let state = |id: i64| {
+        let app = &app;
+        async move {
+            sqlx::query_scalar::<_, String>("SELECT state FROM events WHERE id = ?")
+                .bind(id)
+                .fetch_one(&app.state.db)
+                .await
+                .unwrap()
+        }
+    };
+    assert_eq!(state(two).await, "cancelled");
+    assert_eq!(state(50).await, "signup");
+    let (status, _) = post(&app, "/admin/api/events/999/start", &json!({})).await;
+    assert_eq!(status, 404);
+}
+
+/// With the ladder's webhook configured, "signups open" and "check-in open" are queued as
+/// Discord posts once each; without one nothing is queued.
+#[tokio::test]
+async fn signups_and_check_in_are_announced_when_a_channel_is_configured() {
+    let dir = tempfile::tempdir().unwrap();
+    let hook = dir.path().join("webhook");
+    // Nothing listens there: the posts stay queued, which is what is checked.
+    std::fs::write(&hook, "http://127.0.0.1:9/api/webhooks/1/x").unwrap();
+    let app = TestApp::spawn_identity(|cfg| {
+        cfg.ladder = Some(LadderConfig {
+            site: "https://melee.test".into(),
+            webhook_url_file: Some(hook),
+            webhook_url_prefix: "http://127.0.0.1:9/api/webhooks/".into(),
+            members_only: false,
+            ..LadderConfig::default()
+        })
+    })
+    .await;
+    let now = now_unix();
+    let (_, ev) = post(&app, "/admin/api/events", &json!({"name": "Cup", "starts_at": now + 3600, "checkin_mins": 30})).await;
+    let id = ev["id"].as_i64().unwrap();
+    for t in [now, now + 10] {
+        series::tick(&app.state, t).await.unwrap();
+    }
+    series::tick(&app.state, now + 1800).await.unwrap();
+    series::tick(&app.state, now + 1810).await.unwrap();
+    let posts: Vec<String> = sqlx::query_scalar("SELECT body FROM ladder_posts ORDER BY id")
+        .fetch_all(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(
+        posts,
+        vec![
+            format!("Cup · Signups open · https://melee.test/events/{id}"),
+            format!("Cup · Check-in open · https://melee.test/events/{id}"),
+        ]
+    );
+
+    let quiet = TestApp::spawn_identity(|_| {}).await;
+    post(&quiet, "/admin/api/events", &json!({"name": "Cup", "starts_at": now + 3600})).await;
+    series::tick(&quiet.state, now + 1800).await.unwrap();
+    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ladder_posts").fetch_one(&quiet.state.db).await.unwrap();
+    assert_eq!(n, 0);
+}
+

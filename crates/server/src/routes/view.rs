@@ -226,6 +226,8 @@ const LINK_CSS: &str = include_str!("../../assets/pages/link.css");
 const PACKS_CSS: &str = include_str!("../../assets/pages/packs.css");
 /// The account page's styles (`/account/`).
 const ACCOUNT_CSS: &str = include_str!("../../assets/pages/account.css");
+/// The organiser page's styles (`/admin/`).
+const ADMIN_CSS: &str = include_str!("../../assets/pages/admin.css");
 
 /// Pages with styles of their own, appended to the shared stylesheet in the page's one
 /// `<style>` block (so its hash pins both).
@@ -236,6 +238,7 @@ const PAGE_CSS: &[(&str, &str)] =
         ("link", LINK_CSS),
         ("packs", PACKS_CSS),
         ("account", ACCOUNT_CSS),
+        ("admin", ADMIN_CSS),
     ];
 
 /// A finished page and the policy that pins its inline blocks.

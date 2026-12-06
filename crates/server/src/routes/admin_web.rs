@@ -1,9 +1,457 @@
-//! Phase 2b routes; filled in by a later task.
+//! The organiser page (`/admin/`) and its API (`/admin/api/...`): every route but the page
+//! itself takes an [`AdminUser`] (the organiser group and a recent second factor), and every
+//! change is written to the audit log with the account as its actor. The work is done by the
+//! same functions as the signed `/v1/admin/...` routes and the ladder's admin routes.
+//!
+//! nginx sends `/admin` to `/admin/` and lets only the organiser group through; the page
+//! (static, like every page) is served to anyone who gets here, and its data only to an
+//! [`AdminUser`]. Without `[identity]` every route here is 404.
 
-use axum::Router;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::response::Response;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sqlx::SqliteConnection;
 
+use super::admin::{self as signed, check_checkin, EventFields};
+use super::{check_schedule, check_text, ApiError, MAX_EVENT_DESCRIPTION_CHARS, MAX_EVENT_NAME_CHARS};
+use crate::audit::{self, Actor};
+use crate::db::{begin_write, now_unix};
+use crate::identity::AdminUser;
+use crate::lifecycle::{self, LifecycleError};
+use crate::series::{self, Cadence, Rule};
 use crate::state::AppState;
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/admin", get(page))
+        .route("/admin/", get(page))
+        .route("/admin/api/series", get(list_series).post(create_series))
+        .route("/admin/api/series/{id}", post(edit_series))
+        .route("/admin/api/series/{id}/pause", post(pause_series))
+        .route("/admin/api/events", get(list_events).post(create_event))
+        .route("/admin/api/events/{id}", post(edit_event))
+        .route("/admin/api/events/{id}/cancel", post(cancel_event))
+        .route("/admin/api/events/{id}/start", post(start_event))
 }
+
+/// `GET /admin`: the organiser page; 404 on a server without sign-in.
+async fn page(State(state): State<AppState>) -> Result<Response, ApiError> {
+    if state.cfg.identity.is_none() {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "no such route"));
+    }
+    Ok(crate::routes::view::page("admin"))
+}
+
+fn bad(msg: impl Into<String>) -> ApiError {
+    ApiError::new(StatusCode::BAD_REQUEST, msg)
+}
+
+pub(super) fn actor(admin: &AdminUser) -> Actor {
+    Actor::from(&admin.0)
+}
+
+/// `"single_elim"` or `"double_elim"`.
+fn format_of(s: &str) -> Result<bracket::Format, ApiError> {
+    lifecycle::format_from_str(s).ok_or_else(|| bad("format must be single_elim or double_elim"))
+}
+
+// ---- series -----------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct SeriesReq {
+    name_pattern: String,
+    format: String,
+    #[serde(default)]
+    best_of: Option<u8>,
+    cadence: String,
+    #[serde(default = "one")]
+    every: i64,
+    #[serde(default)]
+    weekday: Option<i64>,
+    #[serde(default)]
+    monthday: Option<i64>,
+    time_mins: i64,
+    tz: String,
+    #[serde(default = "default_checkin")]
+    checkin_mins: i64,
+    #[serde(default)]
+    description: Option<String>,
+}
+
+fn one() -> i64 {
+    1
+}
+
+fn default_checkin() -> i64 {
+    series::DEFAULT_CHECKIN_MINS
+}
+
+/// A checked series request: the rule, and the description to store.
+struct Checked {
+    rule: Rule,
+    description: Option<String>,
+    format: bracket::Format,
+}
+
+async fn check_series(state: &AppState, req: &SeriesReq) -> Result<Checked, ApiError> {
+    check_text("name_pattern", &req.name_pattern, series::MAX_PATTERN_CHARS)?;
+    if req.name_pattern.trim().is_empty() {
+        return Err(bad("name_pattern must not be empty"));
+    }
+    let format = format_of(&req.format)?;
+    let cadence = Cadence::parse(&req.cadence).ok_or_else(|| bad("cadence must be daily, weekly or monthly"))?;
+    let rule = Rule {
+        cadence,
+        every: req.every,
+        weekday: (cadence == Cadence::Weekly).then_some(req.weekday).flatten(),
+        monthday: (cadence == Cadence::Monthly).then_some(req.monthday).flatten(),
+        time_mins: req.time_mins,
+        tz: req.tz.trim().to_owned(),
+    };
+    rule.validate().map_err(bad)?;
+    check_checkin(Some(req.checkin_mins))?;
+    // The best-of must make a valid ruleset with the site's.
+    signed::event_ruleset(state, None, req.best_of).await?;
+    let description = match &req.description {
+        Some(d) => {
+            check_text("description", d, MAX_EVENT_DESCRIPTION_CHARS)?;
+            (!d.trim().is_empty()).then(|| d.clone())
+        }
+        None => None,
+    };
+    Ok(Checked { rule, description, format })
+}
+
+/// `GET /admin/api/series`: every series, oldest first, each with its open event (`next`).
+async fn list_series(State(state): State<AppState>, _admin: AdminUser) -> Result<Json<Value>, ApiError> {
+    type Row = (i64, String, String, Option<i64>, String, i64, Option<i64>, Option<i64>, i64, String, i64, Option<String>, i64, Option<i64>);
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT id, name_pattern, format, best_of, cadence, every, weekday, monthday, time_mins, tz,
+                checkin_mins, description, next_n, paused_at
+         FROM event_series ORDER BY id",
+    )
+    .fetch_all(&state.db)
+    .await?;
+    let mut out = Vec::with_capacity(rows.len());
+    for r in rows {
+        let next: Option<(i64, String, String, Option<i64>)> = sqlx::query_as(
+            "SELECT id, name, state, starts_at FROM events
+             WHERE series_id = ? AND state IN ('signup', 'running') ORDER BY id DESC LIMIT 1",
+        )
+        .bind(r.0)
+        .fetch_optional(&state.db)
+        .await?;
+        out.push(json!({
+            "id": r.0, "name_pattern": r.1, "format": r.2, "best_of": r.3, "cadence": r.4,
+            "every": r.5, "weekday": r.6, "monthday": r.7, "time_mins": r.8, "tz": r.9,
+            "checkin_mins": r.10, "description": r.11, "next_n": r.12, "paused": r.13.is_some(),
+            "next": next.map(|(id, name, state, starts_at)| json!({
+                "id": id, "name": name, "state": state, "starts_at": starts_at,
+            })),
+        }));
+    }
+    Ok(Json(json!({ "series": out })))
+}
+
+/// `POST /admin/api/series`: a new series; its first event is made at once (signups open).
+/// → `201 {"id", "event"}`.
+async fn create_series(
+    State(state): State<AppState>,
+    admin: AdminUser,
+    Json(req): Json<SeriesReq>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let c = check_series(&state, &req).await?;
+    let now = now_unix();
+    let mut tx = begin_write(&state.db).await?;
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO event_series (name_pattern, format, best_of, cadence, every, weekday, monthday,
+                                   time_mins, tz, checkin_mins, description, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+    )
+    .bind(req.name_pattern.trim())
+    .bind(lifecycle::format_to_str(c.format))
+    .bind(req.best_of.map(i64::from))
+    .bind(c.rule.cadence.as_str())
+    .bind(c.rule.every)
+    .bind(c.rule.weekday)
+    .bind(c.rule.monthday)
+    .bind(c.rule.time_mins)
+    .bind(&c.rule.tz)
+    .bind(req.checkin_mins)
+    .bind(&c.description)
+    .bind(now)
+    .fetch_one(&mut *tx)
+    .await?;
+    audit::record(&mut tx, &actor(&admin), "series.create", Some(&id.to_string()), Some(json!({"name_pattern": req.name_pattern}))).await?;
+    let event = series::make_next(&mut tx, &state, id, now).await?;
+    tx.commit().await?;
+    Ok((StatusCode::CREATED, Json(json!({ "id": id, "event": event }))))
+}
+
+/// `POST /admin/api/series/{id}`: replaces the series' settings (the same body as creating
+/// one). Events already made keep theirs; the next one is made from these.
+async fn edit_series(
+    State(state): State<AppState>,
+    admin: AdminUser,
+    Path(id): Path<i64>,
+    Json(req): Json<SeriesReq>,
+) -> Result<StatusCode, ApiError> {
+    let c = check_series(&state, &req).await?;
+    let mut tx = begin_write(&state.db).await?;
+    let done = sqlx::query(
+        "UPDATE event_series SET name_pattern = ?, format = ?, best_of = ?, cadence = ?, every = ?,
+                weekday = ?, monthday = ?, time_mins = ?, tz = ?, checkin_mins = ?, description = ?
+         WHERE id = ?",
+    )
+    .bind(req.name_pattern.trim())
+    .bind(lifecycle::format_to_str(c.format))
+    .bind(req.best_of.map(i64::from))
+    .bind(c.rule.cadence.as_str())
+    .bind(c.rule.every)
+    .bind(c.rule.weekday)
+    .bind(c.rule.monthday)
+    .bind(c.rule.time_mins)
+    .bind(&c.rule.tz)
+    .bind(req.checkin_mins)
+    .bind(&c.description)
+    .bind(id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if done == 0 {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "no such series"));
+    }
+    audit::record(&mut tx, &actor(&admin), "series.edit", Some(&id.to_string()), Some(json!({"name_pattern": req.name_pattern}))).await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct PauseReq {
+    paused: bool,
+}
+
+/// `POST /admin/api/series/{id}/pause {"paused"}`: a paused series makes no new event (its
+/// open one stays); resuming makes the next one if it has none.
+async fn pause_series(
+    State(state): State<AppState>,
+    admin: AdminUser,
+    Path(id): Path<i64>,
+    Json(req): Json<PauseReq>,
+) -> Result<StatusCode, ApiError> {
+    let now = now_unix();
+    let mut tx = begin_write(&state.db).await?;
+    let done = sqlx::query("UPDATE event_series SET paused_at = CASE WHEN ? THEN COALESCE(paused_at, ?) END WHERE id = ?")
+        .bind(req.paused)
+        .bind(now)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    if done == 0 {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "no such series"));
+    }
+    let action = if req.paused { "series.pause" } else { "series.resume" };
+    audit::record(&mut tx, &actor(&admin), action, Some(&id.to_string()), None).await?;
+    if !req.paused {
+        series::make_next(&mut tx, &state, id, now).await?;
+    }
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ---- events -----------------------------------------------------------------------------
+
+/// How many ended events `GET /admin/api/events` lists.
+const RECENT_EVENTS: i64 = 20;
+
+type EventRow = (i64, String, String, Option<i64>, i64, Option<String>, Option<i64>, Option<i64>, String, String, i64, i64);
+
+fn event_json(r: EventRow) -> Value {
+    let best_of = serde_json::from_str::<Value>(&r.9).ok().and_then(|v| v.get("best_of").cloned());
+    json!({
+        "id": r.0, "name": r.1, "state": r.2, "starts_at": r.3, "created_at": r.4,
+        "description": r.5, "series_id": r.6, "checkin_mins": r.7, "format": r.8,
+        "best_of": best_of, "entrants": r.10, "checked_in": r.11,
+    })
+}
+
+async fn events_where(conn: &mut SqliteConnection, filter: &str, order: &str, limit: i64) -> Result<Vec<Value>, sqlx::Error> {
+    let sql = format!(
+        "SELECT e.id, e.name, e.state, e.starts_at, e.created_at, e.description, e.series_id,
+                e.checkin_mins, e.format, e.ruleset_json,
+                (SELECT COUNT(*) FROM entrants n WHERE n.event_id = e.id),
+                (SELECT COUNT(*) FROM entrants n WHERE n.event_id = e.id AND n.checked_in_at IS NOT NULL)
+         FROM events e WHERE {filter} ORDER BY {order} LIMIT ?"
+    );
+    let rows: Vec<EventRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql)).bind(limit).fetch_all(&mut *conn).await?;
+    Ok(rows.into_iter().map(event_json).collect())
+}
+
+/// `GET /admin/api/events`: `upcoming` (open for sign-up or running, soonest first) and
+/// `recent` (the last ended ones, complete or cancelled, newest first), each with its entrant
+/// and checked-in counts.
+async fn list_events(State(state): State<AppState>, _admin: AdminUser) -> Result<Json<Value>, ApiError> {
+    let mut conn = state.db.acquire().await?;
+    let upcoming = events_where(
+        &mut conn,
+        "e.state IN ('signup', 'running')",
+        "COALESCE(e.starts_at, e.created_at), e.id",
+        1000,
+    )
+    .await?;
+    let recent = events_where(
+        &mut conn,
+        "e.state IN ('complete', 'cancelled')",
+        "e.id DESC",
+        RECENT_EVENTS,
+    )
+    .await?;
+    Ok(Json(json!({ "upcoming": upcoming, "recent": recent, "now": now_unix() })))
+}
+
+#[derive(Deserialize)]
+struct EventReq {
+    name: String,
+    #[serde(default = "single_elim")]
+    format: String,
+    #[serde(default)]
+    best_of: Option<u8>,
+    starts_at: i64,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default = "default_checkin")]
+    checkin_mins: i64,
+}
+
+fn single_elim() -> String {
+    "single_elim".into()
+}
+
+/// `POST /admin/api/events`: a one-off event, open for sign-up at once, with check-in.
+/// → `201` and the event's summary.
+async fn create_event(
+    State(state): State<AppState>,
+    admin: AdminUser,
+    Json(req): Json<EventReq>,
+) -> Result<(StatusCode, Json<proto::EventSummary>), ApiError> {
+    let created = signed::new_event(
+        &state,
+        &actor(&admin),
+        EventFields {
+            name: req.name,
+            format: format_of(&req.format)?,
+            ruleset: None,
+            best_of: req.best_of,
+            starts_at: Some(req.starts_at),
+            description: req.description,
+            checkin_mins: Some(req.checkin_mins),
+        },
+    )
+    .await?;
+    Ok((StatusCode::CREATED, Json(created)))
+}
+
+#[derive(Deserialize)]
+struct EventEditReq {
+    name: String,
+    starts_at: Option<i64>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    checkin_mins: Option<i64>,
+}
+
+/// `POST /admin/api/events/{id}`: name, start, description and check-in window of an event
+/// that has not started. A new start announces check-in again when it opens.
+async fn edit_event(
+    State(state): State<AppState>,
+    admin: AdminUser,
+    Path(id): Path<i64>,
+    Json(req): Json<EventEditReq>,
+) -> Result<StatusCode, ApiError> {
+    check_text("name", &req.name, MAX_EVENT_NAME_CHARS)?;
+    if req.name.trim().is_empty() {
+        return Err(bad("name must not be empty"));
+    }
+    check_checkin(req.checkin_mins)?;
+    let description = check_schedule(req.starts_at, req.description)?;
+    let mut tx = begin_write(&state.db).await?;
+    let row: Option<(String, Option<i64>, Option<i64>)> =
+        sqlx::query_as("SELECT state, starts_at, checkin_mins FROM events WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some((st, old_start, old_checkin)) = row else {
+        return Err(LifecycleError::NoSuchEvent.into());
+    };
+    if st != "signup" {
+        return Err(LifecycleError::AlreadyStarted.into());
+    }
+    // An event with check-in keeps it: its start is what closes check-in.
+    let checkin = req.checkin_mins.or(old_checkin);
+    if checkin.is_some() && req.starts_at.is_none() {
+        return Err(bad("starts_at is needed for check-in"));
+    }
+    let moved = old_start != req.starts_at || old_checkin != checkin;
+    sqlx::query(
+        "UPDATE events SET name = ?, starts_at = ?, description = ?, checkin_mins = ?,
+                checkin_posted_at = CASE WHEN ? THEN NULL ELSE checkin_posted_at END
+         WHERE id = ?",
+    )
+    .bind(req.name.trim())
+    .bind(req.starts_at)
+    .bind(&description)
+    .bind(checkin)
+    .bind(moved)
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+    audit::record(
+        &mut tx,
+        &actor(&admin),
+        "event.edit",
+        Some(&id.to_string()),
+        Some(json!({"name": req.name, "starts_at": req.starts_at, "checkin_mins": checkin})),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /admin/api/events/{id}/cancel`: an event still open for sign-up is cancelled (its
+/// series, if any, makes the next one). 409 once it has started.
+async fn cancel_event(
+    State(state): State<AppState>,
+    admin: AdminUser,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ApiError> {
+    let mut tx = begin_write(&state.db).await?;
+    let st: Option<String> = sqlx::query_scalar("SELECT state FROM events WHERE id = ?")
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    match st.as_deref() {
+        None => return Err(LifecycleError::NoSuchEvent.into()),
+        Some("signup") => {}
+        Some(_) => return Err(LifecycleError::AlreadyStarted.into()),
+    }
+    series::cancel_on(&mut tx, &actor(&admin), id).await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /admin/api/events/{id}/start`: as `POST /v1/admin/events/{id}/start` (check-in
+/// closes first when it has opened).
+async fn start_event(
+    State(state): State<AppState>,
+    admin: AdminUser,
+    Path(id): Path<i64>,
+) -> Result<Json<proto::EventView>, ApiError> {
+    signed::start_as(&state, &actor(&admin), id).await.map(Json)
+}
+

@@ -1,1 +1,15 @@
-<main id="main"></main>
+<p class="notice error" id="status" role="status" hidden></p>
+<main id="main" class="ld adm" aria-busy="true">
+  <div class="ld-head adm-head">
+    <div class="ld-title">
+      <div class="t-label">Admin</div>
+      <div class="ld-name"><span class="ld-num ld-big" id="adm-name">Events</span></div>
+    </div>
+    <div class="adm-gate" id="adm-gate" hidden>
+      <a class="btn btn-accent" id="adm-signin" href="/oauth2/sign_in?rd=/admin/">Sign in</a>
+      <a class="btn" id="adm-mfa" href="/admin/" hidden>MFA</a>
+    </div>
+  </div>
+  <nav class="ld-filter adm-tabs" id="adm-tabs" aria-label="Admin"></nav>
+  <div id="adm-body"></div>
+</main>

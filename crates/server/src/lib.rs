@@ -41,6 +41,8 @@ pub mod resim;
 pub mod results;
 pub mod review;
 pub mod routes;
+pub mod rules;
+pub mod series;
 pub mod state;
 #[cfg(feature = "testkit")]
 pub mod testkit;
@@ -134,6 +136,9 @@ pub async fn build_app(cfg: Config, resim: Arc<dyn Resim>) -> anyhow::Result<(Ro
         state.tasks.add(worker.abort_handle());
     }
     ladder::start(&state);
+    let st = state.clone();
+    let series = tokio::spawn(series::run(st));
+    state.tasks.add(series.abort_handle());
     packs::start(&state);
     if state.cfg.ladder.is_some() {
         let model = state.cfg.recaps.model_path.as_deref().and_then(|path| {

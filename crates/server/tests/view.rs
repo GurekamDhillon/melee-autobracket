@@ -969,7 +969,8 @@ async fn documented_routes_exist() {
         tables, 8,
         "section 4 and sections 8.1 to 8.7 each have a route table"
     );
-    let app = TestApp::spawn(|_| {}).await;
+    // With sign-in configured, so the web routes (8.x) answer 401 rather than not existing.
+    let app = TestApp::spawn_identity(|_| {}).await;
     let client = reqwest::Client::new();
     // Rows of section 4's table, counted exactly; the section 8.x tables grow with their tasks.
     let mut section_4 = 0;
@@ -1101,7 +1102,7 @@ async fn every_page_assembles_and_uses_new_tokens() {
         for gone in REMOVED_CLASSES {
             assert!(!tokens.iter().any(|t| t == gone), "{name}: asks for the removed class {gone:?}");
         }
-        if ["account", "admin", "privacy", "terms"].contains(name) {
+        if ["account", "privacy", "terms"].contains(name) {
             continue; // placeholders, unrouted: an empty <main>
         }
         // The recap and Moonwalk draw their own title rows.
@@ -1552,6 +1553,18 @@ async fn recap_band_is_the_viewers_quartile() {
     assert_eq!(recap_api(&app, &share).await["band"], 3);
     sqlx::query("UPDATE ladder_ratings SET rating = 1000 WHERE account_id = ?").bind(viewer).execute(db).await.unwrap();
     assert_eq!(recap_api(&app, &share).await["band"], 0);
+}
+
+/// The organiser page carries labels and numbers only.
+#[test]
+fn admin_page_has_no_prose() {
+    #[path = "common/copy_rule.rs"]
+    mod copy_rule;
+    let (_, page) = autobracket_server::routes::assembled_pages()
+        .into_iter()
+        .find(|(name, _)| *name == "admin")
+        .expect("the admin page");
+    assert_eq!(copy_rule::prose_in(&page), Vec::<String>::new());
 }
 
 /// The structural prose guard covers the model tabs' strings: the recap page still carries

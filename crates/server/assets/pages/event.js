@@ -471,7 +471,10 @@
       a.href = "/oauth2/sign_in?rd=" + encodeURIComponent(location.pathname);
       go.append(a);
     } else if (me.entered) {
-      go.append(el("span", "ev-in", "Signed up"), withdrawButton());
+      go.append(el("span", "ev-in", "Signed up"));
+      const ci = checkinControl(me);
+      if (ci) go.append(ci);
+      go.append(withdrawButton());
     } else {
       const btn = el("button", "btn btn-accent", "Sign up ▸");
       btn.type = "button";
@@ -503,6 +506,44 @@
       go.append(btn, why);
     }
     b.replaceChildren(go);
+  }
+
+  // Check-in (an event with a check-in window, `me.checkin`): before it opens, its opening
+  // time; while open, Check in ▸ (or Checked in once done). Entrants who have not checked in
+  // when it closes are dropped before the bracket is drawn.
+  function checkinControl(me) {
+    const w = me.checkin;
+    if (!w || typeof w.opens_at !== "number") return null;
+    if (me.checked_in) return el("span", "ld-chip ok ev-checked", "Checked in");
+    const now = Date.now() / 1000;
+    if (now < w.opens_at) return el("span", "ld-chip ev-checkin-at", "Check-in " + AB.shortWhen(w.opens_at));
+    if (now >= w.closes_at) return null;
+    const box = el("span", "ev-checkin");
+    const btn = el("button", "btn btn-accent", "Check in ▸");
+    btn.type = "button";
+    const why = el("span", "ev-why");
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      signupBusy = true;
+      const res = await fetch("/v1/events/" + eventId + "/checkin", {
+        method: "POST",
+        headers: { "x-ab-csrf": "1", accept: "application/json" },
+      }).catch(() => null);
+      signupBusy = false;
+      let code = "";
+      if (res && !res.ok) {
+        try { code = (await res.json()).code || ""; } catch (_) { /* not JSON */ }
+      }
+      if (res && res.ok) {
+        drawnKey = "";
+        refresh();
+        return;
+      }
+      why.textContent = { not_open: "Closed", not_entered: "Not entered", no_player: "No player" }[code] || "Error " + (res ? res.status : "");
+      btn.disabled = false;
+    });
+    box.append(btn, why);
+    return box;
   }
 
   // Withdraw ▸ takes two clicks: the first arms it as Confirm withdraw ▸ for a few seconds, and

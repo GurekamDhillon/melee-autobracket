@@ -1,0 +1,50 @@
+/* ---- the organiser page (/admin/): the title row, a tab strip, then dense panels of tables and
+   forms. Built from the shared parts (ld-panel, ld-table, ld-filter, field, select, btn-sm,
+   status, ld-chip, empty); only the layout between them is here, on the role tokens. ---- */
+[data-page="admin"] header.top { display: none; }
+.adm-head { align-items: center; }
+.adm-gate { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+.adm-tabs { display: flex; width: fit-content; max-width: 100%; margin-top: var(--sp-5); overflow-x: auto; }
+.adm-tabs button { flex: none; }
+.adm-stack { display: grid; gap: var(--sp-5); margin-top: var(--sp-5); }
+.adm-panel { padding: var(--sp-4) var(--sp-5); }
+.adm-panel-head { align-items: center; flex-wrap: wrap; gap: var(--sp-2) var(--sp-3); }
+.adm-panel-head .t-label { font-size: var(--size-meta); color: var(--color-text); }
+.adm-tools { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-left: auto; }
+.adm-sub { margin-top: var(--sp-5); }
+.adm-sub > .t-label { display: block; margin-bottom: var(--sp-1); }
+.adm-table td { white-space: nowrap; }
+.adm-table td:first-child { white-space: normal; min-width: calc(var(--sp-7) * 2); }
+.adm-cell { display: inline-flex; flex-direction: column; gap: var(--sp-1); }
+.adm-cell .ld-chip { width: fit-content; }
+.adm-row-acts { display: flex; justify-content: flex-end; gap: var(--sp-2); }
+.adm-danger.armed { border-color: var(--color-danger); color: var(--color-danger); }
+.adm-err { margin: 0 0 0 var(--sp-2); vertical-align: middle; }
+.adm-empty { min-height: 0; margin-top: var(--sp-3); padding: var(--sp-4); }
+.adm-empty .ld-num { font-size: var(--size-body); }
+.adm-mono { font: var(--type-meta); font-variant-ligatures: none; }
+.adm-links { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+
+/* forms: labelled controls in a grid that is one column on a phone */
+.adm-form {
+  margin-top: var(--sp-4);
+  padding: var(--sp-4);
+  background: var(--color-surface-sunk);
+  border: var(--edge) solid var(--color-rule);
+  border-radius: var(--radius-lg);
+}
+.adm-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(calc(var(--sp-7) * 4), 1fr)); gap: var(--sp-3) var(--sp-4); }
+.adm-f { display: grid; gap: var(--sp-1); align-content: start; min-width: 0; }
+.adm-f.wide { grid-column: 1 / -1; }
+.adm-f[hidden] { display: none; }
+.adm-f .field { width: 100%; }
+.adm-f .pick-box, .adm-f select { display: block; width: 100%; max-width: none; }
+.adm-f select { height: var(--control-h); background: var(--color-surface-sunk); border-color: var(--color-outline-input); }
+.adm-acts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin-top: var(--sp-4); }
+.adm-inline { display: flex; flex-wrap: wrap; align-items: end; gap: var(--sp-3); }
+.adm-inline .adm-f { flex: 1 1 calc(var(--sp-7) * 4); }
+
+@media (max-width: 599px) {
+  .adm-panel { padding: var(--sp-3); }
+  .adm-table td, .adm-table th { padding: var(--sp-2); }
+}
