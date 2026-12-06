@@ -213,6 +213,11 @@ pub struct EventView {
     pub ruleset: Ruleset,
     /// Tags in seed order.
     pub tags: Vec<String>,
+    /// The web account each entrant (by seed, as `tags`) belongs to: the account that owns the
+    /// entrant's player, so the site links a bracket name to its ladder row by account, never
+    /// by comparing names. Null for a player no account owns, or an anonymised account.
+    #[serde(default)]
+    pub accounts: Vec<Option<i64>>,
     pub bracket: Option<bracket::Bracket>,
     /// `(set_id, wins)`.
     pub scores: Vec<(u32, [u8; 2])>,
@@ -305,6 +310,9 @@ pub struct Placing {
     /// 1-based.
     pub place: u32,
     pub tag: String,
+    /// The account that owns the player (see [`EventView::accounts`]), if any.
+    #[serde(default)]
+    pub account_id: Option<i64>,
 }
 
 /// A complete event and its placings (`GET /v1/history`).

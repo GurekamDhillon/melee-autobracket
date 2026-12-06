@@ -55,9 +55,10 @@
 
   // ---- live now: every bracket set being played, as a broadcast card ---------------------------
 
-  // A tag's ladder player (for the portrait and the card), when the names match.
+  // Ladder rows by account id (for the portrait and the card): an entrant reaches its row
+  // through the account it signed up with, never by its name.
   let ladderBy = new Map();
-  const ladderOf = (tag) => ladderBy.get(String(tag).toLowerCase()) || null;
+  const ladderOfAccount = (id) => (id == null ? null : ladderBy.get(id) || null);
 
   async function drawLive(events, live) {
     const streamed = new Set((Array.isArray(live) ? live : []).filter((g) => !g.ended).map((g) => g.event_id + "/" + g.set_id));
@@ -66,7 +67,7 @@
       const view = await maybe("/v1/events/" + ev.id);
       if (!view) continue;
       const bestOf = (view.ruleset && view.ruleset.best_of) || 3;
-      for (const line of liveSetLines(view)) cards.push(bracketLive(ev, line, bestOf, streamed.has(ev.id + "/" + line.id), ladderOf));
+      for (const line of liveSetLines(view)) cards.push(bracketLive(ev, line, bestOf, streamed.has(ev.id + "/" + line.id), AB.entrantLadder(view, ladderBy)));
     }
     $("sc-lives").replaceChildren(...cards);
     $("sc-live").hidden = !cards.length;
@@ -155,7 +156,7 @@
     pt.append(meta, el("h3", "pt-name", ev.name));
     const body = el("div", "pt-body");
     const champ = (item.placings || []).find((p) => p.place === 1);
-    const p = champ ? ladderOf(champ.tag) : null;
+    const p = champ ? ladderOfAccount(champ.account_id) : null;
     if (p) {
       const holder = el("div", "pt-card");
       const host = el("div");
@@ -194,8 +195,7 @@
   Promise.all([getJson("/v1/events"), maybe("/ladder/api/leaderboard"), maybe("/v1/history"), maybe("/v1/live")]).then(
     async ([list, board, history, live]) => {
       const events = Array.isArray(list) ? list : [];
-      const players = board && Array.isArray(board.players) ? board.players : [];
-      ladderBy = new Map(players.map((p) => [String(p.name).toLowerCase(), p]));
+      ladderBy = AB.ladderRows(board);
       if (board && board.season) {
         $("sc-season").replaceChildren(el("i", null, board.season));
         $("sc-season").hidden = false;

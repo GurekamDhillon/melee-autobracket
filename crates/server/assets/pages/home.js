@@ -87,7 +87,7 @@
       const view = await maybe("/v1/events/" + ev.id);
       if (!view) continue;
       const bestOf = (view.ruleset && view.ruleset.best_of) || 3;
-      for (const line of liveSetLines(view)) running.push({ ev, line, bestOf, streamed: streamed.has(ev.id + "/" + line.id) });
+      for (const line of liveSetLines(view)) running.push({ ev, view, line, bestOf, streamed: streamed.has(ev.id + "/" + line.id) });
     }
     const ladderLive = board && Array.isArray(board.live) ? board.live : [];
     // The latest finished bracket, with its view (the final's score).
@@ -102,10 +102,11 @@
     };
   }
 
-  // A tag's ladder row (portrait, rating), when the names match.
+  // A placing's ladder row (portrait, rating) by the account its player belongs to, never by
+  // its name (`account_id` on `/v1/history` placings).
   function ladderOf(board) {
-    const by = new Map((board && Array.isArray(board.players) ? board.players : []).map((p) => [String(p.name).toLowerCase(), p]));
-    return (tag) => by.get(String(tag).toLowerCase()) || null;
+    const by = AB.ladderRows(board);
+    return (placing) => (placing && placing.account_id != null ? by.get(placing.account_id) || null : null);
   }
 
   function formatOf(d, id) {
@@ -137,7 +138,7 @@
 
   function liveOf(d, item, mini) {
     return item.ev
-      ? AB.bracketLive(item.ev, item.line, item.bestOf, item.streamed, ladderOf(d.board), { mini })
+      ? AB.bracketLive(item.ev, item.line, item.bestOf, item.streamed, AB.entrantLadder(item.view, AB.ladderRows(d.board)), { mini })
       : AB.ladderLive(item, { mini });
   }
 
@@ -232,7 +233,7 @@
     top.setAttribute("aria-label", "Top 3");
     for (const p of placings(d.last)) {
       const li = el("li");
-      const row = who(p.tag);
+      const row = who(p);
       li.append(el("span", "p", String(p.place)));
       const icon = row ? stockOf(row.main) : null;
       li.append(icon || el("span"));
@@ -248,7 +249,7 @@
   function duo(d, cls, ncls) {
     const ev = d.last.summary;
     const champ = placings(d.last).find((p) => p.place === 1);
-    const row = champ ? ladderOf(d.board)(champ.tag) : null;
+    const row = champ ? ladderOf(d.board)(champ) : null;
     const box = el("div", cls + " duo");
     const pic = row ? cssOf(row.main) : null;
     if (pic) box.append(pic);
@@ -364,7 +365,7 @@
     h.append(link(ev.name, eventHref(ev.id)));
     const top = placings(d.last);
     const champ = top.find((p) => p.place === 1);
-    const row = champ ? who(champ.tag) : null;
+    const row = champ ? who(champ) : null;
     const box = el("div", "cv-champ");
     if (row && d.board) {
       const host = el("div");
@@ -388,7 +389,7 @@
     const pod = el("nav", "cv-pod");
     pod.setAttribute("aria-label", "Top 3");
     for (const p of top) {
-      const r = who(p.tag);
+      const r = who(p);
       const a = link("", playerHref(p.tag));
       const ch = el("span", "ch");
       if (r && Array.isArray(r.main)) {

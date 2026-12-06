@@ -833,7 +833,7 @@ const AB = (function () {
   }
 
   // A bracket set being played (`liveSetLines`), its players' portraits from their ladder rows
-  // when the tags match (`ladderOf`), linked to the live view when its game is streamed, else to
+  // (`ladderOf`, by the entrants' accounts: `entrantLadder`), linked to the live view when its game is streamed, else to
   // the set on the bracket.
   function bracketLive(ev, line, bestOf, streamed, ladderOf, opts) {
     const side = (tag) => {
@@ -925,7 +925,25 @@ const AB = (function () {
     return () => clearInterval(timer);
   }
 
+  // Bracket names to ladder rows by account, never by name: `ladderRows(board)` maps account
+  // ids to the leaderboard's rows; `entrantLadder(view, rows)` gives a function from one of the
+  // event's tags to its entrant's row (the view's `accounts` run beside its `tags`), or null.
+  function ladderRows(board) {
+    const rows = board && Array.isArray(board.players) ? board.players : [];
+    return new Map(rows.map((p) => [p.account_id, p]));
+  }
+  function entrantLadder(view, rows) {
+    const tags = (view && view.tags) || [];
+    const accounts = (view && view.accounts) || [];
+    const by = new Map(tags.map((t, i) => [t, accounts[i]]));
+    return (tag) => {
+      const id = by.get(tag);
+      return id == null ? null : rows.get(id) || null;
+    };
+  }
+
   return {
+    ladderRows, entrantLadder,
     el, icon, getJson, setNotice,
     STATE_LABEL, ROUND_NAMES, roundName, ordinal,
     slotEntrant, doneWinner, isHidden, sideRounds, liveSetLines,

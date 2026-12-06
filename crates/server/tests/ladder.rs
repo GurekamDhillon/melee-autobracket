@@ -334,6 +334,84 @@ async fn cards_carry_the_best_event_finish_and_the_foil_for_a_win() {
     assert_eq!((&row["best_finish"]["place"], &row["achievement"]), (&json!(1), &json!(true)));
 }
 
+/// A bracket entrant reaches its ladder row (stock icon, podium card, medal) through the account
+/// that owns its player, never by its name: the event view's `accounts` and the history's
+/// placings carry the account; a look-alike tag of no account links to nobody, and a removed
+/// user's account is withheld.
+#[tokio::test]
+async fn event_entrants_link_to_ladder_players_by_account() {
+    let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(base_ladder())).await;
+    let (_, a, b) = paired(&app).await;
+    // "Cy" is no account's player, but a ladder account goes by "Cy" (its Discord name): the old
+    // name match took the one for the other.
+    sqlx::query("INSERT INTO discord_profiles (discord_id, username, global_name, updated_at) VALUES ('333', 'cy', 'Cy', 1)")
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO accounts (sub, discord_id, created_at, last_seen_at) VALUES ('sub-3', '333', 1, 1)")
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    for (key, tag, acct) in [("k-a", "Ava", Some(a)), ("k-b", "Bo", Some(b)), ("k-c", "Cy", None), ("k-d", "Di", None)] {
+        sqlx::query("INSERT INTO players (key, tag, created_at, account_id) VALUES (?, ?, 1, ?)")
+            .bind(key)
+            .bind(tag)
+            .bind(acct)
+            .execute(&app.state.db)
+            .await
+            .unwrap();
+    }
+    let mut br = bracket::build(bracket::Format::SingleElim, 4).unwrap();
+    while let Some(&set) = br.ready_sets().first() {
+        let id = |i: usize| match br.sets[set as usize].slots[i] {
+            bracket::Slot::Entrant(e) => e,
+            _ => u32::MAX,
+        };
+        br.report(set, u8::from(id(1) < id(0))).unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO events (id, name, format, ruleset_json, state, bracket_json, created_at)
+         VALUES (1, 'Cup', 'single_elim', '{}', 'complete', ?, ?)",
+    )
+    .bind(serde_json::to_string(&br).unwrap())
+    .bind(now_unix() + 1)
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+    for (seed, key) in ["k-c", "k-a", "k-b", "k-d"].iter().enumerate() {
+        sqlx::query("INSERT INTO entrants (event_id, player_key, seed, engine_build) VALUES (1, ?, ?, 'x')")
+            .bind(key)
+            .bind(seed as i64)
+            .execute(&app.state.db)
+            .await
+            .unwrap();
+    }
+    let view = get_json(&app, "/v1/events/1").await;
+    assert_eq!(view["tags"], json!(["Cy", "Ava", "Bo", "Di"]));
+    assert_eq!(view["accounts"], json!([null, a, b, null]));
+    let history = get_json(&app, "/v1/history").await;
+    let placings = &history[0]["placings"];
+    let of = |tag: &str| placings.as_array().unwrap().iter().find(|p| p["tag"] == tag).unwrap()["account_id"].clone();
+    assert_eq!((of("Cy"), of("Ava"), of("Bo")), (Value::Null, json!(a), json!(b)));
+    // Medals follow the account too: Ava (second) wears silver, Bo (third) bronze.
+    let pa = get_json(&app, &format!("/ladder/api/players/{a}")).await;
+    assert_eq!(pa["best_finish"]["place"], 2, "{pa}");
+
+    // A removed user's account is withheld from the bracket's pages.
+    let sub: String = sqlx::query_scalar("SELECT sub FROM accounts WHERE id = ?").bind(b).fetch_one(&app.state.db).await.unwrap();
+    sqlx::query("INSERT INTO account_tombstones (sub_sha256, removed_at) VALUES (?, 1)")
+        .bind(autobracket_server::identity::sha256_hex(&sub))
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(get_json(&app, "/v1/events/1").await["accounts"], json!([null, a, null, null]));
+
+    // The pages key ladder rows by account, never by a lower-cased name.
+    for (name, html) in autobracket_server::routes::assembled_pages() {
+        assert!(!html.contains("String(p.name).toLowerCase(), p]"), "{name} keys ladder rows by name");
+    }
+}
+
 #[tokio::test]
 async fn disagreeing_streams_hold_the_set_for_an_organiser() {
     let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(base_ladder())).await;

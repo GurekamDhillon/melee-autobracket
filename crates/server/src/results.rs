@@ -26,6 +26,10 @@ use crate::routes::ApiError;
 pub struct LoadedEvent {
     pub summary: EventSummary,
     pub tags: Vec<String>,
+    /// The account owning each entrant's player, by seed as `tags` ([`EventView::accounts`]).
+    ///
+    /// [`EventView::accounts`]: proto::EventView::accounts
+    pub accounts: Vec<Option<i64>>,
     pub bracket: Option<Bracket>,
     pub scores: HashMap<u32, [u8; 2]>,
 }
@@ -84,8 +88,8 @@ async fn load_matching(
     .bind(limit)
     .fetch_all(&mut *tx)
     .await?;
-    let entrants: Vec<(i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT n.event_id, p.tag FROM entrants n JOIN players p ON p.key = n.player_key
+    let entrants: Vec<(i64, String, Option<i64>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT n.event_id, p.tag, p.account_id FROM entrants n JOIN players p ON p.key = n.player_key
          WHERE n.event_id IN ({chosen}) ORDER BY n.event_id, n.seed"
     )))
     .bind(limit)
@@ -98,11 +102,15 @@ async fn load_matching(
     .bind(limit)
     .fetch_all(&mut *tx)
     .await?;
+    let owners: Vec<i64> = entrants.iter().filter_map(|e| e.2).collect();
+    let hidden = crate::anonymise::anonymised_among(&mut tx, &owners).await?;
     tx.commit().await?;
 
-    let mut tags_by_event: HashMap<i64, Vec<String>> = HashMap::new();
-    for (event_id, tag) in entrants {
-        tags_by_event.entry(event_id).or_default().push(tag);
+    let mut tags_by_event: HashMap<i64, (Vec<String>, Vec<Option<i64>>)> = HashMap::new();
+    for (event_id, tag, account) in entrants {
+        let e = tags_by_event.entry(event_id).or_default();
+        e.0.push(tag);
+        e.1.push(account.filter(|a| !hidden.contains(a)));
     }
     let mut scores_by_event: HashMap<i64, HashMap<u32, [u8; 2]>> = HashMap::new();
     for (event_id, set_id, w0, w1) in sets {
@@ -123,7 +131,7 @@ async fn load_matching(
                         })
                     })
                     .transpose()?;
-                let tags = tags_by_event.remove(&id).unwrap_or_default();
+                let (tags, accounts) = tags_by_event.remove(&id).unwrap_or_default();
                 Ok(LoadedEvent {
                     summary: EventSummary {
                         id,
@@ -135,6 +143,7 @@ async fn load_matching(
                         created_at,
                     },
                     tags,
+                    accounts,
                     bracket,
                     scores: scores_by_event.remove(&id).unwrap_or_default(),
                 })
@@ -156,9 +165,11 @@ pub fn placings(ev: &LoadedEvent) -> Vec<Placing> {
     let mut out: Vec<Placing> = places
         .iter()
         .zip(&ev.tags)
-        .map(|(&place, tag)| Placing {
+        .enumerate()
+        .map(|(seed, (&place, tag))| Placing {
             place,
             tag: tag.clone(),
+            account_id: ev.accounts.get(seed).copied().flatten(),
         })
         .collect();
     // Stable, so entrants of one place stay in seed order.
@@ -345,6 +356,7 @@ mod tests {
                 created_at: 0,
             },
             tags: tags.iter().map(|t| (*t).to_owned()).collect(),
+            accounts: vec![None; tags.len()],
             bracket: Some(bracket),
             scores: scores.iter().copied().collect(),
         }

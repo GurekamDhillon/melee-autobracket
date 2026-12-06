@@ -40,7 +40,7 @@ pub fn achievement(best: Option<&Finish>, season_champion: bool) -> bool {
 
 /// Best event finishes this season (complete events that started, else were created, at or
 /// after the season's start), top [`MEDAL_PLACES`] only, by account: the best place, then the
-/// newest event. Accounts own at most one player, so a tag maps to one account.
+/// newest event. An entrant counts for the account that owns its player (never by name).
 pub async fn season_finishes(
     db: &SqlitePool,
     conn: &mut SqliteConnection,
@@ -50,11 +50,6 @@ pub async fn season_finishes(
         .bind(season)
         .fetch_one(&mut *conn)
         .await?;
-    let owners: Vec<(String, i64)> =
-        sqlx::query_as("SELECT tag, account_id FROM players WHERE account_id IS NOT NULL")
-            .fetch_all(&mut *conn)
-            .await?;
-    let owner: HashMap<String, i64> = owners.into_iter().collect();
     let mut best: HashMap<i64, Finish> = HashMap::new();
     // Newest first, so on an equal place the newest event stays.
     for ev in load_complete_since(db, started).await? {
@@ -62,7 +57,7 @@ pub async fn season_finishes(
             if p.place > MEDAL_PLACES {
                 continue;
             }
-            let Some(&account) = owner.get(&p.tag) else { continue };
+            let Some(account) = p.account_id else { continue };
             let better = best.get(&account).is_none_or(|b| p.place < b.place);
             if better {
                 best.insert(

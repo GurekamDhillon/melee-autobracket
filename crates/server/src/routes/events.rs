@@ -259,13 +259,18 @@ pub(super) async fn event_view(db: &SqlitePool, id: i64) -> Result<EventView, Ap
     let ruleset: Ruleset = serde_json::from_str(&ruleset_json)
         .map_err(|e| ApiError::internal(format_args!("event {id} ruleset_json: {e}")))?;
 
-    let tags: Vec<String> = sqlx::query_scalar(
-        "SELECT p.tag FROM entrants n JOIN players p ON p.key = n.player_key
+    let entered: Vec<(String, Option<i64>)> = sqlx::query_as(
+        "SELECT p.tag, p.account_id FROM entrants n JOIN players p ON p.key = n.player_key
          WHERE n.event_id = ? ORDER BY n.seed",
     )
     .bind(id)
     .fetch_all(&mut *tx)
     .await?;
+    let owners: Vec<i64> = entered.iter().filter_map(|e| e.1).collect();
+    let hidden = crate::anonymise::anonymised_among(&mut tx, &owners).await?;
+    let accounts: Vec<Option<i64>> =
+        entered.iter().map(|e| e.1.filter(|a| !hidden.contains(a))).collect();
+    let tags: Vec<String> = entered.into_iter().map(|e| e.0).collect();
 
     let bracket = match load_bracket_on(&mut tx, id).await {
         Ok(b) => Some(b),
@@ -310,6 +315,7 @@ pub(super) async fn event_view(db: &SqlitePool, id: i64) -> Result<EventView, Ap
         )?,
         ruleset,
         tags,
+        accounts,
         bracket,
         scores,
         decided_by,

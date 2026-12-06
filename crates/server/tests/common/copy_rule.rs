@@ -58,7 +58,7 @@ pub const LABELS: &[&str] = &[
     // the event page's withdraw, two clicks (owner OK 2026-12-05)
     "Withdraw ▸",
     "Confirm withdraw ▸",
-    // the landing's match day and poster: section heads and doors (pending owner OK)
+    // the landing's match day and poster: section heads and doors (owner OK 2026-12-05)
     "Top of the ladder",
     "Join queue",
     "Sets today",

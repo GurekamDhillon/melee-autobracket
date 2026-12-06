@@ -383,8 +383,11 @@
 
   // ---- the hero, the entrants and the podium ----------------------------------
 
-  // Ladder players by lower-cased name: a tag's main (its stock icon) and its card.
+  // Ladder rows by account id (`AB.ladderRows`): an entrant's main (its stock icon) and its
+  // card, reached through the account the entrant signed up with, never by its name.
   let ladderBy = new Map();
+  // The shown event's tag -> ladder row (`AB.entrantLadder`).
+  let ladderOfTag = () => null;
   // This event's placings once it is complete (/v1/history).
   let placings = null;
 
@@ -421,7 +424,7 @@
   function renderEntrants(tags, playing) {
     const items = tags.map((tag, i) => {
       const li = el("li", "ev-ent" + (playing.has(tag) ? " live" : ""));
-      const p = ladderBy.get(String(tag).toLowerCase());
+      const p = ladderOfTag(tag);
       const icon = p ? AB.art(p.main, "stock") : null;
       const pic = el("span", "ev-ico");
       if (icon) {
@@ -581,7 +584,7 @@
       while (used.has(place) && place < 3) place++;
       used.add(place);
       const slot = el("li", "slot s" + place);
-      const p = ladderBy.get(String(f.tag).toLowerCase());
+      const p = f.account_id == null ? null : ladderBy.get(f.account_id) || null;
       if (p) {
         const host = el("div");
         AB.tradingCard(host, Object.assign({}, p, { season: ladderSeason.name, season_no: ladderSeason.no }), {
@@ -637,6 +640,7 @@
   function renderView(view) {
     const sum = view.summary;
     const tags = view.tags || [];
+    ladderOfTag = AB.entrantLadder(view, ladderBy);
     const tagOf = (n) => (typeof tags[n] === "string" ? tags[n] : "Entrant " + (n + 1));
     $("title").textContent = sum.name;
     document.title = sum.name + " · melee.rs";
@@ -693,7 +697,7 @@
       state === "complete" ? getJson("/v1/history").catch(() => null) : null,
     ]);
     if (board && Array.isArray(board.players)) {
-      ladderBy = new Map(board.players.map((p) => [String(p.name).toLowerCase(), p]));
+      ladderBy = AB.ladderRows(board);
       ladderSeason = { name: board.season, no: board.season_no };
     }
     const mine = (Array.isArray(history) ? history : []).find((h) => h.summary && h.summary.id === eventId);
