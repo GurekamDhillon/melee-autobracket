@@ -398,32 +398,52 @@ async fn event_page_unknown_or_bad_id_is_json() {
     }
 }
 
-/// The landing page sends `#N` bookmarks to `/events/N`; signed out it is the pitch (the three
-/// things the site does, the latest set, QUEUE and three tiles), signed in the hub (your last
-/// set, live sets, the top five, the brackets). No empty-state sentence: a label and a dash.
+/// The landing page sends `#N` bookmarks to `/events/N`; with something live it is match day (the
+/// live sets, the doors, the next bracket on the split-flap board, the latest set and result, the
+/// top three as cards, the movers), with nothing live the poster (the latest result as the cover,
+/// then the doors, the next bracket, the ladder and the movers). No empty-state sentence: a label
+/// and a dash.
 #[tokio::test]
 async fn home_page_has_its_sections() {
     let app = TestApp::spawn(|_| {}).await;
     let body = fetch(&app, "/").await.text().await.unwrap();
     for needle in [
         r#"location.replace("/events/" +"#,
-        r#"id="home-out""#,
-        r#"id="home-in""#,
+        r#"id="hm-a""#,
+        r#"id="hm-b""#,
         "/ladder/api/me",
         "/ladder/api/leaderboard",
-        "\"Last set\"",
-        "\"Live now\"",
-        "\"Ladder · top 5\"",
-        "\"Next bracket\"",
-        ">Ladder<",
-        ">Brackets<",
-        ">Recaps<",
-        "\"QUEUE\"",
-        "\"Recap ▸\"",
+        "/v1/home?since=",
+        ">Live now<",
+        ">Next<",
+        ">Latest<",
+        ">Top of the ladder<",
+        ">Movers<",
+        "\"Join queue\"",
+        "\"Sign up\"",
+        "\"Champion\"",
+        "\"Grand final\"",
+        "AB.bracketLive(",
+        "AB.ladderLive(",
+        "AB.flapBoard(",
+        "AB.countdown(",
+        "AB.tradingCard(",
     ] {
         assert!(body.contains(needle), "the landing page has {needle:?}");
     }
     assert!(!body.contains("No events yet"), "no empty-state sentence");
+}
+
+/// `/v1/home`: the sets finished since the page's midnight, the day's movers with their places
+/// now and before, and each event's format.
+#[tokio::test]
+async fn home_json_has_its_numbers() {
+    let app = TestApp::spawn(|_| {}).await;
+    let event = app.create_event(Format::SingleElim).await;
+    let body: serde_json::Value = fetch(&app, "/v1/home").await.json().await.unwrap();
+    assert!(body["movers"].as_array().unwrap().is_empty(), "{body}");
+    assert_eq!(body["formats"][event.to_string()], "single_elim", "{body}");
+    assert!(body["sets_since"].is_null(), "no ladder: {body}");
 }
 
 /// The "A vs B · round · score" line comes from one shared helper: both pages that list live
@@ -461,7 +481,6 @@ async fn reduced_motion_removes_every_hover_lift() {
     for selector in [
         ".set:hover",
         ".nav a:hover",
-        "a.ld-tile:hover",
         ".layout button:hover",
         ".jump:hover",
         "option:hover",
@@ -895,8 +914,8 @@ async fn final_review_page_fixes() {
         !home.contains("document.title"),
         "the landing keeps the shell's title"
     );
-    let live_card = home.split("function liveCard").nth(1).unwrap();
-    let live_card = live_card.split("function liveCount").next().unwrap();
+    let live_card = home.split("function bracketLive").nth(1).unwrap();
+    let live_card = live_card.split("function ratingDelta").next().unwrap();
     assert!(live_card.contains(r##"eventHref(ev.id) + "#set-" + line.id"##));
     assert!(live_card.contains(r#""/live/" + key"#));
 

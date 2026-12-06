@@ -740,6 +740,191 @@ const AB = (function () {
     return bc;
   }
 
+  // ---- the live card: a set being played now (the ladder's, and a bracket's) ----------------
+  // Both portraits past the cut, "Live" with the set's name and round on top, the games won with
+  // the game being played between them, the name plates, the set's games as pips and its link.
+  // `opts.mini`: the small card (a rail beside a big one).
+  function lvSide(main, fallback, cls) {
+    const side = el("div", "bc-side " + cls);
+    side.append(el("span", "bc-type", main ? charName(main[0]) : fallback));
+    const pic = art(main, "css", "bc-pic");
+    if (pic) {
+      pic.alt = "";
+      pic.addEventListener("error", () => {
+        pic.remove();
+        side.classList.remove("bc-art");
+      });
+      side.classList.add("bc-art");
+      side.prepend(pic);
+    }
+    return side;
+  }
+
+  function lvPlate(name, href, main, rating, cls, lead) {
+    const plate = el("div", "bc-plate " + cls + (lead ? " lv-lead" : ""));
+    const tag = anchor("", href, "tag");
+    tag.append(el("i", null, name));
+    plate.append(tag);
+    if (main) {
+      const sub = el("div", "sub");
+      const w = el("span", "bc-un");
+      const icon = art(main, "stock", "bc-stock");
+      if (icon) {
+        icon.addEventListener("error", () => icon.remove());
+        w.append(icon);
+      }
+      w.append(charName(main[0]));
+      sub.append(w);
+      if (typeof rating === "number") sub.append(el("span", "num", String(Math.round(rating))));
+      plate.append(sub);
+    }
+    return plate;
+  }
+
+  // `c`: { a, b: {name, href, main, rating}, wins: [a, b], bestOf, live: the top tag's words
+  // after "Live", round (or null), go: [label, href], words: the card's aria-label }.
+  function liveCard(c, opts) {
+    const o = opts || {};
+    const [wa, wb] = c.wins;
+    const now = wa + wb + 1;
+    const bc = el("article", "bc lv" + (o.mini ? " bc-mini" : ""));
+    if (c.words) bc.setAttribute("aria-label", c.words);
+    const mainOf = (p) => (Array.isArray(p.main) ? p.main : null);
+    bc.append(lvSide(mainOf(c.a), c.a.name, "bc-w"), lvSide(mainOf(c.b), c.b.name, "bc-l"), el("div", "bc-cut"));
+    const stage = el("div", "bc-stage");
+    const top = el("div", "bc-top");
+    const tag = el("span", "lv-tag");
+    const tin = el("i");
+    tin.append(el("b", "lv-dot"), "Live ", el("em", c.liveNum ? "num" : null, c.live));
+    tag.append(tin);
+    top.append(tag);
+    if (c.round && !o.mini) {
+      const rd = el("span", "lv-rd");
+      rd.append(el("i", null, c.round));
+      top.append(rd);
+    }
+    const score = el("div", "bc-score");
+    score.setAttribute("role", "img");
+    score.setAttribute("aria-label", c.a.name + " " + wa + "–" + wb + " " + c.b.name);
+    score.append(el("b", wa > wb ? "w" : "l", String(wa)), el("span", "lv-now num", "G" + now),
+      el("b", wb > wa ? "w" : "l", String(wb)));
+    stage.append(top, score,
+      lvPlate(c.a.name, c.a.href, mainOf(c.a), o.mini ? null : c.a.rating, "bc-pw", wa > wb),
+      lvPlate(c.b.name, c.b.href, mainOf(c.b), o.mini ? null : c.b.rating, "bc-pl", wb > wa));
+    bc.append(stage);
+    const strip = el("div", "bc-games");
+    const pips = el("ol", "lv-pips");
+    // Every game the set can last: played, being played, to come.
+    for (let g = 1; g <= c.bestOf; g++) pips.append(el("li", g < now ? "done" : g === now ? "now" : null, "G" + g));
+    const go = el("div", "bc-go");
+    go.append(anchor(c.go[0], c.go[1], "btn btn-accent"));
+    strip.append(pips, go);
+    bc.append(strip);
+    return bc;
+  }
+
+  // A ladder set being played (`/ladder/api/leaderboard`'s `live`).
+  function ladderLive(s, opts) {
+    const side = (p) => ({ name: p.name, href: "/ladder/players/" + encodeURIComponent(p.account_id), main: p.main });
+    return liveCard({
+      a: side(s.a), b: side(s.b), wins: s.wins, bestOf: s.best_of, live: "#" + s.id, liveNum: true,
+      go: ["Set ▸", "/ladder/sets/" + encodeURIComponent(s.id)],
+    }, opts);
+  }
+
+  // A bracket set being played (`liveSetLines`), its players' portraits from their ladder rows
+  // when the tags match (`ladderOf`), linked to the live view when its game is streamed, else to
+  // the set on the bracket.
+  function bracketLive(ev, line, bestOf, streamed, ladderOf, opts) {
+    const side = (tag) => {
+      const p = ladderOf(tag);
+      return { name: tag, href: playerHref(tag), main: p && p.main, rating: p ? p.rating : null };
+    };
+    const key = ev.id + "/" + line.id;
+    return liveCard({
+      a: side(line.a), b: side(line.b), wins: line.score, bestOf, live: ev.name, round: line.round,
+      words: ev.name + " · " + line.words,
+      go: streamed ? ["Watch ▸", "/live/" + key] : ["Bracket ▸", eventHref(ev.id) + "#set-" + line.id],
+    }, opts);
+  }
+
+  // A rating change with its arrow: ▲ up (the accent), ▼ down.
+  function ratingDelta(d) {
+    const n = Math.round(d);
+    const span = el("span", "lad-dl " + (n > 0 ? "up" : n < 0 ? "dn" : "eq"));
+    span.append(el("b"), signed(n));
+    return span;
+  }
+
+  // ---- the split-flap board (the schedule's next bracket, the landing's next) -----------------
+  const FLAP_POOL = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+  function flapTile(ch) {
+    const t = el("span", "fl" + (ch === " " ? " sp" : ""));
+    t.setAttribute("aria-hidden", "true");
+    const b = el("b");
+    t.append(b);
+    return [t, b];
+  }
+  function flapTo(t, b, ch) {
+    if (b.textContent === ch) return;
+    b.textContent = ch;
+    if (!still()) {
+      t.classList.remove("flip");
+      void t.offsetWidth;
+      t.classList.add("flip");
+    }
+  }
+  // A fixed board: `text` riffles once into place.
+  function flapBoard(host, text) {
+    host.setAttribute("role", "img");
+    host.setAttribute("aria-label", text);
+    host.replaceChildren();
+    [...text.toUpperCase()].forEach((ch, i) => {
+      const [t, b] = flapTile(ch);
+      host.append(t);
+      if (ch === " ") return;
+      if (still()) {
+        b.textContent = ch;
+        return;
+      }
+      const n = 4 + i + Math.floor(Math.random() * 5);
+      let k = 0;
+      const step = () => {
+        k++;
+        flapTo(t, b, k >= n ? ch : FLAP_POOL[Math.floor(Math.random() * FLAP_POOL.length)]);
+        if (k < n) setTimeout(step, 60);
+      };
+      setTimeout(step, 150);
+    });
+  }
+  // Counts `cd` down to `target` (unix seconds) each second: two flaps in each `.flaps[data-k]`
+  // (d, h, m, s), or the number as text in each `[data-p]`. Returns the stop.
+  function countdown(cd, target) {
+    const units = {};
+    for (const host of cd.querySelectorAll(".flaps[data-k]")) {
+      host.replaceChildren();
+      units[host.dataset.k] = [0, 1].map(() => {
+        const [t, b] = flapTile("0");
+        b.textContent = "0";
+        host.append(t);
+        return [t, b];
+      });
+    }
+    const plain = [...cd.querySelectorAll("[data-p]")];
+    const two = (n) => String(Math.min(99, n)).padStart(2, "0");
+    function tick() {
+      const s = Math.max(0, Math.floor(target - Date.now() / 1000));
+      const v = { d: Math.floor(s / 86400), h: Math.floor((s % 86400) / 3600), m: Math.floor((s % 3600) / 60), s: s % 60 };
+      for (const k in units) units[k].forEach(([t, b], i) => flapTo(t, b, two(v[k])[i]));
+      for (const p of plain) p.textContent = two(v[p.dataset.p]);
+      cd.classList.toggle("soon", s < 3600);
+      cd.setAttribute("aria-label", "Starts in " + v.d + ":" + two(v.h) + ":" + two(v.m));
+    }
+    tick();
+    const timer = setInterval(tick, 1000);
+    return () => clearInterval(timer);
+  }
+
   return {
     el, icon, getJson, setNotice,
     STATE_LABEL, ROUND_NAMES, roundName, ordinal,
@@ -750,6 +935,7 @@ const AB = (function () {
     ART, art, artCredit, creditIfArt,
     signed, stat, errorLabel, shortWhen,
     TIERS, tierOf, tradingCard, broadcast, bcStocks,
+    liveCard, ladderLive, bracketLive, ratingDelta, flapBoard, countdown, still,
   };
 })();
 AB.markNav();

@@ -38,26 +38,39 @@ pub const LABELS: &[&str] = &[
     "Sec",
     "History ▸",
     "Starts in",
-    // the schedule's calendar toggle, its status chip and the posters' label (pending owner OK)
+    // the schedule's calendar toggle, its status chip and the posters' label (owner OK 2026-12-05)
     "Week",
     "Month",
     "View",
     "Sign-ups",
     "Champion",
-    // the event page's podium medal label and its section heads (pending owner OK)
+    // the event page's podium medal label and its section heads (owner OK 2026-12-05)
     "Place",
     "Entrants",
     "Bracket",
-    // the event page's website sign-up, replacing the client's commands (pending owner OK)
+    // the event page's website sign-up, replacing the client's commands (owner OK 2026-12-05)
     "Sign up ▸",
     "Sign in ▸",
     "Signed up",
     "No player",
     "Closed",
     "Full",
-    // the event page's withdraw, two clicks (pending owner OK)
+    // the event page's withdraw, two clicks (owner OK 2026-12-05)
     "Withdraw ▸",
     "Confirm withdraw ▸",
+    // the landing's match day and poster: section heads and doors (pending owner OK)
+    "Top of the ladder",
+    "Join queue",
+    "Sets today",
+    "Grand final",
+    "Single elim",
+    "Double elim",
+    "Format",
+    "Movers",
+    "Latest",
+    "Schedule ▸",
+    "Results ▸",
+    "Sign up",
     // the ladder's rankings column (owner OK 2026-12-05)
     "Last 5",
     // names

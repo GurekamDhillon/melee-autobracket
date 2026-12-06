@@ -985,6 +985,9 @@ async fn seed(state: &AppState) -> i64 {
     }
     for (n, (name, st, start, entrants)) in DEMO_SCHEDULE.iter().enumerate() {
         let id = (DEMO_EVENTS.len() + n) as i64 + 1;
+        // FLOW_DEMO_QUIET=1: nothing live (the running bracket is finished), for the landing's
+        // quiet state.
+        let st = if *st == "running" && std::env::var_os("FLOW_DEMO_QUIET").is_some() { "complete" } else { st };
         seed_event_as(state, id, name, entrants, now + start, st).await;
     }
 

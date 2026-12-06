@@ -15,6 +15,7 @@ mod account;
 mod admin;
 mod admin_web;
 mod events;
+mod home;
 pub(crate) mod hooks;
 mod links;
 mod live;
@@ -36,6 +37,7 @@ pub use view::{assembled_overlays, assembled_pages};
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/", get(view::home))
+        .route("/v1/home", get(home::home))
         .route("/events/{id}", get(view::event))
         .route("/stream", get(view::stream))
         .route("/schedule", get(view::schedule))

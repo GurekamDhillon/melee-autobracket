@@ -29,14 +29,6 @@
     return a;
   }
 
-  // A rating change with its arrow: ▲ up (the accent), ▼ down.
-  function delta(d) {
-    const n = Math.round(d);
-    const span = el("span", "lad-dl " + (n > 0 ? "up" : n < 0 ? "dn" : "eq"));
-    span.append(el("b"), signed(n));
-    return span;
-  }
-
   // The last five sets as slanted W/L chips, oldest first; empty slots when fewer.
   function chips(form) {
     const last = (form || "").slice(-5).split("").filter((c) => c === "W" || c === "L");
@@ -49,79 +41,9 @@
 
   // ---- live: every set being played now ------------------------------------------------------
 
-  function lvSide(p, cls) {
-    const side = el("div", "bc-side " + cls);
-    const name = Array.isArray(p.main) ? charName(p.main[0]) : null;
-    side.append(el("span", "bc-type", name || p.name));
-    const pic = art(p.main, "css", "bc-pic");
-    if (pic) {
-      pic.alt = "";
-      pic.addEventListener("error", () => {
-        pic.remove();
-        side.classList.remove("bc-art");
-      });
-      side.classList.add("bc-art");
-      side.prepend(pic);
-    }
-    return side;
-  }
-
-  function lvPlate(p, cls, lead) {
-    const plate = el("div", "bc-plate " + cls + (lead ? " lv-lead" : ""));
-    const tag = playerLink(p, "", "tag");
-    tag.append(el("i", null, p.name));
-    plate.append(tag);
-    if (Array.isArray(p.main)) {
-      const sub = el("div", "sub");
-      const w = el("span", "bc-un");
-      const icon = art(p.main, "stock", "bc-stock");
-      if (icon) {
-        icon.addEventListener("error", () => icon.remove());
-        w.append(icon);
-      }
-      w.append(charName(p.main[0]));
-      sub.append(w);
-      plate.append(sub);
-    }
-    return plate;
-  }
-
-  function liveCard(s) {
-    const [wa, wb] = s.wins;
-    const now = wa + wb + 1;
-    const bc = el("article", "bc lv");
-    bc.append(lvSide(s.a, "bc-w"), lvSide(s.b, "bc-l"), el("div", "bc-cut"));
-    const stage = el("div", "bc-stage");
-    const top = el("div", "bc-top");
-    const tag = el("span", "lv-tag");
-    const tin = el("i");
-    tin.append(el("b", "lv-dot"), "Live ", el("em", "num", "#" + s.id));
-    tag.append(tin);
-    top.append(tag);
-    const score = el("div", "bc-score");
-    score.setAttribute("role", "img");
-    score.setAttribute("aria-label", s.a.name + " " + wa + dash + wb + " " + s.b.name);
-    score.append(el("b", wa > wb ? "w" : "l", String(wa)), el("span", "lv-now num", "G" + now),
-      el("b", wb > wa ? "w" : "l", String(wb)));
-    stage.append(top, score, lvPlate(s.a, "bc-pw", wa > wb), lvPlate(s.b, "bc-pl", wb > wa));
-    bc.append(stage);
-    const strip = el("div", "bc-games");
-    const pips = el("ol", "lv-pips");
-    // Every game the set can last: played, being played, to come.
-    for (let g = 1; g <= s.best_of; g++) pips.append(el("li", g < now ? "done" : g === now ? "now" : null, "G" + g));
-    strip.append(pips);
-    const go = el("div", "bc-go");
-    const a = el("a", "btn btn-accent", "Set ▸");
-    a.href = "/ladder/sets/" + encodeURIComponent(s.id);
-    go.append(a);
-    strip.append(go);
-    bc.append(strip);
-    return bc;
-  }
-
   function drawLive(live) {
     const list = $("lv-list");
-    list.replaceChildren(...live.map(liveCard));
+    list.replaceChildren(...live.map((s) => AB.ladderLive(s)));
     list.hidden = !live.length;
   }
 
@@ -174,7 +96,7 @@
     wl.append(el("small", null, "RD " + Math.round(p.rd)));
     const rt = el("span", "rw-rt");
     rt.append(el("b", null, String(Math.round(p.rating))));
-    if (typeof p.delta === "number") rt.append(delta(p.delta));
+    if (typeof p.delta === "number") rt.append(AB.ratingDelta(p.delta));
     li.append(strip, el("span", "rw-rk", String(p.rank)), stock, who, wl, chips(p.form), rt);
     return li;
   }

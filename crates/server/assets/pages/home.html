@@ -1,44 +1,54 @@
 <p class="notice" id="status" role="status" hidden></p>
 <main id="main" class="ld home" aria-busy="true">
-  <div id="home-out" class="home-out" hidden>
-    <section class="ld-hero" aria-labelledby="hero-big">
-      <div class="ld-hero-text">
-        <div class="t-label" id="hero-where">melee.rs</div>
-        <h2 class="ld-num ld-hero-big" id="hero-big"><span>Ladder</span><span>Brackets</span><span>Recaps</span></h2>
-        <div class="ld-actions" id="hero-actions"></div>
-      </div>
-      <div class="ld-box ld-hero-card" id="hero-card"></div>
-    </section>
-    <ol class="ld-steps" aria-label="Steps">
-      <li><span class="t-label">1</span><span class="ld-num">Queue</span></li>
-      <li><span class="t-label">2</span><span class="ld-num">Slippi</span></li>
-      <li><span class="t-label">3</span><span class="ld-num">Rating · Recap</span></li>
-    </ol>
-    <nav class="ld-tiles" id="tiles" aria-label="Now"></nav>
-  </div>
-  <div id="home-in" class="home-in" hidden>
-    <div class="ld-strip" id="last-set" hidden></div>
-    <div class="ld-head">
-      <div class="ld-title">
-        <div class="t-label">Live now</div>
-        <div class="ld-name"><span class="ld-num ld-big" id="live-count">–</span><span class="ld-num ld-vs" id="live-unit">Sets</span></div>
-      </div>
-      <dl class="ld-stats" id="hub-stats"></dl>
+  <div id="hm-a" class="hm-a" hidden>
+    <div class="a-top">
+      <div class="a-onair"><span class="a-count" id="a-count"><span id="a-count-n">–</span></span><h2 class="a-h">Live now</h2></div>
+      <dl class="a-stats" id="a-stats"></dl>
     </div>
-    <div class="ld-stage" id="hub-stage">
-      <section class="ld-panel" aria-label="Live now">
-        <div class="ld-live-grid" id="live-grid"></div>
+    <section class="a-live" id="a-live" aria-label="Live now">
+      <div class="a-hero bc-host" id="a-hero"></div>
+      <div class="a-rail" id="a-rail" hidden>
+        <h3><span id="a-rail-k"></span><span id="a-rail-n"></span></h3>
+        <div class="a-rail-track bc-host" id="a-rail-track"></div>
+      </div>
+    </section>
+    <nav class="doors a-doors" id="a-doors" aria-label="Play"></nav>
+    <div class="a-mid">
+      <section aria-labelledby="a-next">
+        <div class="sec-h"><h2 id="a-next">Next</h2><a href="/schedule">Schedule ▸</a></div>
+        <div class="a-next" id="a-next-box"></div>
       </section>
-      <aside class="ld-side" id="hub-side" aria-label="Summary"></aside>
+      <section aria-labelledby="a-last">
+        <div class="sec-h"><h2 id="a-last">Latest</h2><a href="/history">Results ▸</a></div>
+        <div class="a-last bc-host" id="a-last-box"></div>
+      </section>
     </div>
-    <section class="ld-box ld-below" aria-labelledby="brackets-label">
-      <div class="ld-panel-head"><span class="t-label" id="brackets-label">Brackets</span><a class="ld-go" href="/schedule">All ▸</a></div>
-      <div class="ld-scroll">
-        <table class="ld-table">
-          <thead><tr><th>Event</th><th>Status</th><th class="r">Entrants</th><th class="wide">Start</th><th></th></tr></thead>
-          <tbody id="brackets"></tbody>
-        </table>
-      </div>
-    </section>
+    <div class="a-hot">
+      <section aria-labelledby="a-top">
+        <div class="sec-h"><h2 id="a-top">Top of the ladder</h2><a href="/ladder">Ladder ▸</a></div>
+        <div class="fan" id="a-fan"></div>
+      </section>
+      <section aria-labelledby="a-mov">
+        <div class="sec-h"><h2 id="a-mov">Movers</h2><span class="t-label">24 h</span></div>
+        <ol class="lad-rows hm-rows" id="a-movers"></ol>
+      </section>
+    </div>
+  </div>
+  <div id="hm-b" class="hm-b" hidden>
+    <article class="cover paper" id="b-cover" aria-labelledby="b-ev" hidden></article>
+    <div class="b-row">
+      <article class="nx paper" id="b-next" aria-labelledby="b-nx"></article>
+      <nav class="doors b-doors" id="b-doors" aria-label="Play"></nav>
+    </div>
+    <div class="b-row">
+      <section class="chart paper" aria-labelledby="b-ch">
+        <h2 id="b-ch">Ladder <small id="b-season"></small></h2>
+        <ol class="ch-rows" id="b-chart"></ol>
+      </section>
+      <section class="mv" aria-labelledby="b-mv">
+        <h2 id="b-mv">Movers <small>24 h</small></h2>
+        <ol id="b-movers"></ol>
+      </section>
+    </div>
   </div>
 </main>
