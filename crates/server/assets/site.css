@@ -2159,6 +2159,8 @@ img.tc-pic { position: absolute; left: 50%; top: -2%; width: 96%; height: auto; 
 .ev-signup .btn:disabled { opacity: 0.45; cursor: not-allowed; }
 .ev-in { display: inline-flex; align-items: center; height: 46px; padding: 0 18px; border: 1px solid var(--c-accent); border-radius: 8px; color: var(--c-accent); font: 600 15px var(--f-sans); }
 .ev-why { color: var(--c-text-2); font-size: 14px; }
+.ev-withdraw { display: inline-flex; align-items: center; gap: 10px 14px; }
+.ev-signup .ev-out.armed { border-color: var(--danger); color: var(--danger); }
 .ev .ld-toolbar { margin-bottom: 14px; }
 /* the bracket, broadcast: slanted round tags, square sets, the live set in coral */
 .ev .round-head { border-bottom: 1px solid var(--c-line); }

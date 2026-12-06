@@ -55,6 +55,9 @@ pub const LABELS: &[&str] = &[
     "No player",
     "Closed",
     "Full",
+    // the event page's withdraw, two clicks (pending owner OK)
+    "Withdraw ▸",
+    "Confirm withdraw ▸",
     // the ladder's rankings column (owner OK 2026-12-05)
     "Last 5",
     // names

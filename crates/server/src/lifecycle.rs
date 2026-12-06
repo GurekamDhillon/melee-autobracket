@@ -117,6 +117,28 @@ pub async fn start_event(st: &AppState, event_id: i64) -> Result<(), LifecycleEr
 /// The stored bracket of a started event, read on its own connection: only for a read that
 /// needs nothing else to be consistent with it (inside a transaction use
 /// [`load_bracket_on`]).
+/// Takes the entrant `key` (seeded `seed`) out of `event_id` before its bracket is drawn: the
+/// entrants seeded after them move up one seed, so the seeds stay contiguous. The caller has
+/// checked the event is still open for sign-up, in the same transaction.
+pub(crate) async fn remove_entrant_on(
+    conn: &mut SqliteConnection,
+    event_id: i64,
+    key: &str,
+    seed: i64,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM entrants WHERE event_id = ? AND player_key = ?")
+        .bind(event_id)
+        .bind(key)
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query("UPDATE entrants SET seed = seed - 1 WHERE event_id = ? AND seed > ?")
+        .bind(event_id)
+        .bind(seed)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
 pub async fn load_bracket(db: &SqlitePool, event_id: i64) -> Result<Bracket, LifecycleError> {
     let mut conn = db.acquire().await?;
     read_bracket(&mut conn, event_id).await

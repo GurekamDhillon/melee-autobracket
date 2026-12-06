@@ -148,16 +148,7 @@ pub async fn remove_entrant(
     .await?;
     let (key, seed) =
         entrant.ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "no such entrant"))?;
-    sqlx::query("DELETE FROM entrants WHERE event_id = ? AND player_key = ?")
-        .bind(event)
-        .bind(&key)
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("UPDATE entrants SET seed = seed - 1 WHERE event_id = ? AND seed > ?")
-        .bind(event)
-        .bind(seed)
-        .execute(&mut *tx)
-        .await?;
+    lifecycle::remove_entrant_on(&mut tx, event, &key, seed).await?;
     tx.commit().await?;
     tracing::info!(
         event,

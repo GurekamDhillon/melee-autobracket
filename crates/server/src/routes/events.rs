@@ -12,7 +12,7 @@ use crate::accounts::account_player;
 use crate::auth::Player;
 use crate::db::begin_write;
 use crate::identity::WebUser;
-use crate::lifecycle::{load_bracket_on, LifecycleError, MAX_ENTRANTS};
+use crate::lifecycle::{load_bracket_on, remove_entrant_on, LifecycleError, MAX_ENTRANTS};
 use crate::logging::label;
 use crate::state::AppState;
 
@@ -202,6 +202,44 @@ pub async fn web_signup(
     tx.commit().await?;
     tracing::info!(event = id, tag = %label(&tag), seed = count, "signed up on the website");
     Ok(StatusCode::CREATED)
+}
+
+/// `DELETE /v1/events/{id}/signup`: the signed-in account withdraws its player from a bracket
+/// still open for sign-up; the entrants after them move up one seed, as an organiser's removal
+/// does. Refusals carry a `code`: `no_player`, `not_open` (drawn or started) or `not_entered`.
+pub async fn web_withdraw(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    user: WebUser,
+) -> Result<StatusCode, ApiError> {
+    let mut tx = begin_write(&state.db).await?;
+    let Some((key, tag)) = account_player(&mut tx, user.account_id).await? else {
+        return Err(ApiError::coded(StatusCode::CONFLICT, "no_player", "the account has no player yet"));
+    };
+    let event_state: Option<String> = sqlx::query_scalar("SELECT state FROM events WHERE id = ?")
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    match event_state.as_deref() {
+        None => return Err(LifecycleError::NoSuchEvent.into()),
+        Some("signup") => {}
+        Some(_) => {
+            return Err(ApiError::coded(StatusCode::CONFLICT, "not_open", "event is not open for sign-up"))
+        }
+    }
+    let seed: Option<i64> =
+        sqlx::query_scalar("SELECT seed FROM entrants WHERE event_id = ? AND player_key = ?")
+            .bind(id)
+            .bind(&key)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some(seed) = seed else {
+        return Err(ApiError::coded(StatusCode::CONFLICT, "not_entered", "not entered"));
+    };
+    remove_entrant_on(&mut tx, id, &key, seed).await?;
+    tx.commit().await?;
+    tracing::info!(event = id, tag = %label(&tag), seed, "withdrew on the website");
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// The full view of one event; 404 if it does not exist. Read in one transaction, so the

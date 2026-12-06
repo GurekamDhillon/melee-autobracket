@@ -109,6 +109,18 @@
     board($("sf-ent"), String(next.entrants || 0));
     $("sf-go").replaceChildren(link("Enter ▸", eventHref(next.id) + "#ev-client", "btn btn-accent"), link("Bracket ▸", eventHref(next.id), "btn"));
     $("sf").hidden = false;
+    drawEntered(next);
+  }
+
+  // Signed in and already entered: Enter ▸ reads Signed up (the event page withdraws); after a
+  // withdrawal it is Enter ▸ again.
+  async function drawEntered(next) {
+    const me = await maybe("/v1/events/" + next.id + "/signup");
+    if (!me || !me.entered) return;
+    const go = $("sf-go").firstChild;
+    if (!go) return;
+    go.textContent = "Signed up";
+    go.classList.remove("btn-accent");
   }
 
   // ---- live now: every bracket set being played, as a broadcast card ---------------------------

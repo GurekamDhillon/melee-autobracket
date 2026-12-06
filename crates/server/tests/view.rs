@@ -544,7 +544,8 @@ async fn event_facts_are_labels() {
 }
 
 /// Players never run a command line: the event page signs up on the website (Sign up when
-/// signed in, Sign in when not), and no page names the client's commands.
+/// signed in, Sign in when not, Withdraw once signed up), and no page names the client's
+/// commands.
 #[tokio::test]
 async fn entering_is_a_website_button_not_a_command() {
     let app = TestApp::spawn(|_| {}).await;
@@ -552,9 +553,19 @@ async fn entering_is_a_website_button_not_a_command() {
     let id = app.create_event(Format::SingleElim).await;
     let event_path = format!("/events/{id}");
     let event = fetch(&app, &event_path).await.text().await.unwrap();
-    for needle in ["\"Sign up ▸\"", "\"Sign in ▸\"", "\"/signup\"", "\"x-ab-csrf\""] {
+    for needle in [
+        "\"Sign up ▸\"",
+        "\"Sign in ▸\"",
+        "\"/signup\"",
+        "\"x-ab-csrf\"",
+        // signed up: withdraw takes a second click, never a browser dialog
+        "\"Withdraw ▸\"",
+        "\"Confirm withdraw ▸\"",
+        "method: \"DELETE\"",
+    ] {
         assert!(event.contains(needle), "{event_path} has {needle:?}");
     }
+    assert!(!event.contains("confirm("), "no browser dialog");
     for path in ["/", "/schedule", &event_path, "/ladder", "/ladder/queue", "/players"] {
         let body = fetch(&app, path).await.text().await.unwrap();
         assert!(!body.contains("autobracket-client"), "{path}");

@@ -442,8 +442,8 @@
     AB.creditIfArt($("main"));
   }
 
-  // Before the bracket is drawn: Sign up on the website (signed in) or Sign in (signed out).
-  // `/v1/events/{id}/signup` answers `{signed_in, entered, player}`.
+  // Before the bracket is drawn: Sign up on the website (signed in) or Sign in (signed out);
+  // once signed up, Withdraw ▸. `/v1/events/{id}/signup` answers `{signed_in, entered, player}`.
   let signupBusy = false;
   async function renderSignup(show) {
     const b = $("ev-client");
@@ -461,7 +461,7 @@
       a.href = "/oauth2/sign_in?rd=" + encodeURIComponent(location.pathname);
       go.append(a);
     } else if (me.entered) {
-      go.append(el("span", "ev-in", "Signed up"));
+      go.append(el("span", "ev-in", "Signed up"), withdrawButton());
     } else {
       const btn = el("button", "btn btn-accent", "Sign up ▸");
       btn.type = "button";
@@ -493,6 +493,59 @@
       go.append(btn, why);
     }
     b.replaceChildren(go);
+  }
+
+  // Withdraw ▸ takes two clicks: the first arms it as Confirm withdraw ▸ for a few seconds, and
+  // a second click only counts once it has been armed a moment (no double-click withdraws).
+  const ARM_MS = 4000;
+  const ARM_SETTLE_MS = 500;
+  function withdrawButton() {
+    const btn = el("button", "btn ev-out", "Withdraw ▸");
+    btn.type = "button";
+    const why = el("span", "ev-why");
+    let armedAt = 0;
+    let disarm = null;
+    const reset = () => {
+      clearTimeout(disarm);
+      armedAt = 0;
+      signupBusy = false;
+      btn.textContent = "Withdraw ▸";
+      btn.classList.remove("armed");
+    };
+    btn.addEventListener("click", async () => {
+      if (!armedAt) {
+        armedAt = Date.now();
+        // Armed: the poll leaves the control as it is until it is confirmed or lapses.
+        signupBusy = true;
+        btn.textContent = "Confirm withdraw ▸";
+        btn.classList.add("armed");
+        why.textContent = "";
+        disarm = setTimeout(reset, ARM_MS);
+        return;
+      }
+      if (Date.now() - armedAt < ARM_SETTLE_MS) return;
+      clearTimeout(disarm);
+      btn.disabled = true;
+      const res = await fetch("/v1/events/" + eventId + "/signup", {
+        method: "DELETE",
+        headers: { "x-ab-csrf": "1", accept: "application/json" },
+      }).catch(() => null);
+      let code = "";
+      if (res && !res.ok) {
+        try { code = (await res.json()).code || ""; } catch (_) { /* not JSON */ }
+      }
+      reset();
+      btn.disabled = false;
+      if (res && (res.ok || code === "not_entered")) {
+        drawnKey = "";
+        refresh();
+        return;
+      }
+      why.textContent = { not_open: "Closed", no_player: "No player" }[code] || "Error " + (res ? res.status : "");
+    });
+    const box = el("span", "ev-withdraw");
+    box.append(btn, why);
+    return box;
   }
 
   // A podium place without a ladder card: the name on a plate.

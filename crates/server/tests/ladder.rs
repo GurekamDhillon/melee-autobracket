@@ -529,6 +529,82 @@ async fn website_sign_up_enters_the_accounts_player() {
     assert!(view.to_string().contains("Ava"), "{view}");
 }
 
+/// A signed-up player withdraws from the website while sign-ups are open: the entry goes, the
+/// count drops, the seeds stay contiguous and they can sign up again. Once the bracket is
+/// drawn a withdrawal is refused; signed out or without the CSRF header it is refused too.
+#[tokio::test]
+async fn website_withdraw_removes_the_entry_while_signups_are_open() {
+    let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(base_ladder())).await;
+    let a = sign_in(&app, "sub-a", "1001").await;
+    let b = sign_in(&app, "sub-b", "1002").await;
+    sqlx::query(
+        "INSERT INTO events (id, name, format, ruleset_json, state, created_at) VALUES (1, 'Cup', 'single_elim', '{}', 'signup', 1)",
+    )
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+    for (key, tag, account) in [("k-a", "Ava", a), ("k-b", "Bo", b)] {
+        sqlx::query("INSERT INTO players (key, tag, created_at, account_id) VALUES (?, ?, 1, ?)")
+            .bind(key)
+            .bind(tag)
+            .bind(account)
+            .execute(&app.state.db)
+            .await
+            .unwrap();
+    }
+    let call = |method: reqwest::Method, sub: &'static str, omit: &'static [&'static str]| {
+        let app = &app;
+        async move {
+            let res = app
+                .web(&TestWeb::player(sub))
+                .request(method, "/v1/events/1/signup", omit)
+                .send()
+                .await
+                .unwrap();
+            let status = res.status().as_u16();
+            let code = res.json::<Value>().await.ok().and_then(|v| v["code"].as_str().map(str::to_owned));
+            (status, code)
+        }
+    };
+    let entrants = || async {
+        let view: Value = get_json(&app, "/v1/events/1").await;
+        view["summary"]["entrants"].as_u64().unwrap()
+    };
+    let seeds = || async {
+        sqlx::query_as::<_, (String, i64)>("SELECT player_key, seed FROM entrants WHERE event_id = 1 ORDER BY seed")
+            .fetch_all(&app.state.db)
+            .await
+            .unwrap()
+    };
+    use reqwest::Method;
+    assert_eq!(call(Method::POST, "sub-a", &[]).await, (201, None));
+    assert_eq!(call(Method::POST, "sub-b", &[]).await, (201, None));
+    assert_eq!(entrants().await, 2);
+
+    // Signed out, or without the CSRF header: refused, nothing changes.
+    let anon = reqwest::Client::new().delete(format!("{}/v1/events/1/signup", app.url)).send().await.unwrap();
+    assert!(matches!(anon.status().as_u16(), 401 | 403), "{}", anon.status());
+    assert_eq!(call(Method::DELETE, "sub-a", &["x-ab-csrf"]).await.0, 403);
+    assert_eq!(entrants().await, 2);
+
+    // Withdraw: the count drops, Bo moves up to seed 0, the status says not entered.
+    assert_eq!(call(Method::DELETE, "sub-a", &[]).await, (204, None));
+    assert_eq!(entrants().await, 1);
+    assert_eq!(seeds().await, [("k-b".to_owned(), 0)]);
+    assert_eq!(get_as(&app, "sub-a", "/v1/events/1/signup").await, json!({"signed_in": true, "entered": false, "player": true}));
+    assert_eq!(call(Method::DELETE, "sub-a", &[]).await, (409, Some("not_entered".into())));
+
+    // And sign up again, at the back.
+    assert_eq!(call(Method::POST, "sub-a", &[]).await, (201, None));
+    assert_eq!(entrants().await, 2);
+    assert_eq!(seeds().await, [("k-b".to_owned(), 0), ("k-a".to_owned(), 1)]);
+
+    // Once the bracket is drawn, no withdrawal from the website.
+    autobracket_server::lifecycle::start_event(&app.state, 1).await.unwrap();
+    assert_eq!(call(Method::DELETE, "sub-a", &[]).await, (409, Some("not_open".into())));
+    assert_eq!(seeds().await.len(), 2);
+}
+
 #[tokio::test]
 async fn ladder_routes_are_404_when_off() {
     let app = TestApp::spawn(|_| {}).await;
