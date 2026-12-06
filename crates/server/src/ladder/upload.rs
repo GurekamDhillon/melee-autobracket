@@ -159,19 +159,25 @@ async fn list_keys(
     LadderUser(user): LadderUser,
 ) -> Result<Json<Value>, ApiError> {
     cfg(&state)?;
+    keys_of(&state, user.account_id).await.map(Json)
+}
+
+/// `account`'s game install keys, newest first (public halves only): `GET /ladder/api/keys`
+/// and the organiser page.
+pub(crate) async fn keys_of(state: &AppState, account: i64) -> Result<Value, ApiError> {
     let rows: Vec<(i64, String, String, i64, Option<i64>, Option<i64>)> = sqlx::query_as(
         "SELECT id, public_key, label, created_at, last_used_at, revoked_at
          FROM ladder_client_keys WHERE account_id = ? ORDER BY id DESC",
     )
-    .bind(user.account_id)
+    .bind(account)
     .fetch_all(&state.db)
     .await?;
-    Ok(Json(json!({
+    Ok(json!({
         "keys": rows.iter().map(|r| json!({
             "id": r.0, "public_key": r.1, "label": r.2, "created_at": r.3,
             "last_used_at": r.4, "revoked_at": r.5,
         })).collect::<Vec<_>>(),
-    })))
+    }))
 }
 
 /// `DELETE /ladder/api/keys/{id}`: revokes one of the account's keys (204; again: 204).
@@ -181,20 +187,27 @@ async fn revoke_key(
     Path(id): Path<i64>,
 ) -> Result<StatusCode, ApiError> {
     cfg(&state)?;
+    revoke_key_of(&state, user.account_id, id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Revokes `account`'s key `id` (again: fine). 404 `unknown_key` for a key the account does
+/// not hold.
+pub(crate) async fn revoke_key_of(state: &AppState, account: i64, id: i64) -> Result<(), ApiError> {
     let done = sqlx::query(
         "UPDATE ladder_client_keys SET revoked_at = COALESCE(revoked_at, ?)
          WHERE id = ? AND account_id = ?",
     )
     .bind(now_unix())
     .bind(id)
-    .bind(user.account_id)
+    .bind(account)
     .execute(&state.db)
     .await?;
     if done.rows_affected() == 0 {
         return Err(refuse(StatusCode::NOT_FOUND, "unknown_key", "no such key"));
     }
-    tracing::info!(account = user.account_id, key_id = id, "ladder client key revoked");
-    Ok(StatusCode::NO_CONTENT)
+    tracing::info!(account, key_id = id, "ladder client key revoked");
+    Ok(())
 }
 
 // ---- upload -----------------------------------------------------------------------------

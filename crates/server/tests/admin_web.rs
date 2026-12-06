@@ -572,3 +572,109 @@ async fn bracket_review_queue_is_listed_and_resolved() {
     assert!(audit_actions(&app).await.iter().any(|(a, k, t)| a == "queue.resolve" && k == "account" && t.as_deref() == Some(&id.to_string())));
     assert_eq!(get(&app, "/admin/api/ladder/disputes").await, json!({"sets": []}));
 }
+
+// ---- seasons, reports, players ------------------------------------------------------------
+
+/// Seasons: listed, a new one started (the old one ends), a bad name refused; audited. Reports:
+/// listed with the set's page and closed. Everything refuses a player and an organiser without
+/// a second factor.
+#[tokio::test]
+async fn seasons_and_reports() {
+    let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(ladder_cfg())).await;
+    let (set, a, _) = disputed_set(&app, "done", "sub-a", "sub-b").await;
+    let game: i64 = sqlx::query_scalar("SELECT id FROM ladder_games WHERE set_id = ?").bind(set).fetch_one(&app.state.db).await.unwrap();
+    let report: i64 = sqlx::query_scalar("INSERT INTO game_reports (game_id, account_id, created_at) VALUES (?, ?, 5) RETURNING id")
+        .bind(game).bind(a).fetch_one(&app.state.db).await.unwrap();
+    for (method, path, body) in [
+        (Method::GET, "/admin/api/ladder/seasons".to_owned(), Value::Null),
+        (Method::POST, "/admin/api/ladder/seasons".to_owned(), json!({"name": "Season 2"})),
+        (Method::GET, "/admin/api/ladder/reports".to_owned(), Value::Null),
+        (Method::POST, format!("/admin/api/ladder/reports/{report}/close"), json!({})),
+    ] {
+        for who in [TestWeb::player("sub-a"), admin_no_mfa()] {
+            assert_eq!(send(&app, &who, method.clone(), &path, Some(&body)).await.0, 403, "{path}");
+        }
+    }
+    let s = get(&app, "/admin/api/ladder/seasons").await;
+    assert_eq!(s["seasons"].as_array().unwrap().len(), 1);
+    assert_eq!(post(&app, "/admin/api/ladder/seasons", &json!({"name": " "})).await.0, 400);
+    let (status, made) = post(&app, "/admin/api/ladder/seasons", &json!({"name": "Season 2"})).await;
+    assert_eq!(status, 201, "{made}");
+    let s = get(&app, "/admin/api/ladder/seasons").await;
+    assert_eq!(s["seasons"][0]["name"], "Season 2");
+    assert!(s["seasons"][0]["ended_at"].is_null());
+    assert!(s["seasons"][1]["ended_at"].is_i64());
+
+    let r = get(&app, "/admin/api/ladder/reports").await;
+    assert_eq!(r["reports"][0]["id"], report);
+    assert_eq!(r["reports"][0]["page"], format!("/ladder/sets/{set}"));
+    assert_eq!(post(&app, &format!("/admin/api/ladder/reports/{report}/close"), &json!({})).await.0, 204);
+    assert!(get(&app, "/admin/api/ladder/reports").await["reports"].as_array().unwrap().is_empty());
+    assert_eq!(post(&app, "/admin/api/ladder/reports/999/close", &json!({})).await.0, 404);
+    let actions: Vec<String> = audit_actions(&app).await.into_iter().map(|(a, _, _)| a).collect();
+    assert!(actions.contains(&"ladder.season.start".to_owned()) && actions.contains(&"ladder.report.close".to_owned()), "{actions:?}");
+}
+
+/// Players: found by tag; an account disabled (then refused everywhere) and enabled again; an
+/// organiser cannot disable themself; install keys listed and revoked; a player rekeyed onto a
+/// new key, with validation. Each change is audited; a player or an organiser without a second
+/// factor is refused.
+#[tokio::test]
+async fn players_disable_keys_and_rekey() {
+    let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(ladder_cfg())).await;
+    let ava = player(&app, "sub-a", "Ava").await;
+    player(&app, "sub-b", "Bo").await;
+    for (k, pk) in [(1, "1".repeat(64)), (2, "2".repeat(64))] {
+        sqlx::query("INSERT INTO ladder_client_keys (id, account_id, public_key, label, created_at) VALUES (?, ?, ?, 'PC', 1)")
+            .bind(k).bind(ava).bind(pk).execute(&app.state.db).await.unwrap();
+    }
+    let paths: Vec<(Method, String, Value)> = vec![
+        (Method::GET, "/admin/api/players?q=Ava".into(), Value::Null),
+        (Method::POST, format!("/admin/api/accounts/{ava}/disable"), json!({"disabled": true})),
+        (Method::GET, format!("/admin/api/accounts/{ava}/keys"), Value::Null),
+        (Method::DELETE, format!("/admin/api/accounts/{ava}/keys/1"), Value::Null),
+        (Method::POST, "/admin/api/players/key-sub-a/rekey".into(), json!({"new_key": "f".repeat(64)})),
+    ];
+    for (method, path, body) in &paths {
+        for who in [TestWeb::player("sub-b"), admin_no_mfa(), admin_stale()] {
+            assert_eq!(send(&app, &who, method.clone(), path, Some(body)).await.0, 403, "{path}");
+        }
+    }
+
+    let found = get(&app, "/admin/api/players?q=av").await;
+    let accounts = found["accounts"].as_array().unwrap();
+    assert_eq!(accounts.len(), 1, "{found}");
+    assert_eq!((accounts[0]["tag"].as_str(), accounts[0]["keys"].as_i64()), (Some("Ava"), Some(2)));
+    assert_eq!(get(&app, "/admin/api/players?q=%25").await["accounts"].as_array().unwrap().len(), 0, "% is literal");
+
+    // Disable: the account is refused; enable: back.
+    assert_eq!(post(&app, &format!("/admin/api/accounts/{ava}/disable"), &json!({"disabled": true})).await.0, 204);
+    assert_eq!(app.web(&TestWeb::player("sub-a")).get("/account/api/ping").await.status(), 403);
+    assert_eq!(get(&app, "/admin/api/players?q=Ava").await["accounts"][0]["disabled"], true);
+    assert_eq!(post(&app, &format!("/admin/api/accounts/{ava}/disable"), &json!({"disabled": false})).await.0, 204);
+    assert_eq!(app.web(&TestWeb::player("sub-a")).get("/account/api/ping").await.status(), 204);
+    let me: i64 = sqlx::query_scalar("SELECT id FROM accounts WHERE sub = 'sub-admin'").fetch_one(&app.state.db).await.unwrap();
+    assert_eq!(post(&app, &format!("/admin/api/accounts/{me}/disable"), &json!({"disabled": true})).await.0, 409);
+    assert_eq!(post(&app, "/admin/api/accounts/9999/disable", &json!({"disabled": true})).await.0, 404);
+
+    // Keys: listed, one revoked, an unknown one is 404.
+    let keys = get(&app, &format!("/admin/api/accounts/{ava}/keys")).await;
+    assert_eq!(keys["keys"].as_array().unwrap().len(), 2);
+    assert_eq!(send(&app, &admin(), Method::DELETE, &format!("/admin/api/accounts/{ava}/keys/1"), None).await.0, 204);
+    assert_eq!(send(&app, &admin(), Method::DELETE, &format!("/admin/api/accounts/{ava}/keys/99"), None).await.0, 404);
+    let keys = get(&app, &format!("/admin/api/accounts/{ava}/keys")).await;
+    assert!(keys["keys"].as_array().unwrap().iter().any(|k| k["id"] == 1 && k["revoked_at"].is_i64()));
+
+    // Rekey: validation, then the move.
+    assert_eq!(post(&app, "/admin/api/players/key-sub-a/rekey", &json!({"new_key": "xyz"})).await.0, 400);
+    assert_eq!(post(&app, "/admin/api/players/nobody/rekey", &json!({"new_key": "f".repeat(64)})).await.0, 404);
+    assert_eq!(post(&app, "/admin/api/players/key-sub-a/rekey", &json!({"new_key": "key-sub-b"})).await.0, 400);
+    assert_eq!(post(&app, "/admin/api/players/key-sub-a/rekey", &json!({"new_key": "f".repeat(64)})).await.0, 204);
+    let tag: String = sqlx::query_scalar("SELECT tag FROM players WHERE key = ?").bind("f".repeat(64)).fetch_one(&app.state.db).await.unwrap();
+    assert_eq!(tag, "Ava");
+
+    let actions: Vec<(String, String)> = audit_actions(&app).await.into_iter().map(|(a, k, _)| (a, k)).collect();
+    for a in ["account.disable", "account.enable", "account.key_revoke", "player.rekey"] {
+        assert!(actions.contains(&(a.to_owned(), "account".to_owned())), "{a}: {actions:?}");
+    }
+}

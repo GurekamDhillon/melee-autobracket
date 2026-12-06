@@ -1453,6 +1453,15 @@ open" go to the ladder's Discord webhook when one is configured.
 | GET | `/admin/api/ladder/disputes` | organiser | none | 200 `{sets: [{id, state, reason, best_of, a, b, created_at, last_activity_at, page, games: [{id, game_no, state, reason, held, verify, stage, char_a, char_b, winner, replay, end, left, copies: [{kind ("upload" or "broadcast"), side, name?, sha256, replay, end?, opp_code?, uid?, at?}]}]}]}`: disputed sets and active ones with a held or disputed game; empty without the ladder | 401, 403 |
 | POST | `/admin/api/ladder/sets/{id}/resolve` | organiser | `{outcome: "a" \| "b" \| "void"}` | 204 | 400, 404, 409 over |
 | GET | `/admin/api/ladder/replays/{set}/{sha}.slp` | organiser | none | 200 the stored copy, as a download | 404 |
+| GET | `/admin/api/ladder/seasons` | organiser | none | 200 `{ladder, seasons: [{id, name, started_at, ended_at}]}`, newest first | 401, 403 |
+| POST | `/admin/api/ladder/seasons` | organiser | `{name}` (1 to 40 characters) | 201 `{id}`: the open season ends | 400, 404 without the ladder |
+| GET | `/admin/api/ladder/reports` | organiser | none | 200 `{reports: [{id, game_id, account_id, name, created_at, set_id, game_no, game_state, page}]}` | 401, 403 |
+| POST | `/admin/api/ladder/reports/{id}/close` | organiser | none | 204 (again: 204) | 404 |
+| GET | `/admin/api/players?q=` | organiser | none | 200 `{accounts: [{account_id, name, tag, key, code, disabled, last_seen_at, keys}], players: [{tag, key}]}`: matches on tag, code, Discord name or account id, 50 each | 401, 403 |
+| POST | `/admin/api/players/{old_key}/rekey` | organiser | `{new_key}` | 204, as `POST /v1/admin/players/{old_key}/rekey` | 400, 404, 409 |
+| POST | `/admin/api/accounts/{id}/disable` | organiser | `{disabled}` | 204 (sets or clears `disabled_at`) | 404, 409 own account |
+| GET | `/admin/api/accounts/{id}/keys` | organiser | none | 200 `{keys}`, as `GET /ladder/api/keys` | 401, 403 |
+| DELETE | `/admin/api/accounts/{id}/keys/{key}` | organiser | none | 204: the install key is revoked | 404 `unknown_key` |
 | GET | `/v1/events/{id}/signup` | anyone | none | 200 `{signed_in, entered, player, checkin ({opens_at, closes_at} or null), checked_in}` | |
 | POST | `/v1/events/{id}/checkin` | signed in | none | 204 (again: 204) | 409 `code`: `no_player`, `not_entered`, `no_checkin`, `not_open` |
 

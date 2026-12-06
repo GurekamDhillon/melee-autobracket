@@ -479,11 +479,132 @@
     return wrap;
   }
 
+  // ---- Seasons ----------------------------------------------------------------------------
+
+  async function drawSeasons() {
+    const d = await load("/admin/api/ladder/seasons");
+    const wrap = el("div", "adm-stack");
+    const p = panel("Seasons", d.seasons.length);
+    if (d.ladder) {
+      const name = input("text", "Season " + (d.seasons.length + 1), { maxLength: 40 });
+      const row = el("div", "adm-inline adm-form");
+      const start = armed("Start", async (b) => {
+        if (await act(b, () => api("POST", "/admin/api/ladder/seasons", { name: name.value }))) refresh();
+      });
+      row.append(field("Name", name), start);
+      p.append(row);
+    }
+    p.append(table(["Season", "Start", "End"], d.seasons.map((x) => {
+      const n = cell(el("span", "ld-who", x.name));
+      if (x.ended_at === null) n.append(el("span", "ld-chip ok", "Live"));
+      return [n, when(x.started_at), when(x.ended_at)];
+    })));
+    wrap.append(p);
+    return wrap;
+  }
+
+  // ---- Reports ----------------------------------------------------------------------------
+
+  async function drawReports() {
+    const d = await load("/admin/api/ladder/reports");
+    const wrap = el("div", "adm-stack");
+    const p = panel("Reports", d.reports.length);
+    p.append(table(["Report", "Set", "Game", "Reporter", "Time", ""], d.reports.map((r) => {
+      const set = el("a", "btn btn-sm", "Set #" + r.set_id + " ▸");
+      set.href = r.page;
+      const close = btn("Close", null, async (e) => {
+        if (await act(e.currentTarget, () => api("POST", "/admin/api/ladder/reports/" + r.id + "/close", {}))) refresh();
+      });
+      const g = cell(el("span", null, r.game_no === null ? "#" + r.game_id : "Game " + r.game_no),
+        el("span", "ld-sub", GAME_STATE[r.game_state] || r.game_state));
+      return ["#" + r.id, set, g, r.name, when(r.created_at), close];
+    })));
+    wrap.append(p);
+    return wrap;
+  }
+
+  // ---- Players ----------------------------------------------------------------------------
+
+  let playerQuery = "";
+
+  function rekeyForm(p, oldKey, label) {
+    const fresh = input("text", "", { maxLength: 64, spellcheck: false, placeholder: "0123…" });
+    fresh.classList.add("adm-mono");
+    const old = input("text", oldKey, { readOnly: true });
+    old.classList.add("adm-mono");
+    const f = form([field("Player", input("text", label, { readOnly: true })), field("Key", old, true), field("New key", fresh, true)],
+      () => api("POST", "/admin/api/players/" + encodeURIComponent(oldKey) + "/rekey", { new_key: fresh.value.trim() }).then(refresh),
+      () => f.remove());
+    placeForm(p, f);
+  }
+
+  async function showKeys(p, a) {
+    const old = p.querySelector(".adm-keys");
+    if (old) old.remove();
+    const box = el("div", "adm-sub adm-keys");
+    box.append(el("span", "t-label", "Keys · " + a.name));
+    try {
+      const d = await load("/admin/api/accounts/" + a.account_id + "/keys");
+      box.append(table(["Label", "Key", "Added", "Used", "State", ""], d.keys.map((k) => {
+        const tools = el("span", "adm-row-acts");
+        if (k.revoked_at === null) {
+          tools.append(armed("Remove", async (b) => {
+            if (await act(b, () => api("DELETE", "/admin/api/accounts/" + a.account_id + "/keys/" + k.id))) showKeys(p, a);
+          }));
+        }
+        const st = k.revoked_at === null ? el("span", "ld-chip ok", "Live") : el("span", "ld-chip", "Revoked");
+        return [k.label || dash, el("span", "adm-mono", k.public_key.slice(0, 12) + "…"), when(k.created_at), when(k.last_used_at), st, tools];
+      })));
+    } catch (e) {
+      box.append(errChip(e));
+    }
+    p.append(box);
+  }
+
+  async function drawPlayers() {
+    const d = await load("/admin/api/players?q=" + encodeURIComponent(playerQuery));
+    const wrap = el("div", "adm-stack");
+    const p = panel("Players", d.accounts.length);
+    const search = el("form", "adm-inline adm-form");
+    const q = input("search", playerQuery, { maxLength: 64 });
+    const go = el("button", "btn btn-sm", "Search");
+    go.type = "submit";
+    search.append(field("Search", q), go);
+    search.addEventListener("submit", (ev) => { ev.preventDefault(); playerQuery = q.value.trim(); refresh(); });
+    p.append(search);
+    p.append(table(["Name", "Tag", "Code", "Keys", "Seen", ""], d.accounts.map((a) => {
+      const n = cell(el("span", "ld-who", a.name), el("span", "ld-sub", "#" + a.account_id));
+      if (a.disabled) n.append(el("span", "ld-chip ld-err adm-err", "Disabled"));
+      const tools = el("span", "adm-row-acts");
+      tools.append(btn("Keys", null, () => showKeys(p, a)));
+      if (a.key) tools.append(btn("Rekey", null, () => rekeyForm(p, a.key, a.tag || a.name)));
+      const toggle = async (b) => {
+        if (await act(b, () => api("POST", "/admin/api/accounts/" + a.account_id + "/disable", { disabled: !a.disabled }))) refresh();
+      };
+      tools.append(a.disabled ? btn("Enable", null, (e) => toggle(e.currentTarget)) : armed("Disable", toggle));
+      return [n, a.tag || dash, a.code || dash, String(a.keys), when(a.last_seen_at), tools];
+    })));
+    wrap.append(p);
+    if (d.players.length) {
+      const cp = panel("Client", d.players.length);
+      cp.append(table(["Tag", "Key", ""], d.players.map((x) => {
+        const tools = el("span", "adm-row-acts");
+        tools.append(btn("Rekey", null, () => rekeyForm(cp, x.key, x.tag)));
+        return [el("span", "ld-who", x.tag), el("span", "adm-mono", x.key.slice(0, 12) + "…"), tools];
+      })));
+      wrap.append(cp);
+    }
+    return wrap;
+  }
+
   // ---- tabs -------------------------------------------------------------------------------
 
   const TABS = [
     ["events", "Events", drawEvents],
     ["disputes", "Disputes", drawDisputes],
+    ["seasons", "Seasons", drawSeasons],
+    ["reports", "Reports", drawReports],
+    ["players", "Players", drawPlayers],
   ];
   let current = null;
 

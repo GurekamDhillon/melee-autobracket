@@ -49,6 +49,8 @@
 .adm-acts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin-top: var(--sp-4); }
 .adm-inline { display: flex; flex-wrap: wrap; align-items: end; gap: var(--sp-3); }
 .adm-inline .adm-f { flex: 1 1 calc(var(--sp-7) * 4); }
+.adm-inline > .btn { flex: none; }
+.adm-keys .ld-scroll { margin-top: var(--sp-1); }
 
 @media (max-width: 599px) {
   .adm-panel { padding: var(--sp-3); }

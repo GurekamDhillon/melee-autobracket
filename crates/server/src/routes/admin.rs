@@ -441,17 +441,29 @@ pub async fn rekey(
     to: To,
 ) -> Result<StatusCode, ApiError> {
     let req: RekeyReq = parse_body(&to.body)?;
+    rekey_as(&state, &Actor::Key(to.key.clone()), &old_key, &req.new_key).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Moves the player of `old_key`, its entries and the invite it used to `new_key` for `actor`,
+/// in the audit log. 404 unknown player, 400 a key that is not 64 lowercase hex digits, 409 a
+/// key already in use.
+pub(crate) async fn rekey_as(
+    state: &AppState,
+    actor: &Actor,
+    old_key: &str,
+    new_key: &str,
+) -> Result<(), ApiError> {
     let mut tx = begin_write(&state.db).await?;
     let known: Option<i64> = sqlx::query_scalar("SELECT 1 FROM players WHERE key = ?")
-        .bind(&old_key)
+        .bind(old_key)
         .fetch_optional(&mut *tx)
         .await?;
     if known.is_none() {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "no such player"));
     }
-    let valid = req.new_key.len() == 64
-        && req
-            .new_key
+    let valid = new_key.len() == 64
+        && new_key
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
     if !valid {
@@ -461,7 +473,7 @@ pub async fn rekey(
         ));
     }
     let taken: Option<i64> = sqlx::query_scalar("SELECT 1 FROM players WHERE key = ?")
-        .bind(&req.new_key)
+        .bind(new_key)
         .fetch_optional(&mut *tx)
         .await?;
     if taken.is_some() {
@@ -476,8 +488,8 @@ pub async fn rekey(
         "UPDATE invites SET used_by = ? WHERE used_by = ?",
     ] {
         match sqlx::query(sql)
-            .bind(&req.new_key)
-            .bind(&old_key)
+            .bind(new_key)
+            .bind(old_key)
             .execute(&mut *tx)
             .await
         {
@@ -491,14 +503,21 @@ pub async fn rekey(
             Err(e) => return Err(e.into()),
         }
     }
+    audit::record(
+        &mut tx,
+        actor,
+        "player.rekey",
+        Some(&key_prefix(old_key).to_string()),
+        Some(json!({"new": key_prefix(new_key).to_string()})),
+    )
+    .await?;
     tx.commit().await?;
     tracing::info!(
-        old = %key_prefix(&old_key),
-        new = %key_prefix(&req.new_key),
-        to = %key_prefix(&to.key),
+        old = %key_prefix(old_key),
+        new = %key_prefix(new_key),
         "player rekeyed"
     );
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
 }
 
 /// Parses an optional stored JSON column; a bad value is corrupt data.

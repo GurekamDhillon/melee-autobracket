@@ -7,7 +7,7 @@
 //! (static, like every page) is served to anyone who gets here, and its data only to an
 //! [`AdminUser`]. Without `[identity]` every route here is 404.
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -41,6 +41,14 @@ pub fn router() -> Router<AppState> {
         .route("/admin/api/ladder/disputes", get(disputes))
         .route("/admin/api/ladder/sets/{id}/resolve", post(resolve_set))
         .route("/admin/api/ladder/replays/{set}/{file}", get(replay))
+        .route("/admin/api/ladder/seasons", get(seasons).post(start_season))
+        .route("/admin/api/ladder/reports", get(reports))
+        .route("/admin/api/ladder/reports/{id}/close", post(close_report))
+        .route("/admin/api/players", get(players))
+        .route("/admin/api/players/{old_key}/rekey", post(rekey))
+        .route("/admin/api/accounts/{id}/disable", post(disable_account))
+        .route("/admin/api/accounts/{id}/keys", get(account_keys))
+        .route("/admin/api/accounts/{id}/keys/{key}", axum::routing::delete(revoke_key))
 }
 
 /// `GET /admin`: the organiser page; 404 on a server without sign-in.
@@ -606,4 +614,209 @@ async fn replay(
         bytes,
     )
         .into_response())
+}
+
+// ---- seasons, reports, players ----------------------------------------------------------
+
+/// `GET /admin/api/ladder/seasons`: every season, newest first. Empty without the ladder.
+async fn seasons(State(state): State<AppState>, _admin: AdminUser) -> Result<Json<Value>, ApiError> {
+    let rows: Vec<(i64, String, i64, Option<i64>)> =
+        sqlx::query_as("SELECT id, name, started_at, ended_at FROM ladder_seasons ORDER BY id DESC")
+            .fetch_all(&state.db)
+            .await?;
+    let seasons: Vec<Value> = rows
+        .into_iter()
+        .map(|(id, name, started_at, ended_at)| json!({"id": id, "name": name, "started_at": started_at, "ended_at": ended_at}))
+        .collect();
+    Ok(Json(json!({ "ladder": state.cfg.ladder.is_some(), "seasons": seasons })))
+}
+
+#[derive(Deserialize)]
+struct SeasonReq {
+    name: String,
+}
+
+/// `POST /admin/api/ladder/seasons {"name"}`: ends the open season and starts `name`, as
+/// `POST /ladder/api/admin/seasons`. → `201 {"id"}`.
+async fn start_season(
+    State(state): State<AppState>,
+    admin: AdminUser,
+    Json(req): Json<SeasonReq>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let id = crate::ladder::routes::start_season_as(&state, &actor(&admin), &req.name).await?;
+    Ok((StatusCode::CREATED, Json(json!({ "id": id }))))
+}
+
+/// `GET /admin/api/ladder/reports`: the open game reports, as `GET /ladder/api/admin/reports`,
+/// each with the set's page (`page`). Empty without the ladder.
+async fn reports(State(state): State<AppState>, _admin: AdminUser) -> Result<Json<Value>, ApiError> {
+    if state.cfg.ladder.is_none() {
+        return Ok(Json(json!({ "reports": [] })));
+    }
+    let mut v = crate::ladder::routes::open_reports_json(&state).await?;
+    if let Some(list) = v["reports"].as_array_mut() {
+        for r in list {
+            let page = r["set_id"].as_i64().map(|s| format!("/ladder/sets/{s}"));
+            r["page"] = json!(page);
+        }
+    }
+    Ok(Json(v))
+}
+
+/// `POST /admin/api/ladder/reports/{id}/close`: an organiser has looked at a report (the game
+/// itself is settled on the Disputes tab, if at all). Again: 204.
+async fn close_report(
+    State(state): State<AppState>,
+    admin: AdminUser,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ApiError> {
+    let mut tx = begin_write(&state.db).await?;
+    let done = sqlx::query("UPDATE game_reports SET resolved_at = COALESCE(resolved_at, ?) WHERE id = ?")
+        .bind(now_unix())
+        .bind(id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    if done == 0 {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "no such report"));
+    }
+    audit::record(&mut tx, &actor(&admin), "ladder.report.close", Some(&id.to_string()), None).await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Most rows `GET /admin/api/players` answers.
+const PLAYER_ROWS: i64 = 50;
+
+#[derive(Deserialize)]
+struct PlayersQuery {
+    #[serde(default)]
+    q: String,
+}
+
+/// `GET /admin/api/players?q=`: accounts and players whose tag, connect code, Discord name or
+/// account id matches `q` (all, most recently seen first, when empty), at most 50 of each:
+/// `{accounts: [{account_id, name, tag, key, code, disabled, last_seen_at, keys}],
+/// players: [{tag, key}]}` (`players`: registered by the game client, no account).
+async fn players(
+    State(state): State<AppState>,
+    _admin: AdminUser,
+    Query(q): Query<PlayersQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let q = q.q.trim().chars().take(64).collect::<String>();
+    let like = format!("%{}%", q.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
+    let mut conn = state.db.acquire().await?;
+    type Row = (i64, Option<String>, Option<String>, Option<String>, Option<i64>, i64, i64);
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT a.id, p.key, p.tag, l.code, a.disabled_at, a.last_seen_at,
+                (SELECT COUNT(*) FROM ladder_client_keys k WHERE k.account_id = a.id AND k.revoked_at IS NULL)
+         FROM accounts a
+         LEFT JOIN players p ON p.account_id = a.id
+         LEFT JOIN ladder_links l ON l.account_id = a.id
+         LEFT JOIN discord_profiles d ON d.discord_id = a.discord_id
+         WHERE a.sub NOT LIKE 'removed:%' AND (?1 = '' OR CAST(a.id AS TEXT) = ?1
+               OR p.tag LIKE ?2 ESCAPE '\\' OR l.code LIKE ?2 ESCAPE '\\'
+               OR d.username LIKE ?2 ESCAPE '\\' OR d.global_name LIKE ?2 ESCAPE '\\')
+         ORDER BY a.last_seen_at DESC, a.id DESC LIMIT ?3",
+    )
+    .bind(&q)
+    .bind(&like)
+    .bind(PLAYER_ROWS)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut accounts = Vec::with_capacity(rows.len());
+    for (id, key, tag, code, disabled, seen, keys) in rows {
+        accounts.push(json!({
+            "account_id": id, "name": crate::ladder::display_name(&mut conn, id).await?,
+            "tag": tag, "key": key, "code": code, "disabled": disabled.is_some(),
+            "last_seen_at": seen, "keys": keys,
+        }));
+    }
+    let loose: Vec<(String, String)> = sqlx::query_as(
+        "SELECT tag, key FROM players WHERE account_id IS NULL AND (?1 = '' OR tag LIKE ?2 ESCAPE '\\')
+         ORDER BY created_at DESC LIMIT ?3",
+    )
+    .bind(&q)
+    .bind(&like)
+    .bind(PLAYER_ROWS)
+    .fetch_all(&mut *conn)
+    .await?;
+    let players: Vec<Value> = loose.into_iter().map(|(tag, key)| json!({"tag": tag, "key": key})).collect();
+    Ok(Json(json!({ "accounts": accounts, "players": players })))
+}
+
+#[derive(Deserialize)]
+struct RekeyWebReq {
+    new_key: String,
+}
+
+/// `POST /admin/api/players/{old_key}/rekey {"new_key"}`, as `POST /v1/admin/players/{old_key}/rekey`:
+/// the player (its results and entries) moves to the new key, the old one stops working.
+async fn rekey(
+    State(state): State<AppState>,
+    admin: AdminUser,
+    Path(old_key): Path<String>,
+    Json(req): Json<RekeyWebReq>,
+) -> Result<StatusCode, ApiError> {
+    signed::rekey_as(&state, &actor(&admin), &old_key, req.new_key.trim()).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct DisableReq {
+    disabled: bool,
+}
+
+/// `POST /admin/api/accounts/{id}/disable {"disabled"}`: a disabled account is refused everywhere
+/// (`accounts.disabled_at`, as a Zitadel deactivation sets it); enabling clears it. An
+/// organiser cannot disable their own account (409).
+async fn disable_account(
+    State(state): State<AppState>,
+    admin: AdminUser,
+    Path(id): Path<i64>,
+    Json(req): Json<DisableReq>,
+) -> Result<StatusCode, ApiError> {
+    if req.disabled && id == admin.0.account_id {
+        return Err(ApiError::new(StatusCode::CONFLICT, "own account"));
+    }
+    let mut tx = begin_write(&state.db).await?;
+    let done = sqlx::query(
+        "UPDATE accounts SET disabled_at = CASE WHEN ? THEN COALESCE(disabled_at, ?) END
+         WHERE id = ? AND sub NOT LIKE 'removed:%'",
+    )
+    .bind(req.disabled)
+    .bind(now_unix())
+    .bind(id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if done == 0 {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "no such account"));
+    }
+    let action = if req.disabled { "account.disable" } else { "account.enable" };
+    audit::record(&mut tx, &actor(&admin), action, Some(&id.to_string()), None).await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /admin/api/accounts/{id}/keys`: the account's game install keys, as `GET /ladder/api/keys`.
+async fn account_keys(
+    State(state): State<AppState>,
+    _admin: AdminUser,
+    Path(id): Path<i64>,
+) -> Result<Json<Value>, ApiError> {
+    crate::ladder::upload::keys_of(&state, id).await.map(Json)
+}
+
+/// `DELETE /admin/api/accounts/{id}/keys/{key}`: revokes one of the account's install keys (it
+/// signs nothing more; the game signs in again to register a new one).
+async fn revoke_key(
+    State(state): State<AppState>,
+    admin: AdminUser,
+    Path((id, key)): Path<(i64, i64)>,
+) -> Result<StatusCode, ApiError> {
+    crate::ladder::upload::revoke_key_of(&state, id, key).await?;
+    let mut conn = state.db.acquire().await?;
+    audit::record(&mut conn, &actor(&admin), "account.key_revoke", Some(&id.to_string()), Some(json!({"key": key}))).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
