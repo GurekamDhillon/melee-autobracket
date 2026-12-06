@@ -1454,17 +1454,24 @@ open" go to the ladder's Discord webhook when one is configured.
 | POST | `/admin/api/ladder/sets/{id}/resolve` | organiser | `{outcome: "a" \| "b" \| "void"}` | 204 | 400, 404, 409 over |
 | GET | `/admin/api/ladder/replays/{set}/{sha}.slp` | organiser | none | 200 the stored copy, as a download | 404 |
 | GET | `/admin/api/ladder/seasons` | organiser | none | 200 `{ladder, seasons: [{id, name, started_at, ended_at}]}`, newest first | 401, 403 |
-| POST | `/admin/api/ladder/seasons` | organiser | `{name}` (1 to 40 characters) | 201 `{id}`: the open season ends | 400, 404 without the ladder |
+| POST | `/admin/api/ladder/seasons` | organiser | `{name, confirm}` (1 to 40 characters; `confirm` the name again) | 201 `{id}`: the open season ends | 400, 404 without the ladder |
 | GET | `/admin/api/ladder/reports` | organiser | none | 200 `{reports: [{id, game_id, account_id, name, created_at, set_id, game_no, game_state, page}]}` | 401, 403 |
 | POST | `/admin/api/ladder/reports/{id}/close` | organiser | none | 204 (again: 204) | 404 |
 | GET | `/admin/api/players?q=` | organiser | none | 200 `{accounts: [{account_id, name, tag, key, code, disabled, last_seen_at, keys}], players: [{tag, key}]}`: matches on tag, code, Discord name or account id, 50 each | 401, 403 |
-| POST | `/admin/api/players/{old_key}/rekey` | organiser | `{new_key}` | 204, as `POST /v1/admin/players/{old_key}/rekey` | 400, 404, 409 |
+| POST | `/admin/api/players/{old_key}/rekey` | organiser | `{new_key, confirm}` (`confirm` the player's tag) | 204, as `POST /v1/admin/players/{old_key}/rekey` | 400, 404, 409 |
 | POST | `/admin/api/accounts/{id}/disable` | organiser | `{disabled}` | 204 (sets or clears `disabled_at`) | 404, 409 own account |
 | GET | `/admin/api/accounts/{id}/keys` | organiser | none | 200 `{keys}`, as `GET /ladder/api/keys` | 401, 403 |
 | DELETE | `/admin/api/accounts/{id}/keys/{key}` | organiser | none | 204: the install key is revoked | 404 `unknown_key` |
 | GET | `/admin/api/ruleset` | organiser | none | 200 `{ruleset, default, custom, updated_at}`: what new events get, the config file's, whether an organiser set it | 401, 403 |
 | POST | `/admin/api/ruleset` | organiser | a [Ruleset](#ruleset) | 204: events made from now on get it, no restart | 400 naming the field |
 | DELETE | `/admin/api/ruleset` | organiser | none | 204: back to the config file's | 401, 403 |
+| DELETE | `/admin/api/series/{id}` | organiser | none | 200 `{events_removed}`: the series and its upcoming events nobody entered go; past, live and entered events stay as one-off events | 404 |
+| DELETE | `/admin/api/events/{id}` | organiser | none | 204: a one-off event nobody entered, open or cancelled | 404, 409 entrants, started or a series event |
+| GET | `/admin/api/test-data` | organiser | none | 200 `{present}` | 401, 403 |
+| POST | `/admin/api/test-data/seed` | organiser | none | 201 `{accounts, players, events, series, ladder_sets}`: the staging test data (`src/testdata.rs`) | 409 already seeded |
+| POST | `/admin/api/test-data/remove` | organiser | `{confirm: "remove"}` | 200 the counts removed: exactly the test rows | 400 without the confirm |
+| POST | `/v1/admin/test-data/seed` | organiser key | none | as `POST /admin/api/test-data/seed` (`autobracket admin test-data seed`) | 401, 409 |
+| POST | `/v1/admin/test-data/remove` | organiser key | none | as `POST /admin/api/test-data/remove` (`autobracket admin test-data remove`) | 401 |
 | GET | `/v1/events/{id}/signup` | anyone | none | 200 `{signed_in, entered, player, checkin ({opens_at, closes_at} or null), checked_in}` | |
 | POST | `/v1/events/{id}/checkin` | signed in | none | 204 (again: 204) | 409 `code`: `no_player`, `not_entered`, `no_checkin`, `not_open` |
 

@@ -530,3 +530,23 @@ pub(super) fn parse_stored<T: serde::de::DeserializeOwned>(
     })
     .transpose()
 }
+
+/// `POST /v1/admin/test-data/seed` (`autobracket admin test-data seed`): the staging test data
+/// (`crate::testdata`), as the organiser page's Seed. → `201` with the counts made; 409 when it
+/// is already there.
+pub async fn seed_test_data(
+    State(state): State<AppState>,
+    to: To,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let made = crate::testdata::seed(&state, &Actor::Key(to.key.clone()), now_unix()).await?;
+    Ok((StatusCode::CREATED, Json(made)))
+}
+
+/// `POST /v1/admin/test-data/remove` (`autobracket admin test-data remove`): deletes exactly the
+/// test data. → `200` with the counts removed.
+pub async fn remove_test_data(
+    State(state): State<AppState>,
+    to: To,
+) -> Result<Json<Value>, ApiError> {
+    crate::testdata::remove(&state, &Actor::Key(to.key.clone())).await.map(Json)
+}

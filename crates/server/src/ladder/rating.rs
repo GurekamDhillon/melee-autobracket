@@ -151,6 +151,6 @@ pub(crate) async fn finish_set(
         nl.rating - cl.rating.rating,
         cfg.site
     );
-    super::posts::queue(conn, &body, now).await?;
+    super::posts::queue_for_set(conn, set_id, &body, now).await?;
     Ok(())
 }

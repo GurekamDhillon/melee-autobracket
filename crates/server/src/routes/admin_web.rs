@@ -30,10 +30,10 @@ pub fn router() -> Router<AppState> {
         .route("/admin", get(page))
         .route("/admin/", get(page))
         .route("/admin/api/series", get(list_series).post(create_series))
-        .route("/admin/api/series/{id}", post(edit_series))
+        .route("/admin/api/series/{id}", post(edit_series).delete(delete_series))
         .route("/admin/api/series/{id}/pause", post(pause_series))
         .route("/admin/api/events", get(list_events).post(create_event))
-        .route("/admin/api/events/{id}", post(edit_event))
+        .route("/admin/api/events/{id}", post(edit_event).delete(delete_event))
         .route("/admin/api/events/{id}/cancel", post(cancel_event))
         .route("/admin/api/events/{id}/start", post(start_event))
         .route("/admin/api/queue", get(queue))
@@ -50,6 +50,9 @@ pub fn router() -> Router<AppState> {
         .route("/admin/api/accounts/{id}/keys", get(account_keys))
         .route("/admin/api/accounts/{id}/keys/{key}", axum::routing::delete(revoke_key))
         .route("/admin/api/ruleset", get(ruleset).post(set_ruleset).delete(reset_ruleset))
+        .route("/admin/api/test-data", get(test_data))
+        .route("/admin/api/test-data/seed", post(seed_test_data))
+        .route("/admin/api/test-data/remove", post(remove_test_data))
 }
 
 /// `GET /admin`: the organiser page; 404 on a server without sign-in.
@@ -635,6 +638,10 @@ async fn seasons(State(state): State<AppState>, _admin: AdminUser) -> Result<Jso
 #[derive(Deserialize)]
 struct SeasonReq {
     name: String,
+    /// The new season's name typed again: starting a season ends the open one for everybody,
+    /// so a stray click must not do it.
+    #[serde(default)]
+    confirm: String,
 }
 
 /// `POST /admin/api/ladder/seasons {"name"}`: ends the open season and starts `name`, as
@@ -644,6 +651,9 @@ async fn start_season(
     admin: AdminUser,
     Json(req): Json<SeasonReq>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
+    if req.confirm.trim() != req.name.trim() || req.name.trim().is_empty() {
+        return Err(bad("confirm must repeat the season's name"));
+    }
     let id = crate::ladder::routes::start_season_as(&state, &actor(&admin), &req.name).await?;
     Ok((StatusCode::CREATED, Json(json!({ "id": id }))))
 }
@@ -749,6 +759,10 @@ async fn players(
 #[derive(Deserialize)]
 struct RekeyWebReq {
     new_key: String,
+    /// The player's tag typed again: a rekey moves a player's whole record and cannot be undone
+    /// from the page.
+    #[serde(default)]
+    confirm: String,
 }
 
 /// `POST /admin/api/players/{old_key}/rekey {"new_key"}`, as `POST /v1/admin/players/{old_key}/rekey`:
@@ -759,6 +773,15 @@ async fn rekey(
     Path(old_key): Path<String>,
     Json(req): Json<RekeyWebReq>,
 ) -> Result<StatusCode, ApiError> {
+    let tag: Option<String> = sqlx::query_scalar("SELECT tag FROM players WHERE key = ?")
+        .bind(&old_key)
+        .fetch_optional(&state.db)
+        .await?;
+    if let Some(tag) = tag {
+        if !req.confirm.trim().eq_ignore_ascii_case(tag.trim()) {
+            return Err(bad("confirm must repeat the player's tag"));
+        }
+    }
     signed::rekey_as(&state, &actor(&admin), &old_key, req.new_key.trim()).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -864,4 +887,132 @@ async fn reset_ruleset(State(state): State<AppState>, admin: AdminUser) -> Resul
     }
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+// ---- deleting series and events -----------------------------------------------------------
+
+/// `DELETE /admin/api/series/{id}`: the series goes, and with it its events that have not
+/// started and have no entrants; its past and live events (and any upcoming one with entrants)
+/// stay, as one-off events. → `200 {"events_removed"}`.
+async fn delete_series(
+    State(state): State<AppState>,
+    admin: AdminUser,
+    Path(id): Path<i64>,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = begin_write(&state.db).await?;
+    let name: Option<String> = sqlx::query_scalar("SELECT name_pattern FROM event_series WHERE id = ?")
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    let Some(name) = name else {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "no such series"));
+    };
+    let gone: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM events WHERE series_id = ? AND state = 'signup'
+           AND NOT EXISTS (SELECT 1 FROM entrants n WHERE n.event_id = events.id)",
+    )
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await?;
+    for ev in &gone {
+        sqlx::query("DELETE FROM events WHERE id = ?").bind(ev).execute(&mut *tx).await?;
+        crate::testdata::unmark(&mut tx, "event", *ev).await?;
+    }
+    // The events kept of a test series stay test data on their own.
+    let test = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM test_data WHERE kind = 'series' AND id = ?")
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?
+        > 0;
+    if test {
+        sqlx::query("INSERT OR IGNORE INTO test_data (kind, id) SELECT 'event', id FROM events WHERE series_id = ?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    sqlx::query("UPDATE events SET series_id = NULL WHERE series_id = ?").bind(id).execute(&mut *tx).await?;
+    sqlx::query("DELETE FROM event_series WHERE id = ?").bind(id).execute(&mut *tx).await?;
+    crate::testdata::unmark(&mut tx, "series", id).await?;
+    audit::record(
+        &mut tx,
+        &actor(&admin),
+        "series.delete",
+        Some(&id.to_string()),
+        Some(json!({"name": name, "events_removed": gone})),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({ "events_removed": gone.len() })))
+}
+
+/// `DELETE /admin/api/events/{id}`: a one-off event that has not started (or was cancelled) and
+/// has no entrants goes. 409 for an event with entrants or one of a series (delete the series,
+/// or cancel the event); 409 `event has already started` for one that started.
+async fn delete_event(
+    State(state): State<AppState>,
+    admin: AdminUser,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ApiError> {
+    let mut tx = begin_write(&state.db).await?;
+    let row: Option<(String, String, Option<i64>, i64)> = sqlx::query_as(
+        "SELECT name, state, series_id, (SELECT COUNT(*) FROM entrants WHERE event_id = events.id)
+         FROM events WHERE id = ?",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((name, st, series, entrants)) = row else {
+        return Err(LifecycleError::NoSuchEvent.into());
+    };
+    if series.is_some() {
+        return Err(ApiError::new(StatusCode::CONFLICT, "series event"));
+    }
+    if entrants > 0 {
+        return Err(ApiError::new(StatusCode::CONFLICT, "has entrants"));
+    }
+    if st != "signup" && st != "cancelled" {
+        return Err(LifecycleError::AlreadyStarted.into());
+    }
+    sqlx::query("DELETE FROM events WHERE id = ?").bind(id).execute(&mut *tx).await?;
+    crate::testdata::unmark(&mut tx, "event", id).await?;
+    audit::record(&mut tx, &actor(&admin), "event.delete", Some(&id.to_string()), Some(json!({"name": name}))).await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ---- staging test data --------------------------------------------------------------------
+
+/// `GET /admin/api/test-data`: `{present}`: whether seeded test data is on the site.
+async fn test_data(State(state): State<AppState>, _admin: AdminUser) -> Result<Json<Value>, ApiError> {
+    let mut conn = state.db.acquire().await?;
+    Ok(Json(json!({ "present": crate::testdata::present(&mut conn).await? })))
+}
+
+/// `POST /admin/api/test-data/seed`: seeds the staging test data (`crate::testdata`). → `201`
+/// with the counts made; 409 when it is already there.
+async fn seed_test_data(
+    State(state): State<AppState>,
+    admin: AdminUser,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let made = crate::testdata::seed(&state, &actor(&admin), now_unix()).await?;
+    Ok((StatusCode::CREATED, Json(made)))
+}
+
+#[derive(Deserialize)]
+struct RemoveReq {
+    #[serde(default)]
+    confirm: String,
+}
+
+/// `POST /admin/api/test-data/remove {"confirm": "remove"}`: deletes exactly the test data.
+/// → `200` with the counts removed.
+async fn remove_test_data(
+    State(state): State<AppState>,
+    admin: AdminUser,
+    Json(req): Json<RemoveReq>,
+) -> Result<Json<Value>, ApiError> {
+    if !req.confirm.trim().eq_ignore_ascii_case("remove") {
+        return Err(bad("confirm must be \"remove\""));
+    }
+    crate::testdata::remove(&state, &actor(&admin)).await.map(Json)
 }

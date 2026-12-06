@@ -168,6 +168,10 @@ async fn announce(
     let Some(cfg) = state.cfg.ladder.as_ref().filter(|_| channel_configured(state)) else {
         return Ok(());
     };
+    // Staging test events never reach Discord.
+    if crate::testdata::is_test_event(conn, id).await? {
+        return Ok(());
+    }
     let site = cfg.site.trim_end_matches('/');
     crate::ladder::posts::queue(conn, &format!("{name} · {what} · {site}/events/{id}"), now).await
 }

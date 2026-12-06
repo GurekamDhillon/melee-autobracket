@@ -59,6 +59,17 @@ enum AdminCmd {
     /// Event entrants.
     #[command(subcommand)]
     Entrant(EntrantCmd),
+    /// Staging test data: clearly marked fake events, players and ladder disputes.
+    #[command(subcommand)]
+    TestData(TestDataCmd),
+}
+
+#[derive(Subcommand)]
+enum TestDataCmd {
+    /// Seed the test data (refused while some is there).
+    Seed,
+    /// Delete exactly the test data.
+    Remove,
 }
 
 #[derive(Subcommand)]
@@ -444,6 +455,12 @@ fn request(cmd: AdminCmd) -> anyhow::Result<Request> {
                 Vec::new(),
             )
         },
+        AdminCmd::TestData(TestDataCmd::Seed) => {
+            simple(Method::POST, "/v1/admin/test-data/seed".into(), Vec::new())
+        }
+        AdminCmd::TestData(TestDataCmd::Remove) => {
+            simple(Method::POST, "/v1/admin/test-data/remove".into(), Vec::new())
+        }
         AdminCmd::Entrant(EntrantCmd::Remove { event, tag }) => simple(
             Method::DELETE,
             path_of(&[

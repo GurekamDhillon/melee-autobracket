@@ -587,7 +587,7 @@ async fn seasons_and_reports() {
         .bind(game).bind(a).fetch_one(&app.state.db).await.unwrap();
     for (method, path, body) in [
         (Method::GET, "/admin/api/ladder/seasons".to_owned(), Value::Null),
-        (Method::POST, "/admin/api/ladder/seasons".to_owned(), json!({"name": "Season 2"})),
+        (Method::POST, "/admin/api/ladder/seasons".to_owned(), json!({"name": "Season 2", "confirm": "Season 2"})),
         (Method::GET, "/admin/api/ladder/reports".to_owned(), Value::Null),
         (Method::POST, format!("/admin/api/ladder/reports/{report}/close"), json!({})),
     ] {
@@ -597,8 +597,15 @@ async fn seasons_and_reports() {
     }
     let s = get(&app, "/admin/api/ladder/seasons").await;
     assert_eq!(s["seasons"].as_array().unwrap().len(), 1);
-    assert_eq!(post(&app, "/admin/api/ladder/seasons", &json!({"name": " "})).await.0, 400);
-    let (status, made) = post(&app, "/admin/api/ladder/seasons", &json!({"name": "Season 2"})).await;
+    assert_eq!(post(&app, "/admin/api/ladder/seasons", &json!({"name": " ", "confirm": " "})).await.0, 400);
+    // Typed confirm: the name must be typed again; a stray click starts nothing.
+    for body in [json!({"name": "Season 2"}), json!({"name": "Season 2", "confirm": ""}), json!({"name": "Season 2", "confirm": "Season"})] {
+        let (status, v) = post(&app, "/admin/api/ladder/seasons", &body).await;
+        assert_eq!(status, 400, "{v}");
+        assert!(v.to_string().contains("confirm"), "{v}");
+    }
+    assert_eq!(get(&app, "/admin/api/ladder/seasons").await["seasons"].as_array().unwrap().len(), 1);
+    let (status, made) = post(&app, "/admin/api/ladder/seasons", &json!({"name": "Season 2", "confirm": "Season 2"})).await;
     assert_eq!(status, 201, "{made}");
     let s = get(&app, "/admin/api/ladder/seasons").await;
     assert_eq!(s["seasons"][0]["name"], "Season 2");
@@ -633,7 +640,7 @@ async fn players_disable_keys_and_rekey() {
         (Method::POST, format!("/admin/api/accounts/{ava}/disable"), json!({"disabled": true})),
         (Method::GET, format!("/admin/api/accounts/{ava}/keys"), Value::Null),
         (Method::DELETE, format!("/admin/api/accounts/{ava}/keys/1"), Value::Null),
-        (Method::POST, "/admin/api/players/key-sub-a/rekey".into(), json!({"new_key": "f".repeat(64)})),
+        (Method::POST, "/admin/api/players/key-sub-a/rekey".into(), json!({"new_key": "f".repeat(64), "confirm": "Ava"})),
     ];
     for (method, path, body) in &paths {
         for who in [TestWeb::player("sub-b"), admin_no_mfa(), admin_stale()] {
@@ -666,10 +673,16 @@ async fn players_disable_keys_and_rekey() {
     assert!(keys["keys"].as_array().unwrap().iter().any(|k| k["id"] == 1 && k["revoked_at"].is_i64()));
 
     // Rekey: validation, then the move.
-    assert_eq!(post(&app, "/admin/api/players/key-sub-a/rekey", &json!({"new_key": "xyz"})).await.0, 400);
+    assert_eq!(post(&app, "/admin/api/players/key-sub-a/rekey", &json!({"new_key": "xyz", "confirm": "ava"})).await.0, 400);
     assert_eq!(post(&app, "/admin/api/players/nobody/rekey", &json!({"new_key": "f".repeat(64)})).await.0, 404);
-    assert_eq!(post(&app, "/admin/api/players/key-sub-a/rekey", &json!({"new_key": "key-sub-b"})).await.0, 400);
-    assert_eq!(post(&app, "/admin/api/players/key-sub-a/rekey", &json!({"new_key": "f".repeat(64)})).await.0, 204);
+    assert_eq!(post(&app, "/admin/api/players/key-sub-a/rekey", &json!({"new_key": "key-sub-b", "confirm": "Ava"})).await.0, 400);
+    // Typed confirm: without the player's tag, or with another, nothing moves.
+    for body in [json!({"new_key": "f".repeat(64)}), json!({"new_key": "f".repeat(64), "confirm": ""}), json!({"new_key": "f".repeat(64), "confirm": "Bo"})] {
+        let (status, v) = post(&app, "/admin/api/players/key-sub-a/rekey", &body).await;
+        assert_eq!(status, 400, "{v}");
+        assert!(v.to_string().contains("confirm"), "{v}");
+    }
+    assert_eq!(post(&app, "/admin/api/players/key-sub-a/rekey", &json!({"new_key": "f".repeat(64), "confirm": "Ava"})).await.0, 204);
     let tag: String = sqlx::query_scalar("SELECT tag FROM players WHERE key = ?").bind("f".repeat(64)).fetch_one(&app.state.db).await.unwrap();
     assert_eq!(tag, "Ava");
 
@@ -738,4 +751,274 @@ async fn ruleset_is_edited_and_applies_to_new_events() {
     assert_eq!(r["custom"], false);
     let actions: Vec<String> = audit_actions(&app).await.into_iter().map(|(a, _, _)| a).collect();
     assert!(actions.contains(&"ruleset.set".to_owned()) && actions.contains(&"ruleset.reset".to_owned()), "{actions:?}");
+}
+
+// ---- deleting series and events -------------------------------------------------------------
+
+/// Deleting a series: its upcoming events nobody entered go; a past event, a live one and an
+/// upcoming one with an entrant stay, as one-off events. Audited; refused to a player and an
+/// organiser without a second factor.
+#[tokio::test]
+async fn series_delete_keeps_past_live_and_entered_events() {
+    let app = TestApp::spawn_identity(|_| {}).await;
+    let (status, made) = post(&app, "/admin/api/series", &weekly()).await;
+    assert_eq!(status, 201, "{made}");
+    let id = made["id"].as_i64().unwrap();
+    let next: i64 = sqlx::query_scalar("SELECT id FROM events WHERE series_id = ?").bind(id).fetch_one(&app.state.db).await.unwrap();
+    // Older events of the series: one done, one live, one upcoming with an entrant.
+    let db = &app.state.db;
+    let mut kept = Vec::new();
+    for st in ["complete", "running", "signup"] {
+        let ev: i64 = sqlx::query_scalar(
+            "INSERT INTO events (name, format, ruleset_json, state, created_at, starts_at, series_id, checkin_mins)
+             SELECT name || ' old', format, ruleset_json, ?, created_at, starts_at, series_id, checkin_mins FROM events WHERE id = ?
+             RETURNING id",
+        )
+        .bind(st)
+        .bind(next)
+        .fetch_one(db)
+        .await
+        .unwrap();
+        kept.push(ev);
+    }
+    player(&app, "sub-p", "Pat").await;
+    sqlx::query("INSERT INTO entrants (event_id, player_key, seed, engine_build) VALUES (?, 'key-sub-p', 0, 'x')")
+        .bind(kept[2])
+        .execute(db)
+        .await
+        .unwrap();
+
+    let path = format!("/admin/api/series/{id}");
+    for who in [TestWeb::player("sub-p"), admin_no_mfa(), admin_stale()] {
+        assert_eq!(send(&app, &who, Method::DELETE, &path, None).await.0, 403);
+    }
+    let (status, v) = send(&app, &admin(), Method::DELETE, &path, None).await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(v["events_removed"], 1);
+    let left: Vec<(i64, Option<i64>)> = sqlx::query_as("SELECT id, series_id FROM events ORDER BY id").fetch_all(db).await.unwrap();
+    assert_eq!(left, kept.iter().map(|k| (*k, None)).collect::<Vec<_>>());
+    assert_eq!(get(&app, "/admin/api/series").await["series"].as_array().unwrap().len(), 0);
+    assert_eq!(send(&app, &admin(), Method::DELETE, &path, None).await.0, 404);
+    // The tick makes nothing more for it.
+    series::tick(&app.state, now_unix()).await.unwrap();
+    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM events").fetch_one(db).await.unwrap();
+    assert_eq!(n, 3);
+    let actions: Vec<String> = audit_actions(&app).await.into_iter().map(|(a, _, _)| a).collect();
+    assert!(actions.contains(&"series.delete".to_owned()), "{actions:?}");
+}
+
+/// Deleting an event: a one-off nobody entered, open or cancelled, goes; one with an entrant,
+/// one that started and one of a series are refused.
+#[tokio::test]
+async fn one_off_event_delete() {
+    let app = TestApp::spawn_identity(|_| {}).await;
+    let now = now_unix();
+    let make = |name: &'static str| {
+        let app = &app;
+        async move {
+            let (status, v) = post(app, "/admin/api/events", &json!({"name": name, "starts_at": now + 86_400})).await;
+            assert_eq!(status, 201, "{v}");
+            v["id"].as_i64().unwrap()
+        }
+    };
+    let empty = make("Empty").await;
+    let entered = make("Entered").await;
+    let cancelled = make("Cancelled").await;
+    let started = make("Started").await;
+    player(&app, "sub-p", "Pat").await;
+    player(&app, "sub-q", "Quin").await;
+    for (ev, key) in [(entered, "key-sub-p"), (started, "key-sub-p"), (started, "key-sub-q")] {
+        sqlx::query("INSERT INTO entrants (event_id, player_key, seed, engine_build) VALUES (?, ?, (SELECT COUNT(*) FROM entrants WHERE event_id = ?), 'x')")
+            .bind(ev).bind(key).bind(ev).execute(&app.state.db).await.unwrap();
+    }
+    assert_eq!(post(&app, &format!("/admin/api/events/{cancelled}/cancel"), &json!({})).await.0, 204);
+    assert_eq!(post(&app, &format!("/admin/api/events/{started}/start"), &json!({})).await.0, 200);
+    post(&app, "/admin/api/series", &weekly()).await;
+    let of_series: i64 = sqlx::query_scalar("SELECT id FROM events WHERE series_id IS NOT NULL").fetch_one(&app.state.db).await.unwrap();
+
+    let del = |id: i64| {
+        let app = &app;
+        async move { send(app, &admin(), Method::DELETE, &format!("/admin/api/events/{id}"), None).await.0 }
+    };
+    assert_eq!(send(&app, &TestWeb::player("sub-p"), Method::DELETE, &format!("/admin/api/events/{empty}"), None).await.0, 403);
+    assert_eq!(del(entered).await, 409);
+    assert_eq!(del(started).await, 409);
+    assert_eq!(del(of_series).await, 409);
+    assert_eq!(del(empty).await, 204);
+    assert_eq!(del(cancelled).await, 204);
+    assert_eq!(del(empty).await, 404);
+    let left: Vec<i64> = sqlx::query_scalar("SELECT id FROM events ORDER BY id").fetch_all(&app.state.db).await.unwrap();
+    assert_eq!(left, vec![entered, started, of_series]);
+    let deletes = audit_actions(&app).await.into_iter().filter(|(a, _, _)| a == "event.delete").count();
+    assert_eq!(deletes, 2);
+}
+
+// ---- staging test data ------------------------------------------------------------------------
+
+/// Row counts of the tables test data touches.
+async fn table_counts(app: &TestApp) -> Vec<(&'static str, i64)> {
+    let mut out = Vec::new();
+    for t in ["accounts", "players", "events", "entrants", "sets", "queue", "event_series", "ladder_links",
+        "ladder_client_keys", "ladder_seasons", "ladder_sets", "ladder_games", "ladder_uploads", "ladder_ratings",
+        "game_reports", "test_data"] {
+        let n: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {t}")))
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+        out.push((t, n));
+    }
+    out
+}
+
+/// Seed test data: every permutation asked for is there, marked; the real account, its player,
+/// its event, the open season and its ratings are untouched; nothing reaches Discord; a second
+/// seed is refused. Remove (typed "remove") deletes exactly the test rows, including events a
+/// test series made since. Both refuse a player and an organiser without a second factor.
+#[tokio::test]
+async fn test_data_seeds_and_removes_exactly_its_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let hook = dir.path().join("webhook");
+    std::fs::write(&hook, "http://127.0.0.1:9/api/webhooks/1/x").unwrap();
+    let app = TestApp::spawn_identity(|cfg| {
+        cfg.ladder = Some(LadderConfig {
+            site: "https://melee.test".into(),
+            webhook_url_file: Some(hook),
+            webhook_url_prefix: "http://127.0.0.1:9/api/webhooks/".into(),
+            members_only: false,
+            ..LadderConfig::default()
+        })
+    })
+    .await;
+    let db = &app.state.db;
+    // The real site: an owner account with a player, a code, a rating in the open season, and an
+    // event of their own.
+    let owner = player(&app, "sub-owner", "Owner").await;
+    sqlx::query("INSERT OR IGNORE INTO ladder_seasons (id, name, started_at) VALUES (1, 'Season 1', 1)").execute(db).await.unwrap();
+    let season1: String = sqlx::query_scalar("SELECT name FROM ladder_seasons WHERE id = 1").fetch_one(db).await.unwrap();
+    sqlx::query("INSERT INTO ladder_links (account_id, code, linked_at) VALUES (?, 'OWNR#1', 1)").bind(owner).execute(db).await.unwrap();
+    sqlx::query("INSERT INTO ladder_ratings (account_id, season_id, rating, rd, vol, rated_at) VALUES (?, 1, 1600, 50, 0.06, 1)")
+        .bind(owner).execute(db).await.unwrap();
+    let (_, real) = post(&app, "/admin/api/events", &json!({"name": "Real Cup", "starts_at": now_unix() + 86_400})).await;
+    let real = real["id"].as_i64().unwrap();
+    let posts_before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ladder_posts").fetch_one(db).await.unwrap();
+
+    for who in [TestWeb::player("sub-owner"), admin_no_mfa(), admin_stale()] {
+        assert_eq!(send(&app, &who, Method::POST, "/admin/api/test-data/seed", None).await.0, 403);
+        assert_eq!(send(&app, &who, Method::POST, "/admin/api/test-data/remove", Some(&json!({"confirm": "remove"}))).await.0, 403);
+        assert_eq!(send(&app, &who, Method::GET, "/admin/api/test-data", None).await.0, 403);
+    }
+    assert_eq!(get(&app, "/admin/api/test-data").await["present"], false);
+    // (After the refusals above: they made the refused organisers' accounts.)
+    let before = table_counts(&app).await;
+    let (status, made) = post(&app, "/admin/api/test-data/seed", &json!({})).await;
+    assert_eq!(status, 201, "{made}");
+    assert_eq!(made, json!({"accounts": 12, "players": 2, "events": 8, "series": 4, "ladder_sets": 5}));
+    assert_eq!(get(&app, "/admin/api/test-data").await["present"], true);
+    assert_eq!(post(&app, "/admin/api/test-data/seed", &json!({})).await.0, 409);
+
+    // Events: every state, both formats, Bo3 and Bo5, with and without check-in.
+    let evs: Vec<(String, String, String, Option<i64>, i64)> = sqlx::query_as(
+        "SELECT name, state, format, checkin_mins, json_extract(ruleset_json, '$.best_of') FROM events
+         WHERE id IN (SELECT id FROM test_data WHERE kind = 'event') ORDER BY id",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap();
+    assert!(evs.iter().all(|e| e.0.starts_with("Test ")), "{evs:?}");
+    for st in ["signup", "running", "complete", "cancelled"] {
+        assert!(evs.iter().any(|e| e.1 == st), "{st}: {evs:?}");
+    }
+    for f in ["single_elim", "double_elim"] {
+        assert!(evs.iter().any(|e| e.2 == f), "{f}");
+    }
+    assert!(evs.iter().any(|e| e.4 == 3) && evs.iter().any(|e| e.4 == 5));
+    assert!(evs.iter().any(|e| e.3.is_some()) && evs.iter().any(|e| e.3.is_none()));
+    let checkin_open = get(&app, "/admin/api/events").await["upcoming"]
+        .as_array().unwrap().iter().any(|e| e["name"] == "Test Check-in" && e["checked_in"] == 4);
+    assert!(checkin_open);
+    // Series: each cadence and a paused one.
+    let series: Vec<(String, Option<i64>)> = sqlx::query_as("SELECT cadence, paused_at FROM event_series ORDER BY id").fetch_all(db).await.unwrap();
+    for c in ["daily", "weekly", "monthly"] {
+        assert!(series.iter().any(|s| s.0 == c), "{c}");
+    }
+    assert!(series.iter().any(|s| s.1.is_some()));
+    // Players: "Test 01" on; client-only ones; install keys; a disabled account.
+    let found = get(&app, "/admin/api/players?q=Test").await;
+    let accounts = found["accounts"].as_array().unwrap();
+    assert_eq!(accounts.len(), 12, "{found}");
+    assert!(accounts.iter().any(|a| a["disabled"] == true));
+    assert!(accounts.iter().any(|a| a["keys"].as_i64().unwrap() > 0));
+    assert_eq!(found["players"].as_array().unwrap().len(), 2);
+    // Disputes (a disputed set, a held one, a desync), review items, a report.
+    let d = get(&app, "/admin/api/ladder/disputes").await;
+    let sets = d["sets"].as_array().unwrap();
+    assert_eq!(sets.len(), 3, "{d}");
+    let games: Vec<&Value> = sets.iter().flat_map(|s| s["games"].as_array().unwrap()).collect();
+    assert!(games.iter().any(|g| g["held"] == true));
+    assert!(games.iter().any(|g| g["end"] == "desync"));
+    assert!(games.iter().any(|g| g["copies"].as_array().unwrap().len() == 2 && g["state"] == "disputed"));
+    let lone: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ladder_games WHERE state = 'pending' AND held = 0 AND uploaded_a + uploaded_b = 1")
+        .fetch_one(db).await.unwrap();
+    assert_eq!(lone, 1);
+    assert_eq!(get(&app, "/admin/api/queue").await.as_array().unwrap().len(), 2);
+    assert_eq!(get(&app, "/admin/api/ladder/reports").await["reports"].as_array().unwrap().len(), 1);
+    // The real season stays the open one, its standings as they were; the test season is over.
+    let open: Vec<(i64, String)> = sqlx::query_as("SELECT id, name FROM ladder_seasons WHERE ended_at IS NULL").fetch_all(db).await.unwrap();
+    assert_eq!(open, vec![(1, season1)]);
+    let rated: Vec<i64> = sqlx::query_scalar("SELECT account_id FROM ladder_ratings WHERE season_id = 1").fetch_all(db).await.unwrap();
+    assert_eq!(rated, vec![owner]);
+
+    // Organisers act on it; the series tick makes the test series' events; nothing is posted.
+    let disputed = sets.iter().find(|s| s["state"] == "disputed").unwrap()["id"].as_i64().unwrap();
+    assert_eq!(post(&app, &format!("/admin/api/ladder/sets/{disputed}/resolve"), &json!({"outcome": "a"})).await.0, 204);
+    let item = get(&app, "/admin/api/queue").await[0]["id"].as_i64().unwrap();
+    assert_eq!(post(&app, &format!("/admin/api/queue/{item}/resolve"), &json!({"Award": {"slot": 0}})).await.0, 204);
+    for t in [now_unix(), now_unix() + 3600, now_unix() + 40 * 60] {
+        series::tick(&app.state, t).await.unwrap();
+    }
+    let made_by_series: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM events WHERE series_id IS NOT NULL").fetch_one(db).await.unwrap();
+    assert_eq!(made_by_series, 3, "the three running test series each made an event");
+    // The only post is the real event's own "Signups open".
+    let posts: Vec<String> = sqlx::query_scalar("SELECT body FROM ladder_posts WHERE id > ? ORDER BY id")
+        .bind(posts_before)
+        .fetch_all(db)
+        .await
+        .unwrap();
+    assert_eq!(posts, vec![format!("Real Cup · Signups open · https://melee.test/events/{real}")], "test data never reaches Discord");
+    let rated: Vec<i64> = sqlx::query_scalar("SELECT account_id FROM ladder_ratings WHERE season_id = 1").fetch_all(db).await.unwrap();
+    assert_eq!(rated, vec![owner]);
+
+    // Remove: typed confirm, then exactly the test rows go.
+    for body in [json!({}), json!({"confirm": ""}), json!({"confirm": "yes"})] {
+        assert_eq!(post(&app, "/admin/api/test-data/remove", &body).await.0, 400);
+    }
+    let (status, gone) = post(&app, "/admin/api/test-data/remove", &json!({"confirm": "remove"})).await;
+    assert_eq!(status, 200, "{gone}");
+    assert_eq!(gone["accounts"], 12);
+    assert_eq!(table_counts(&app).await, before);
+    let tag: String = sqlx::query_scalar("SELECT tag FROM players WHERE account_id = ?").bind(owner).fetch_one(db).await.unwrap();
+    assert_eq!(tag, "Owner");
+    let name: String = sqlx::query_scalar("SELECT name FROM events WHERE id = ?").bind(real).fetch_one(db).await.unwrap();
+    assert_eq!(name, "Real Cup");
+    assert_eq!(get(&app, "/admin/api/test-data").await["present"], false);
+    let actions: Vec<String> = audit_actions(&app).await.into_iter().map(|(a, _, _)| a).collect();
+    assert!(actions.contains(&"testdata.seed".to_owned()) && actions.contains(&"testdata.remove".to_owned()));
+    // And it can be seeded again.
+    assert_eq!(post(&app, "/admin/api/test-data/seed", &json!({})).await.0, 201);
+}
+
+/// The signed routes behind `autobracket admin test-data seed|remove`.
+#[tokio::test]
+async fn test_data_over_the_signed_api() {
+    let app = TestApp::spawn(|cfg| cfg.ladder = Some(ladder_cfg())).await;
+    let to = app.as_to();
+    let res = to.post_json("/v1/admin/test-data/seed", &json!({})).await;
+    assert_eq!(res.status(), 201);
+    assert_eq!(to.post_json("/v1/admin/test-data/seed", &json!({})).await.status(), 409);
+    let res = to.post_json("/v1/admin/test-data/remove", &json!({})).await;
+    assert_eq!(res.status(), 200);
+    let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM test_data").fetch_one(&app.state.db).await.unwrap();
+    assert_eq!(left, 0);
+    let unsigned = reqwest::Client::new().post(format!("{}/v1/admin/test-data/seed", app.url)).send().await.unwrap();
+    assert_eq!(unsigned.status(), 401);
 }

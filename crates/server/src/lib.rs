@@ -46,6 +46,7 @@ pub mod series;
 pub mod state;
 #[cfg(feature = "testkit")]
 pub mod testkit;
+pub mod testdata;
 pub mod verify_worker;
 pub mod wipe;
 pub mod worker;

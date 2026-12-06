@@ -18,6 +18,9 @@
 .adm-cell { display: inline-flex; flex-direction: column; gap: var(--sp-1); }
 .adm-cell .ld-chip { width: fit-content; }
 .adm-row-acts { display: flex; justify-content: flex-end; gap: var(--sp-2); }
+.adm-typed { gap: var(--sp-2); }
+.adm-typed .adm-f { flex: 0 1 calc(var(--sp-7) * 3); }
+.adm-danger:disabled { opacity: 0.5; cursor: not-allowed; }
 .adm-danger.armed { border-color: var(--color-danger); color: var(--color-danger); }
 .adm-err { margin: 0 0 0 var(--sp-2); vertical-align: middle; }
 .adm-empty { min-height: 0; margin-top: var(--sp-3); padding: var(--sp-4); }

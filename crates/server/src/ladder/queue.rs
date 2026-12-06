@@ -296,7 +296,7 @@ pub async fn tick(state: &AppState, now: i64) -> Result<(), sqlx::Error> {
 
     let active: Vec<(i64, i64, i64, String, String, i64, i64)> = sqlx::query_as(
         "SELECT id, a, b, code_a, code_b, created_at, last_activity_at FROM ladder_sets
-         WHERE state = 'active'",
+         WHERE state = 'active' AND id NOT IN (SELECT id FROM test_data WHERE kind = 'ladder_set')",
     )
     .fetch_all(&state.db)
     .await?;

@@ -618,7 +618,7 @@ async fn disputed(
     .bind(set_id)
     .execute(&mut *conn)
     .await?;
-    super::posts::queue(conn, &format!("Ladder set {set_id}: a game is disputed, held for an organiser."), now).await
+    super::posts::queue_for_set(conn, set_id, &format!("Ladder set {set_id}: a game is disputed, held for an organiser."), now).await
 }
 
 // ---- vouching and proof -----------------------------------------------------------------

@@ -30,6 +30,15 @@ pub async fn queue(conn: &mut SqliteConnection, body: &str, now: i64) -> Result<
     Ok(())
 }
 
+/// Queues a post about ladder set `set_id`, unless the set is staging test data
+/// ([`crate::testdata`]): test sets never reach Discord.
+pub async fn queue_for_set(conn: &mut SqliteConnection, set_id: i64, body: &str, now: i64) -> Result<(), sqlx::Error> {
+    if crate::testdata::is_test_ladder_set(conn, set_id).await? {
+        return Ok(());
+    }
+    queue(conn, body, now).await
+}
+
 /// The webhook URL, from its file; `None` when not configured or not a webhook URL.
 pub fn webhook_url(state: &AppState) -> Option<String> {
     let cfg = state.cfg.ladder.as_ref()?;

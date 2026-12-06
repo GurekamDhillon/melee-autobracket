@@ -96,6 +96,30 @@
     return b;
   }
 
+  // An irreversible action with wide effect: its button stays off until `word()` is typed in
+  // the Confirm field beside it.
+  function typed(label, word, run) {
+    const box = el("div", "adm-inline adm-typed");
+    const c = input("text", "", { spellcheck: false, autocomplete: "off" });
+    const b = btn(label, "adm-danger");
+    const sync = () => {
+      const w = word().trim();
+      b.disabled = !w || c.value.trim().toLowerCase() !== w.toLowerCase();
+      c.placeholder = w;
+    };
+    c.addEventListener("input", sync);
+    b.addEventListener("click", async () => {
+      if (b.disabled) return;
+      b.disabled = true;
+      if (await run(b, c.value.trim())) c.value = "";
+      sync();
+    });
+    box.append(field("Confirm", c), b);
+    box.sync = sync;
+    sync();
+    return box;
+  }
+
   // Runs `fn` for a button; on failure the error chip goes after the button.
   async function act(b, fn) {
     const old = b.parentNode && b.parentNode.querySelector(".adm-err");
@@ -283,7 +307,8 @@
           btn("Edit", null, () => seriesForm(sp, s)),
           btn(s.paused ? "Resume" : "Pause", null, async (e) => {
             if (await act(e.currentTarget, () => api("POST", "/admin/api/series/" + s.id + "/pause", { paused: !s.paused }))) refresh();
-          }));
+          }),
+          armed("Delete", async (b) => { if (await act(b, () => api("DELETE", "/admin/api/series/" + s.id))) refresh(); }));
         const name = cell(el("span", "ld-who", s.name_pattern));
         if (s.paused) name.append(el("span", "ld-chip", "Paused"));
         return [name, seriesWhen(s), s.checkin_mins + " min", next, tools];
@@ -304,17 +329,20 @@
             armed("Start", async (b) => { if (await act(b, () => api("POST", "/admin/api/events/" + e.id + "/start", {}))) refresh(); }),
             armed("Cancel", async (b) => { if (await act(b, () => api("POST", "/admin/api/events/" + e.id + "/cancel", {}))) refresh(); }));
         }
+        if (deletable(e)) tools.append(armed("Delete", async (b) => { if (await act(b, () => api("DELETE", "/admin/api/events/" + e.id))) refresh(); }));
         const checkin = e.checkin_mins === null ? dash : e.checked_in + " / " + e.entrants;
         return [el("span", "ld-who", e.name), when(e.starts_at), stateTag(e.state), String(e.entrants), checkin, tools];
       })));
     const rp = el("div", "adm-sub");
     rp.append(el("span", "t-label", "Recent"));
     rp.append(table(
-      ["Name", "Start", "State", "Entrants"],
+      ["Name", "Start", "State", "Entrants", ""],
       events.recent.map((e) => {
         const a = el("a", "tag", e.name);
         a.href = AB.eventHref(e.id);
-        return [a, when(e.starts_at), stateTag(e.state), String(e.entrants)];
+        const tools = el("span", "adm-row-acts");
+        if (deletable(e)) tools.append(armed("Delete", async (b) => { if (await act(b, () => api("DELETE", "/admin/api/events/" + e.id))) refresh(); }));
+        return [a, when(e.starts_at), stateTag(e.state), String(e.entrants), tools];
       })));
     ep.append(rp);
     wrap.append(ep);
@@ -393,6 +421,9 @@
     }, () => f.remove());
     placeForm(p, f);
   }
+
+  // A one-off event nobody entered, not started (or cancelled): it can go.
+  const deletable = (e) => e.series_id === null && e.entrants === 0 && (e.state === "signup" || e.state === "cancelled");
 
   // ---- Disputes: ladder sets held for an organiser, and the bracket review queue ------------
 
@@ -491,9 +522,12 @@
     if (d.ladder) {
       const name = input("text", "Season " + (d.seasons.length + 1), { maxLength: 40 });
       const row = el("div", "adm-inline adm-form");
-      const start = armed("Start", async (b) => {
-        if (await act(b, () => api("POST", "/admin/api/ladder/seasons", { name: name.value }))) refresh();
+      const start = typed("Start", () => name.value, async (b, confirm) => {
+        const ok = await act(b, () => api("POST", "/admin/api/ladder/seasons", { name: name.value, confirm }));
+        if (ok) refresh();
+        return ok;
       });
+      name.addEventListener("input", () => start.sync());
       row.append(field("Name", name), start);
       p.append(row);
     }
@@ -535,9 +569,14 @@
     fresh.classList.add("adm-mono");
     const old = input("text", oldKey, { readOnly: true });
     old.classList.add("adm-mono");
-    const f = form([field("Player", input("text", label, { readOnly: true })), field("Key", old, true), field("New key", fresh, true)],
-      () => api("POST", "/admin/api/players/" + encodeURIComponent(oldKey) + "/rekey", { new_key: fresh.value.trim() }).then(refresh),
+    const confirm = input("text", "", { spellcheck: false, autocomplete: "off", placeholder: label });
+    const f = form([field("Player", input("text", label, { readOnly: true })), field("Key", old, true), field("New key", fresh, true), field("Confirm", confirm)],
+      () => api("POST", "/admin/api/players/" + encodeURIComponent(oldKey) + "/rekey", { new_key: fresh.value.trim(), confirm: confirm.value.trim() }).then(refresh),
       () => f.remove());
+    const save = f.querySelector("button[type=submit]");
+    const sync = () => { save.disabled = confirm.value.trim().toLowerCase() !== label.toLowerCase(); };
+    confirm.addEventListener("input", sync);
+    sync();
     placeForm(p, f);
   }
 
@@ -670,6 +709,27 @@
     return wrap;
   }
 
+  // ---- Test data: clearly marked fake rows for a staging site ------------------------------
+
+  async function drawTestData() {
+    const d = await load("/admin/api/test-data");
+    const wrap = el("div", "adm-stack");
+    const p = panel("Test data", null, el("span", "ld-chip" + (d.present ? " ok" : ""), d.present ? "Seeded" : "None"));
+    const acts = el("div", "adm-acts");
+    if (!d.present) {
+      acts.append(armed("Seed", async (b) => { if (await act(b, () => api("POST", "/admin/api/test-data/seed"))) refresh(); }));
+    } else {
+      acts.append(typed("Remove", () => "remove", async (b, confirm) => {
+        const ok = await act(b, () => api("POST", "/admin/api/test-data/remove", { confirm }));
+        if (ok) refresh();
+        return ok;
+      }));
+    }
+    p.append(acts);
+    wrap.append(p);
+    return wrap;
+  }
+
   // ---- tabs -------------------------------------------------------------------------------
 
   const TABS = [
@@ -679,6 +739,7 @@
     ["reports", "Reports", drawReports],
     ["players", "Players", drawPlayers],
     ["ruleset", "Ruleset", drawRuleset],
+    ["test", "Test data", drawTestData],
   ];
   let current = null;
 

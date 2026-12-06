@@ -213,7 +213,7 @@ pub async fn ingest(
                 .bind(set_id)
                 .execute(&mut *tx)
                 .await?;
-                super::posts::queue(&mut tx, &format!("Ladder set {set_id}: broadcasts disagree, held for an organiser."), now).await?;
+                super::posts::queue_for_set(&mut tx, set_id, &format!("Ladder set {set_id}: broadcasts disagree, held for an organiser."), now).await?;
             }
             id
         }
@@ -616,8 +616,9 @@ pub async fn lost(
     .bind(now)
     .execute(&mut *tx)
     .await?;
-    super::posts::queue(
+    super::posts::queue_for_set(
         &mut tx,
+        set_id,
         &format!("Ladder set {set_id}: a game was not recorded; please replay it."),
         now,
     )
