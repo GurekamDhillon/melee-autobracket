@@ -1,5 +1,5 @@
-<p class="notice" id="status" role="status" hidden></p>
-<main id="main" class="ld">
+<p class="notice error" id="status" role="status" hidden></p>
+<main id="main" class="ld" aria-busy="true">
   <div class="ld-head">
     <div class="ld-title">
       <div class="t-label">Ladder · Queue</div>
@@ -26,7 +26,7 @@
         </div>
         <div class="ld-code" id="code-state">–</div>
         <div class="ld-field">
-          <input id="code" placeholder="ABCD#123" autocomplete="off" maxlength="12" aria-label="Connect code" aria-describedby="code-error">
+          <input id="code" class="field" placeholder="ABCD#123" autocomplete="off" maxlength="12" aria-label="Connect code" aria-describedby="code-error">
           <button id="save-code" class="btn" type="button">Save</button>
           <a id="sign-in" class="btn btn-accent" href="/oauth2/sign_in?rd=/ladder/queue" hidden>Sign in</a>
         </div>

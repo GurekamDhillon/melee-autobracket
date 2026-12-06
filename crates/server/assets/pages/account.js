@@ -1,19 +1,20 @@
-// Account settings: /account.
+// Account settings: /account. One row per setting: its label, then a switch.
 (function () {
   const { el, getJson, setNotice } = AB;
-  const main = document.getElementById("main");
-  const box = el("input");
+  const box = el("input", "switch");
   box.type = "checkbox";
   box.id = "recaps-public";
+  box.setAttribute("role", "switch");
   box.disabled = true;
   const label = el("label", null, "Show my set recaps publicly");
   label.htmlFor = box.id;
-  const row = el("div", "ld-row");
-  row.append(box, label);
-  main.replaceChildren(row);
+  const row = el("li", "ld-setting");
+  row.append(label, box);
+  document.getElementById("settings").replaceChildren(row);
   getJson("/account/api/settings").then((s) => {
     box.checked = s.recaps_public;
     box.disabled = false;
+    document.getElementById("main").removeAttribute("aria-busy");
   }).catch((e) => setNotice("status", "Error " + (e.status || "–")));
   box.addEventListener("change", async () => {
     const want = box.checked;

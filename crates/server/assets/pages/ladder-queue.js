@@ -48,6 +48,7 @@
     const box = $("code-error");
     box.textContent = label || "";
     box.hidden = !label;
+    $("code").setAttribute("aria-invalid", label ? "true" : "false");
   }
 
   function saveRefusal(e) {
@@ -88,6 +89,7 @@
     const proof = $("code-proof");
     proof.hidden = !me.code;
     proof.textContent = me.verified ? "Verified" : "Unverified";
+    proof.classList.toggle("ok", !!me.verified);
     const s = me.queue;
     $("join").hidden = !me.member || s.state !== "idle";
     $("leave").hidden = s.state !== "queued";
@@ -123,8 +125,9 @@
       const m = await getJson("/ladder/api/me");
       if (m.account_id === null) signedOut();
       else { render(m); setNotice("status", ""); }
+      $("main").removeAttribute("aria-busy");
     } catch (e) {
-      if (e.status === 401) signedOut();
+      if (e.status === 401) { signedOut(); $("main").removeAttribute("aria-busy"); }
       else setNotice("status", "Error " + (e.status || "–"));
     }
   }
