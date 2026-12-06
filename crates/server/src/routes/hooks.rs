@@ -168,9 +168,16 @@ async fn idp_intent(
             ]),
         );
     }
-    for key in ["updateHumanUser", "updateUser"] {
-        if let Some(update) = response.get_mut(key).and_then(Value::as_object_mut) {
-            update.insert("profile".into(), profile.clone());
+    // `updateHumanUser` (UpdateHumanUserRequest) carries the profile at its top level; Zitadel v4's
+    // `updateUser` (UpdateUserRequest) nests it under `human` and rejects a top-level `profile`
+    // ("unknown field"), which failed a returning user's sign-in.
+    if let Some(update) = response.get_mut("updateHumanUser").and_then(Value::as_object_mut) {
+        update.insert("profile".into(), profile.clone());
+    }
+    if let Some(update) = response.get_mut("updateUser").and_then(Value::as_object_mut) {
+        let human = update.entry("human").or_insert_with(|| json!({}));
+        if let Some(human) = human.as_object_mut() {
+            human.insert("profile".into(), profile.clone());
         }
     }
     tracing::info!(hook = "idp-intent", "discord profile recorded");
