@@ -205,7 +205,64 @@ function drawBackStyled(ctx, mask) {
   crimpBands(ctx, mask);
 }
 
+// Moonwalk (melee.rs local addition, see README.md): a night sky, a big moon disc in the site's
+// accent with an orbit ring, the word MOONWALK across the top and the year under the moon.
+// Words come from the style's art: title [word, year], label (the site's name). All original.
+function drawFrontMoonwalk(ctx, mask) {
+  const w = FACE_W, h = FACE_H;
+  const g = ctx.createLinearGradient(0, 0, 0, h);
+  g.addColorStop(0, A.background[0]); g.addColorStop(0.55, A.background[1]); g.addColorStop(1, A.background[2]);
+  ctx.fillStyle = paint(mask, g, false); ctx.fillRect(0, 0, w, h);
+  // stars: a fixed scatter (seeded), foil
+  const rnd = prng(20261206);
+  for (let i = 0; i < 140; i++) {
+    const x = rnd() * w, y = 90 + rnd() * (h - 180), r = rnd() < 0.12 ? 3 : 1.4;
+    ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fillStyle = paint(mask, 'rgba(255,240,225,0.75)', true); ctx.fill();
+  }
+  // the moon: a lit disc, a soft terminator, plain craters
+  const cx = 370, cy = 610, R = 250;
+  const halo = ctx.createRadialGradient(cx, cy, R * 0.9, cx, cy, R * 1.5);
+  halo.addColorStop(0, 'rgba(255,90,54,0.45)'); halo.addColorStop(1, 'rgba(255,90,54,0)');
+  ctx.fillStyle = paint(mask, halo, false); ctx.fillRect(0, cy - R * 1.6, w, R * 3.2);
+  const mg = ctx.createRadialGradient(cx - 80, cy - 90, 30, cx, cy, R);
+  mg.addColorStop(0, '#ffd2bd'); mg.addColorStop(0.35, A.accent); mg.addColorStop(1, '#7a2412');
+  ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.fillStyle = paint(mask, mg, false); ctx.fill();
+  for (const [x, y, r] of [[-90, -60, 46], [70, 40, 64], [-30, 120, 30], [110, -110, 26], [-140, 70, 22], [20, -150, 18]]) {
+    ctx.beginPath(); ctx.arc(cx + x, cy + y, r, 0, Math.PI * 2);
+    ctx.fillStyle = paint(mask, 'rgba(90,20,6,0.28)', false); ctx.fill();
+    ctx.lineWidth = 3; ctx.strokeStyle = paint(mask, 'rgba(255,214,190,0.35)', true); ctx.stroke();
+  }
+  // the orbit ring, foil, passing in front of the moon's lower half
+  ctx.save(); ctx.translate(cx, cy + 20); ctx.rotate(-0.18); ctx.scale(1, 0.24);
+  ctx.beginPath(); ctx.arc(0, 0, R * 1.32, 0, Math.PI * 2);
+  ctx.lineWidth = 34; ctx.strokeStyle = paint(mask, A.border, true); ctx.stroke();
+  ctx.restore();
+  // the title across the top, fitted to the face
+  const fitFont = (text, size, max, family) => {
+    ctx.font = `700 ${size}px ${family}`;
+    while (size > 20 && ctx.measureText(text).width > max) { size -= 4; ctx.font = `700 ${size}px ${family}`; }
+    return size;
+  };
+  const DISPLAY = '"Barlow Condensed", "Arial Narrow", Impact, sans-serif';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+  fitFont(A.title[0], 210, w - 90, DISPLAY);
+  const tg = ctx.createLinearGradient(0, 160, 0, 320);
+  tg.addColorStop(0, A.titleFill[0]); tg.addColorStop(0.55, A.titleFill[1]); tg.addColorStop(1, A.titleFill[2]);
+  ctx.fillStyle = paint(mask, 'rgba(0,0,0,0.55)', false); ctx.fillText(A.title[0], w / 2 + 6, 306);
+  ctx.fillStyle = paint(mask, tg, true); ctx.fillText(A.title[0], w / 2, 300);
+  // the year under the moon, big
+  fitFont(A.title[1], 230, w - 120, DISPLAY);
+  ctx.fillStyle = paint(mask, 'rgba(0,0,0,0.6)', false); ctx.fillText(A.title[1], w / 2 + 6, 1046);
+  ctx.fillStyle = paint(mask, A.titleFill[0], true); ctx.fillText(A.title[1], w / 2, 1040);
+  // the site's name, small, and a thin frame
+  ctx.font = '500 30px Hasklig, ui-monospace, monospace';
+  ctx.fillStyle = paint(mask, '#e9edf5', false); ctx.fillText(A.label.split('').join(' '), w / 2, 372);
+  ctx.lineWidth = 6; ctx.strokeStyle = paint(mask, A.accent, true); ctx.strokeRect(30, 104, w - 60, h - 208);
+  crimpBands(ctx, mask);
+}
+
 const LAYOUTS = {
+  moonwalk: [drawFrontMoonwalk, drawBackStyled],
   nova: [drawFront, drawBack],
   broadcast: [drawFrontBroadcast, drawBackStyled],
   season: [drawFrontSeason, drawBackStyled],
