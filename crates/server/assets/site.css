@@ -190,7 +190,7 @@ body {
   flex-direction: column;
   background: var(--color-surface);
   color: var(--color-text);
-  font: 400 15px/1.5 var(--f-sans);
+  font: var(--type-body);
   font-synthesis: none;
   overflow-wrap: anywhere;
   overflow-x: clip;
@@ -215,14 +215,30 @@ a.champ-tag:hover, a.champ-tag:focus-visible {
   text-decoration-color: currentColor;
   text-underline-offset: 4px;
 }
-:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .defs { position: absolute; }
+
+/* ---- interaction states: one system for every control ----
+   hover    a layer of text colour over the fill (--state-hover), or an edge one step brighter;
+   pressed  a stronger layer (--state-press); text-only controls dim instead;
+   focus    one ring everywhere: 2 px of the text colour, 2 px off the edge (inset in menus);
+   disabled --state-disabled-opacity, the not-allowed cursor, and no hover or press.
+   A layer is a background-image, so it sits over any fill without knowing its colour. */
+:focus-visible { outline: var(--focus-ring); outline-offset: var(--focus-offset); }
+:focus:not(:focus-visible) { outline: none; }
+:is(button, .btn, .pill, .jump, input, select, textarea, .switch):disabled,
+:is(.btn, .pill, .jump, .card-link)[aria-disabled="true"] {
+  opacity: var(--state-disabled-opacity);
+  cursor: not-allowed;
+  translate: none;
+}
+/* Text-only controls (nav, the footer, quiet table links): pressed, they dim. */
+.nav a:active, .foot-nav a:active, .ld-go:active, .acct-menu a:active, a.link:active { opacity: 0.72; }
 
 /* ---- the shared pieces of type and data: display, mono labels, W/L badges, deltas ---- */
 .t-mono { font-family: var(--f-mono); }
 .t-label {
-  font: 500 11px/1.3 var(--f-mono);
+  font: var(--type-label);
   letter-spacing: 0.12em;
   text-transform: uppercase;
   color: var(--color-text-subtle);
@@ -231,42 +247,55 @@ a.champ-tag:hover, a.champ-tag:focus-visible {
 .badge-w, .badge-l {
   display: inline-block;
   padding: 0 7px;
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
   font: 700 1rem/1.4 var(--f-display);
   letter-spacing: 0.01em;
   text-transform: uppercase;
   white-space: nowrap;
 }
-.badge-w { background: var(--color-accent); border: 1px solid var(--color-accent); color: var(--color-surface); }
+.badge-w { background: var(--color-accent); border: 1px solid var(--color-accent); color: var(--color-on-accent); }
 .badge-l { border: 1px solid var(--color-outline-strong); color: var(--color-text); }
 .delta-up { color: var(--color-accent); font-family: var(--f-mono); }
 .delta-down { color: var(--color-text-muted); font-family: var(--f-mono); }
 /* Hasklig joins `->`, `>=` and the like into one glyph: never in numbers and labels. */
 .t-mono, .t-label, .meta, .foot-credit, .delta-up, .delta-down, code { font-variant-ligatures: none; }
 .spark { display: inline-block; vertical-align: middle; overflow: visible; }
+/* A prose link: always underlined; pointed at, the line thickens. */
+a.link { text-decoration: underline 1px; text-underline-offset: 3px; }
+a.link:hover { text-decoration-thickness: 2px; }
+
+/* ---- buttons: outline (.btn), filled (.btn-accent), Discord's (.btn-discord), quiet (.btn-quiet,
+   text only); .btn-sm is the compact size for tables. All share the states above. ---- */
 .btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  height: 40px;
+  gap: var(--sp-2);
+  height: var(--control-h);
   padding: 0 18px;
   border: 1px solid var(--color-outline-strong);
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   color: var(--color-text);
   background: none;
-  font: 600 14px var(--f-sans);
+  font: var(--type-control);
   text-decoration: none;
   white-space: nowrap;
   cursor: pointer;
+  transition: border-color var(--dur-short) var(--ease-standard), background-color var(--dur-short) var(--ease-standard);
 }
-.btn:hover { border-color: var(--color-text-muted); }
-.btn-accent { background: var(--color-accent); border-color: var(--color-accent); color: var(--color-surface); }
+.btn:hover { border-color: var(--color-outline-hover); background-image: linear-gradient(var(--state-hover) 0 0); }
+.btn:active { background-image: linear-gradient(var(--state-press) 0 0); }
+.btn-accent { background-color: var(--color-accent); border-color: var(--color-accent); color: var(--color-on-accent); }
 .btn-accent:hover { border-color: var(--color-text); }
 /* The Discord sign-in in the top bar: Discord's own blurple so it reads as "sign in with Discord" at a glance. */
-.btn-discord { background: #5865f2; border-color: #5865f2; color: #fff; gap: 8px; font-weight: 700; }
-.btn-discord:hover { background: #6d78f5; border-color: #fff; }
+.btn-discord { background-color: var(--color-discord); border-color: var(--color-discord); color: var(--color-on-live); gap: var(--sp-2); font-weight: 700; }
+.btn-discord:hover { background-color: var(--color-discord-hover); border-color: var(--color-on-live); background-image: none; }
 .btn-discord svg { width: 18px; height: 18px; fill: currentColor; flex: none; }
+.btn-quiet { border-color: transparent; color: var(--color-text-muted); }
+.btn-quiet:hover { border-color: transparent; color: var(--color-text); }
+.btn-sm { height: 32px; padding: 0 12px; font-size: 13px; }
+.btn:disabled:hover, .btn[aria-disabled="true"]:hover { background-image: none; border-color: var(--color-outline-strong); }
+.btn-accent:disabled:hover { border-color: var(--color-accent); }
 
 /* ---- the column every page sits in ---- */
 .wrap { width: 100%; max-width: 76rem; margin-inline: auto; padding-inline: var(--gutter); }
@@ -297,8 +326,9 @@ header.site {
   gap: 5.5px;
   color: var(--color-text);
   text-decoration: none;
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
 }
+.brand:active { opacity: 0.72; }
 .brand-mark { flex: none; width: 30px; height: 30px; color: var(--color-text); }
 .wordmark {
   font: 700 24px/1 var(--f-display);
@@ -315,7 +345,7 @@ header.site {
   min-height: 2.5rem;
   color: var(--color-text-muted);
   font-weight: 600;
-  font-size: 15px;
+  font-size: var(--size-body);
   text-decoration: none;
   white-space: nowrap;
   transition: color var(--dur-short) var(--ease-standard);
@@ -327,7 +357,7 @@ header.site {
   box-shadow: inset 0 -2px 0 var(--color-accent);
 }
 /* The row keeps the buttons' height before they show, so nothing below moves when they do. */
-.bar-end { display: flex; align-items: center; gap: 10px; margin-left: auto; min-height: 40px; }
+.bar-end { display: flex; align-items: center; gap: 10px; margin-left: auto; min-height: var(--control-h); }
 
 /* LIVE: the stream page is on air. A red pill, smaller than the buttons beside it. */
 .live-pill {
@@ -336,16 +366,17 @@ header.site {
   gap: 6px;
   height: 26px;
   padding: 0 10px 0 9px;
-  border-radius: 999px;
-  background: #e0262f;
-  color: #fff;
+  border-radius: var(--radius-full);
+  background: var(--color-live);
+  color: var(--color-on-live);
   font: 700 12px/1 var(--f-sans);
   letter-spacing: 0.08em;
   text-decoration: none;
   white-space: nowrap;
 }
-.live-pill:hover { background: #ef3640; }
-.live-pill-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: #fff; }
+.live-pill:hover { background: var(--color-live-hover); }
+.live-pill:active { background-image: linear-gradient(var(--state-press) 0 0); }
+.live-pill-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--color-on-live); }
 @media (prefers-reduced-motion: no-preference) {
   .live-pill-dot { animation: live-pill-pulse 1.6s ease-in-out infinite; }
   @keyframes live-pill-pulse { 50% { opacity: 0.35; } }
@@ -357,8 +388,8 @@ header.site {
   position: relative;
   display: grid;
   place-items: center;
-  width: 40px;
-  height: 40px;
+  width: var(--control-h);
+  height: var(--control-h);
   padding: 0;
   border: 0;
   border-radius: 50%;
@@ -378,7 +409,8 @@ header.site {
   text-transform: uppercase;
   transition: border-color var(--dur-short) var(--ease-standard);
 }
-.acct-btn:hover .acct-av, .acct-btn[aria-expanded="true"] .acct-av { border-color: var(--color-text-muted); }
+.acct-btn:hover .acct-av, .acct-btn[aria-expanded="true"] .acct-av { border-color: var(--color-outline-hover); }
+.acct-btn:active .acct-av { background-image: linear-gradient(var(--state-press) 0 0); }
 .acct-badge {
   position: absolute;
   top: -2px;
@@ -386,9 +418,9 @@ header.site {
   min-width: 18px;
   height: 18px;
   padding: 0 5px;
-  border-radius: 999px;
+  border-radius: var(--radius-full);
   background: var(--color-accent);
-  color: var(--color-surface);
+  color: var(--color-on-accent);
   box-shadow: 0 0 0 2px var(--color-surface);
   font: 700 11px/18px var(--f-mono);
   font-variant-ligatures: none;
@@ -396,7 +428,7 @@ header.site {
 }
 .acct-menu {
   position: absolute;
-  top: calc(100% + 8px);
+  top: calc(100% + var(--sp-2));
   right: 0;
   z-index: 20;
   min-width: 11rem;
@@ -405,23 +437,24 @@ header.site {
   list-style: none;
   background: var(--color-surface-raised);
   border: 1px solid var(--color-rule);
-  border-radius: 8px;
-  box-shadow: 0 14px 30px rgba(0, 0, 0, 0.5);
+  border-radius: var(--radius-md);
+  box-shadow: var(--elev-2);
 }
 .acct-menu a {
   display: flex;
   align-items: center;
-  min-height: 40px;
-  padding: 0 12px;
-  border-radius: 6px;
+  min-height: var(--control-h);
+  padding: 0 var(--sp-3);
+  border-radius: var(--radius-sm);
   color: var(--color-text-muted);
   font-weight: 600;
-  font-size: 14px;
+  font-size: var(--size-control);
   text-decoration: none;
   white-space: nowrap;
 }
-.acct-menu a:hover, .acct-menu a:focus { background: var(--color-rule); color: var(--color-text); outline: none; }
-.acct-menu a:focus-visible { outline: 2px solid var(--color-focus); outline-offset: -2px; }
+.acct-menu a:hover, .acct-menu a:focus { background: var(--color-surface-hover); color: var(--color-text); outline: none; }
+.acct-menu a:active { background-image: linear-gradient(var(--state-press) 0 0); }
+.acct-menu a:focus-visible { outline: var(--focus-ring); outline-offset: calc(-1 * var(--focus-offset)); }
 .acct-menu li:last-child { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--color-rule); }
 
 /* ---- page heading ---- */
@@ -439,7 +472,7 @@ h1 {
   font-size: var(--t-display);
   line-height: 0.95;
 }
-.meta { max-width: 48rem; margin: var(--sp-3) 0 0; color: var(--color-text-subtle); font: 400 13px/1.5 var(--f-mono); font-variant-ligatures: none; }
+.meta { max-width: 48rem; margin: var(--sp-3) 0 0; color: var(--color-text-subtle); font: var(--type-meta); font-variant-ligatures: none; }
 .meta .champion { color: var(--color-text); }
 /* Every page draws its own title row (`.ld-head`); the shell's heading stays for assistive tech. */
 header.top { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); margin: 0; }
@@ -452,7 +485,7 @@ footer.site {
   margin-top: var(--section);
   border-top: 1px solid var(--color-rule);
   color: var(--color-text-subtle);
-  font-size: 13px;
+  font-size: var(--size-meta);
 }
 .foot {
   display: flex;
@@ -469,12 +502,25 @@ footer.site {
 .foot-nav a { color: var(--color-text-muted); text-decoration: none; white-space: nowrap; }
 .foot-nav a:hover, .foot-nav a:focus-visible { color: var(--color-text); }
 .foot-nav a[aria-current] { color: var(--color-text); }
-.foot-credit { margin: 0 0 0 auto; font: 500 11px var(--f-mono); font-variant-ligatures: none; letter-spacing: 0.04em; color: var(--color-text-subtle); }
-@media (max-width: 40rem) {
+.foot-credit { margin: 0 0 0 auto; font: 500 var(--size-label) var(--f-mono); font-variant-ligatures: none; letter-spacing: 0.04em; color: var(--color-text-subtle); }
+/* compact: the nav takes its own row under the lockup */
+@media (max-width: 599px) {
   .bar { flex-wrap: wrap; column-gap: 18px; }
   .nav { order: 3; width: 100%; gap: 18px; }
   .nav a { min-height: 2rem; }
   .foot-credit { margin-left: 0; }
+}
+/* A coarse pointer (a phone, a tablet): every shell control is at least --target. */
+@media (pointer: coarse) {
+  .nav a, .nav a[aria-current] { min-height: var(--target); }
+  .acct-btn { width: var(--target); height: var(--target); }
+  .acct-menu a { min-height: var(--target); }
+  .foot-nav { gap: 0 18px; }
+  .foot-nav a { display: inline-flex; align-items: center; min-height: var(--target); }
+  .btn { height: var(--target); }
+  .btn-sm { height: var(--target); }
+  .live-pill { position: relative; }
+  .live-pill::after { content: ""; position: absolute; inset: -9px -2px; }
 }
 
 /* ---- chips, tags, stamps: the site's labels ---- */
@@ -552,7 +598,7 @@ select {
   cursor: pointer;
 }
 select:hover { background: var(--color-surface-hover); }
-select:focus-visible, .board:focus-visible { outline: 3px solid var(--color-focus); outline-offset: 3px; }
+select:focus-visible, .board:focus-visible { outline: var(--focus-ring); outline-offset: 3px; }
 /* Where the browser lets a real <select> be styled, its open list is kit list rows. */
 @supports (appearance: base-select) {
   select, ::picker(select) { appearance: base-select; }
@@ -648,8 +694,9 @@ select:focus-visible, .board:focus-visible { outline: 3px solid var(--color-focu
   cursor: pointer;
 }
 .key-toggle:hover { translate: 0 -1px; box-shadow: none; }
+.key-toggle:active { translate: none; background-image: linear-gradient(var(--state-press) 0 0); }
 .key-toggle[aria-expanded="true"] { background: var(--color-rule); color: var(--color-surface-raised); }
-.key-toggle:focus-visible { outline: 3px solid var(--color-rule); outline-offset: 3px; }
+.key-toggle:focus-visible { outline: var(--focus-ring); outline-offset: 3px; }
 /* The legend: three swatches under the discs, on one white sticker line. */
 .key-tip {
   justify-self: start;
@@ -709,7 +756,7 @@ select:focus-visible, .board:focus-visible { outline: 3px solid var(--color-focu
 /* A larger invisible target, so the disc can stay small on a phone. */
 .hop::after { content: ""; position: absolute; inset: -6px; }
 .hop:hover { translate: 0 -2px; box-shadow: none; }
-.hop:focus-visible { outline: 3px solid var(--color-rule); outline-offset: 3px; }
+.hop:focus-visible { outline: var(--focus-ring); outline-offset: 3px; }
 /* A played round: a filled disc in the secondary text colour, plain against the panel. */
 .hop.done { background: var(--color-text-muted); border-color: var(--color-text-muted); color: var(--color-surface-raised); }
 .hop.now {
@@ -1024,8 +1071,9 @@ a.tag:hover, a.tag:focus-visible, a.champ-tag:hover, a.champ-tag:focus-visible {
   transition: background var(--dur-short) var(--ease-standard), color var(--dur-short) var(--ease-standard);
 }
 .layout button:hover { background: rgba(255, 255, 255, 0.16); }
+.layout button:active { background-image: linear-gradient(var(--state-press) 0 0); }
 .layout button[aria-pressed="true"], .layout button[aria-pressed="true"]:hover { background: var(--color-surface-hover); color: var(--color-text); }
-.layout button:focus-visible { outline: 3px solid var(--color-focus); outline-offset: 2px; }
+.layout button:focus-visible { outline: var(--focus-ring); outline-offset: var(--focus-offset); }
 .seg-ico { flex: none; width: 1rem; height: 1rem; fill: currentColor; }
 /* "Jump to live": a white sticker pill with a red dot, shown only while a set is live. */
 .jump {
@@ -1062,7 +1110,7 @@ a.tag:hover, a.tag:focus-visible, a.champ-tag:hover, a.champ-tag:focus-visible {
   }
 }
 .jump:hover { background: var(--color-surface-hover); translate: 0 -3px; box-shadow: var(--elev-0); }
-.jump:focus-visible { outline: 3px solid var(--color-focus); outline-offset: 3px; }
+.jump:focus-visible { outline: var(--focus-ring); outline-offset: 3px; }
 
 /* ---- event toolbar: picker, layout and jump on one bar, all 2.5rem tall; the caption under it ---- */
 .toolbar {
@@ -1138,45 +1186,190 @@ a.tag:hover, a.tag:focus-visible, a.champ-tag:hover, a.champ-tag:focus-visible {
 .pill.small { min-height: 2rem; padding: 0 0.7rem; font-size: 0.8125rem; }
 .pill:hover, .pill:focus-visible { background: var(--color-surface-hover); translate: 0 -3px; box-shadow: var(--elev-0); }
 .pill.sunny:hover, .pill.sunny:focus-visible { background: var(--color-surface-raised); }
-.pill:focus-visible { outline: 3px solid var(--color-focus); outline-offset: 3px; box-shadow: var(--elev-1), var(--elev-0); }
+.pill:focus-visible { outline: var(--focus-ring); outline-offset: 3px; box-shadow: var(--elev-1), var(--elev-0); }
 .pill:active, .jump:active { translate: 3px 4px; box-shadow: none; transition-duration: var(--m-press); }
 .actions { display: flex; flex-wrap: wrap; gap: var(--sp-3); margin: var(--sp-5) 0 0; }
 
-/* ---- notices (one sentence on a sticker, like the kit's description strip) and empty states ---- */
+/* ---- notices: one label on a raised strip, a mark at the start says which kind.
+   .notice (info: a ring), .notice.error (#status on every page: the accent bar), .notice.warn
+   (the accent edge). Never a sentence: a label and a number ("Error 404"). ---- */
 .notice {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
   width: fit-content;
   max-width: 100%;
+  min-height: var(--control-h);
   margin: 0 0 var(--sp-4);
-  padding: 0.35rem 0.85rem;
+  padding: var(--sp-2) var(--sp-4) var(--sp-2) var(--sp-3);
   background: var(--color-surface-raised);
   color: var(--color-text);
   border: var(--edge) solid var(--color-rule);
   border-radius: var(--radius-md);
   box-shadow: var(--elev-0);
-  font-size: 0.9375rem;
+  font: 500 var(--size-control)/1.3 var(--f-mono);
+  font-variant-ligatures: none;
 }
+.notice::before {
+  content: "";
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--color-text-muted);
+  border-radius: 50%;
+}
+.notice.error { border-color: color-mix(in srgb, var(--color-danger) 45%, var(--color-rule)); }
+.notice.error::before { width: 3px; height: 1.25rem; border: 0; border-radius: 2px; background: var(--color-danger); }
 .notice.warn { color: var(--color-danger); border-color: var(--color-accent); }
+.notice.warn::before { border-color: var(--color-danger); }
+.ld .notice { margin: var(--sp-4) 0 0; }
+
+/* ---- the empty state: a quiet dashed panel, a mark, the label and its number. ---- */
 .empty {
-  max-width: 36rem;
-  margin: 0 0 var(--sp-5);
-  padding: 1.25rem 1.5rem;
-  background: var(--color-surface-raised);
-  color: var(--color-text);
-  border: var(--edge) solid var(--color-rule);
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: var(--sp-2);
+  min-height: 10rem;
+  margin: 0;
+  padding: var(--sp-5);
+  background: none;
+  color: var(--color-text-muted);
+  border: var(--edge) dashed var(--color-outline);
   border-radius: var(--radius-lg);
-  box-shadow: var(--elev-0);
+  text-align: center;
   list-style: none;
 }
-.empty p { margin: var(--sp-2) 0 0; color: var(--color-text-muted); }
-.empty .actions { margin-top: var(--sp-4); }
-/* Before the first answer: empty seats where the rows will be. */
+.empty-mark { width: 28px; height: 28px; color: var(--color-outline-strong); }
+.empty .ld-num { font-size: 40px; color: var(--color-text-muted); }
+.empty p { margin: 0; color: var(--color-text-muted); }
+.empty .actions { margin-top: var(--sp-2); }
+
+/* ---- loading: while <main aria-busy="true">, a thin line runs under the top bar (still under
+   reduced motion), and .skeleton blocks stand where rows will be. ---- */
+main[aria-busy="true"]::before {
+  content: "";
+  position: fixed;
+  z-index: 11;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, var(--color-accent) 40%, var(--color-accent) 60%, transparent) 0 0 / 40% 100% no-repeat;
+  pointer-events: none;
+}
 .skeleton {
+  display: block;
   height: 4rem;
   list-style: none;
-  background: color-mix(in srgb, var(--color-surface-raised) 12%, transparent);
-  border: var(--edge) dashed color-mix(in srgb, var(--color-outline-strong) 45%, transparent);
+  background: var(--color-surface-raised);
+  border: var(--edge) solid var(--color-rule);
   border-radius: var(--radius-md);
 }
+.skeleton.line { height: 14px; border: 0; border-radius: var(--radius-xs); background: var(--color-rule); }
+.skeleton.big { height: 56px; width: 60%; border: 0; border-radius: var(--radius-sm); background: var(--color-rule); }
+@media (prefers-reduced-motion: no-preference) {
+  main[aria-busy="true"]::before { animation: busy-run 1.1s var(--ease-standard) infinite; }
+  @keyframes busy-run { from { background-position: -60% 0; } to { background-position: 160% 0; } }
+}
+
+/* ---- fields: a text input on the sunk surface; its edge holds 3:1; focus is the ring ---- */
+.field, .ld-field input {
+  flex: 1;
+  min-width: 0;
+  height: var(--control-h);
+  padding: 0 var(--sp-3);
+  border: 1px solid var(--color-outline-input);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-sunk);
+  color: var(--color-text);
+  font: 500 var(--size-body) var(--f-mono);
+  font-variant-ligatures: none;
+  transition: border-color var(--dur-short) var(--ease-standard);
+}
+.field:hover, .ld-field input:hover { border-color: var(--color-outline-hover); }
+.field:disabled:hover, .ld-field input:disabled:hover { border-color: var(--color-outline-input); }
+.field::placeholder, .ld-field input::placeholder { color: var(--color-text-subtle); opacity: 1; }
+.field[aria-invalid="true"] { border-color: var(--color-danger); }
+
+/* ---- the switch: an on/off setting (input type=checkbox role=switch). Off: an outlined track;
+   on: the accent track, the knob at the end. The label beside it toggles it too. ---- */
+.switch {
+  appearance: none;
+  position: relative;
+  flex: none;
+  width: 44px;
+  height: 24px;
+  margin: 0;
+  border: 1px solid var(--color-outline-input);
+  border-radius: var(--radius-full);
+  background: var(--color-surface-sunk);
+  cursor: pointer;
+  transition: background-color var(--dur-short) var(--ease-standard), border-color var(--dur-short) var(--ease-standard);
+}
+.switch::before {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--color-text-muted);
+  transition: translate var(--dur-medium) var(--ease-standard), background-color var(--dur-short) var(--ease-standard);
+}
+/* The hit area: 44 px tall whatever the track's size. */
+.switch::after { content: ""; position: absolute; inset: -11px -2px; }
+.switch:hover { border-color: var(--color-outline-hover); background-image: linear-gradient(var(--state-hover) 0 0); }
+.switch:active::before { scale: 1.12; }
+.switch:checked { background-color: var(--color-accent); border-color: var(--color-accent); }
+.switch:checked::before { translate: 20px 0; background: var(--color-on-accent); }
+.switch:checked:hover { border-color: var(--color-text); }
+.switch:disabled:hover { border-color: var(--color-outline-input); background-image: none; }
+
+/* ---- a settings list: rows of a label and its control, the label's side toggles the control ---- */
+.ld-settings { display: grid; margin: var(--sp-3) 0 0; padding: 0; list-style: none; }
+.ld-setting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-4);
+  min-height: 56px;
+  padding: var(--sp-2) 0;
+}
+.ld-setting + .ld-setting { border-top: 1px solid var(--color-rule-soft); }
+.ld-setting label { flex: 1; min-width: 0; cursor: pointer; font-weight: 600; }
+
+/* ---- a card that is a link: the whole card is the target; hover lifts its edge, press dims it ---- */
+.card-link {
+  display: block;
+  padding: 18px 20px;
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-lg);
+  color: inherit;
+  text-decoration: none;
+  transition: border-color var(--dur-short) var(--ease-standard);
+}
+.card-link:hover { border-color: var(--color-outline-hover); }
+.card-link:active { background-image: linear-gradient(var(--state-press) 0 0); }
+.card-link:focus-visible { outline-offset: 3px; }
+
+/* ---- counts and states as small pills ---- */
+.count {
+  display: inline-grid;
+  place-items: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--radius-full);
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+  font: 700 var(--size-label)/1 var(--f-mono);
+  font-variant-ligatures: none;
+}
+.count.quiet { background: var(--color-surface-hover); color: var(--color-text); }
+.ld-chip.ok { border-color: color-mix(in srgb, var(--color-success) 55%, transparent); color: var(--color-success); }
 
 /* ---- motion: one entrance per page at most (a bracket's first drawing) ---- */
 @keyframes sticker-in {
@@ -1201,7 +1394,8 @@ a.tag:hover, a.tag:focus-visible, a.champ-tag:hover, a.champ-tag:focus-visible {
   @keyframes seat-pulse { from { opacity: 0.55; } to { opacity: 1; } }
 }
 
-@media (max-width: 40rem) {
+/* compact */
+@media (max-width: 599px) {
   :root { --gutter: var(--sp-4); --section: 2.5rem; }
   header.site { position: static; }
   /* Phone: the strip sticks under the top of the screen, one row of discs that scrolls sideways
@@ -1240,6 +1434,14 @@ a.tag:hover, a.tag:focus-visible, a.champ-tag:hover, a.champ-tag:focus-visible {
   .toolbar .jump { width: 100%; justify-content: center; }
   .toolbar .fresh { width: 100%; }
   .foot { padding-block: 1.75rem; }
+}
+
+/* A coarse pointer: the shared controls grow to --target; the small discs keep their size and
+   grow an invisible hit area instead (.hop::after). */
+@media (pointer: coarse) {
+  .pill, .jump, .layout, .toolbar select, select, .field, .ld-field input { min-height: var(--target); }
+  .ld-filter button { height: calc(var(--target) - 8px); }
+  .key-toggle { min-height: var(--target); }
 }
 
 /* Last and global: reduced motion removes every animation and transition on every page; hover
@@ -1346,20 +1548,8 @@ a.tag:hover, a.tag:focus-visible, a.champ-tag:hover, a.champ-tag:focus-visible {
 .ld-ov-head { margin-bottom: 14px; }
 .ld-url { margin: 4px 0 12px; font: 400 12px/1.4 var(--f-mono); font-variant-ligatures: none; color: var(--color-text-muted); overflow-wrap: anywhere; user-select: all; }
 .ld-field { display: flex; gap: 8px; margin-top: 12px; }
-.ld-field input {
-  flex: 1;
-  min-width: 0;
-  height: 40px;
-  padding: 0 12px;
-  border: 1px solid var(--color-outline);
-  border-radius: 8px;
-  background: var(--color-surface);
-  color: var(--color-text);
-  font: 500 15px var(--f-mono);
-  font-variant-ligatures: none;
-}
-.ld-field input:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 1px; }
-.ld-field input:disabled, .ld-field .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+/* .ld-field input: the shared field (.field, above). */
+.ld-field input:focus-visible { outline: var(--focus-ring); outline-offset: 1px; }
 .ld-err { margin-top: 10px; color: var(--color-danger); border-color: var(--color-danger); }
 .ld-spec { font: 400 13px var(--f-mono); font-variant-ligatures: none; margin-top: 8px; overflow-wrap: anywhere; color: var(--color-text); }
 
@@ -1401,8 +1591,9 @@ a.tag:hover, a.tag:focus-visible, a.champ-tag:hover, a.champ-tag:focus-visible {
   font: 600 13px var(--f-sans);
   cursor: pointer;
 }
-.ld-filter button:hover { color: var(--color-text); }
-.ld-filter button[aria-pressed="true"] { background: var(--color-rule); color: var(--color-text); }
+.ld-filter button:hover { color: var(--color-text); background-image: linear-gradient(var(--state-hover) 0 0); }
+.ld-filter button:active { background-image: linear-gradient(var(--state-press) 0 0); }
+.ld-filter button[aria-pressed="true"] { background-color: var(--color-surface-hover); color: var(--color-text); }
 .ld-search { margin-top: 0; }
 .ld-search input { height: 32px; width: 14rem; max-width: 100%; font: 500 14px var(--f-sans); }
 .ld-pips { display: inline-flex; gap: 4px; vertical-align: middle; }
@@ -1436,7 +1627,6 @@ a.tag:hover, a.tag:focus-visible, a.champ-tag:hover, a.champ-tag:focus-visible {
 .ld-toolbar .pick .t-label { white-space: nowrap; }
 .ld-bracket-panel { margin-top: 20px; padding: 20px 20px 4px; }
 .ld-bracket-panel .board { margin: 0; padding: var(--sp-1) 0 var(--sp-5); }
-.ld .notice { margin: 16px 0 0; }
 .ld-champ { align-self: center; margin: 0 var(--sp-4); min-width: 12rem; }
 .ld-champ-name { display: block; margin-top: 6px; font-size: 40px; overflow-wrap: anywhere; }
 .ld-signup { max-width: 40rem; }
@@ -1491,7 +1681,7 @@ img.ab-stock-big { width: 0.8em; height: 0.8em; vertical-align: -0.05em; }
 img.ab-css { display: block; width: 100%; max-width: 200px; height: auto; aspect-ratio: 136 / 188; object-fit: contain; }
 .ab-credit { margin: 16px 0 0; font: 500 12px/1.4 var(--f-mono); color: var(--color-text-subtle); }
 .ab-credit a { color: inherit; }
-@media (max-width: 640px) {
+@media (max-width: 599px) {
   .ab-hero-side { flex-basis: 140px; }
   img.ab-css { max-width: 140px; }
 }
@@ -1576,7 +1766,7 @@ img.bc-pic { position: absolute; top: -8%; height: 150%; width: auto; max-width:
 .bc-plate .tag { display: block; max-width: 100%; font: 700 clamp(24px, 4.2cqi, 40px)/1 var(--f-display); text-transform: uppercase; padding: 6px 22px 4px; transform: skewX(-14deg); text-decoration: none; transition: filter var(--dur-short); }
 .bc-plate .tag > i { display: block; font-style: normal; transform: skewX(14deg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bc-plate .tag:hover { filter: brightness(1.12); }
-.bc-plate .tag:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 3px; }
+.bc-plate .tag:focus-visible { outline: var(--focus-ring); outline-offset: 3px; }
 .bc-pw .tag { background: var(--color-accent); color: #fff; box-shadow: 0 8px 30px rgba(255, 90, 54, 0.35); }
 .bc-pl .tag { background: rgba(233, 237, 245, 0.08); color: var(--color-text-muted); box-shadow: inset 0 0 0 1px var(--color-outline); }
 .bc-plate .sub { display: flex; gap: 12px; align-items: center; font-size: 14px; color: var(--color-text); padding: 5px 22px; background: var(--bc-shade); transform: skewX(-14deg); }
@@ -1693,7 +1883,7 @@ img.tc-pic { position: absolute; left: 50%; top: -2%; width: 96%; height: auto; 
 .tc-chips .l { background: rgba(255, 255, 255, 0.06); color: var(--color-text-subtle); box-shadow: inset 0 0 0 1px var(--color-outline); }
 /* the flip: a button over the whole card */
 .tc-flip { position: absolute; inset: 0; z-index: 3; border: 0; padding: 0; margin: 0; background: none; border-radius: calc(16 * var(--tc-u)); cursor: pointer; transform: translateZ(40px); }
-.tc-flip:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 4px; }
+.tc-flip:focus-visible { outline: var(--focus-ring); outline-offset: 4px; }
 /* the sheen every card has: a soft white light under a fine pointer, no colour */
 .tc-tilt::after { content: ""; position: absolute; inset: 0; z-index: 2; border-radius: calc(16 * var(--tc-u)); pointer-events: none; opacity: 0; transform: translateZ(20px);
   background: radial-gradient(circle at var(--mx) var(--my), rgba(255, 255, 255, 0.55), rgba(255, 255, 255, 0.08) 30%, rgba(255, 255, 255, 0) 55%);
@@ -1967,7 +2157,7 @@ img.tc-pic { position: absolute; left: 50%; top: -2%; width: 96%; height: auto; 
 .pl-chip span { font: 700 18px/1 var(--f-display); letter-spacing: 0.04em; color: var(--color-text); padding: 0 2px; white-space: nowrap; }
 .pl-chip:hover { box-shadow: inset 0 0 0 1px var(--color-text-muted); }
 .pl-chip:hover img { filter: none; }
-.pl-chip:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+.pl-chip:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
 .pl-chip[aria-pressed="true"] { background: var(--color-accent); box-shadow: none; }
 .pl-chip[aria-pressed="true"] img { filter: drop-shadow(0 1px 0 rgba(0, 0, 0, 0.4)); }
 .pl-chip[aria-pressed="true"] b, .pl-chip[aria-pressed="true"] span { color: #fff; }
@@ -1977,7 +2167,7 @@ img.tc-pic { position: absolute; left: 50%; top: -2%; width: 96%; height: auto; 
 .pl-seg button + button { border-left: 0; }
 .pl-seg button[aria-pressed="true"] { background: var(--color-text); color: var(--color-surface); border-color: var(--color-text); }
 .pl-seg button:not([aria-pressed="true"]):hover { color: var(--color-text); }
-.pl-seg button:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; position: relative; }
+.pl-seg button:focus-visible { outline: var(--focus-ring); outline-offset: 2px; position: relative; }
 .pl-find { margin: 0; }
 .pl-find input { height: 40px; width: 180px; font: 500 14px var(--f-mono); }
 
@@ -2129,7 +2319,7 @@ img.tc-pic { position: absolute; left: 50%; top: -2%; width: 96%; height: auto; 
 .sc-title { margin: 0; font: italic 700 30px/1 var(--f-display); text-transform: uppercase; transform: skewX(-6deg); }
 .sc-btn { height: 34px; padding: 0 14px; border-radius: 0; font: 600 14px var(--f-sans); cursor: pointer; }
 .sc-btn:hover { color: var(--color-text); }
-.sc-btn:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; position: relative; }
+.sc-btn:focus-visible { outline: var(--focus-ring); outline-offset: 2px; position: relative; }
 .sc-cal .ec-list .ec-day { padding: 0; border-color: var(--color-rule); }
 .sc-cal .ec-list .ec-day-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 12px 6px 6px; background: none; font: 700 22px/1 var(--f-display); text-transform: uppercase; }
 .sc-cal .ec-list .ec-day-side { font: 500 12px var(--f-mono); color: var(--color-text-muted); font-variant-ligatures: none; }
@@ -2570,7 +2760,7 @@ img.tc-pic { position: absolute; left: 50%; top: -2%; width: 96%; height: auto; 
 .pl-tools [hidden] { display: none; }
 .pl-owned { position: relative; display: grid; place-items: center; width: 100%; aspect-ratio: 400 / 560; border-radius: 12px; overflow: hidden; background: #12161b; box-shadow: 0 14px 30px rgba(0, 0, 0, 0.5); text-decoration: none; color: var(--color-text); transition: transform 0.25s var(--ease-standard); }
 .pl-owned:hover { transform: translateY(-3px); }
-.pl-owned:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 4px; }
+.pl-owned:focus-visible { outline: var(--focus-ring); outline-offset: 4px; }
 .pl-owned img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .pl-owned.pl-foil { box-shadow: 0 14px 30px rgba(0, 0, 0, 0.5), 0 0 26px -4px rgba(170, 220, 255, 0.6); }
 .pl-owned.pl-foil::after { content: ""; position: absolute; inset: 0; pointer-events: none; mix-blend-mode: color-dodge; opacity: 0.16;
