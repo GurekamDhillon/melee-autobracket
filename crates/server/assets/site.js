@@ -375,21 +375,130 @@ const AB = (function () {
       .then((res) => { if (res.ok) q.hidden = false; })
       .catch(() => {});
     showSignIn();
+    showLive();
   }
 
   // The top bar's Discord sign-in: on every page for a signed-out visitor (it comes back to the
-  // page it was pressed on). A server without the ladder, or a signed-in visitor, never sees it.
+  // page it was pressed on). A signed-in visitor gets the account menu in its place; a server
+  // without the ladder shows neither.
   function showSignIn() {
     const b = $("nav-signin");
     if (!b) return;
     fetch("/ladder/api/me", { cache: "no-store" })
       .then((res) => (res.ok ? res.json() : null))
       .then((me) => {
-        if (!me || typeof me.account_id === "number") return;
+        if (!me) return;
+        if (typeof me.account_id === "number") return showAccount(me);
         b.href = "/oauth2/sign_in?rd=" + encodeURIComponent(location.pathname + location.search);
         b.hidden = false;
       })
       .catch(() => {});
+  }
+
+  // ---- the account menu: the avatar opens My profile, Packs, Settings, Sign out -------------
+  // A menu button (WAI-ARIA APG): Enter, Space or ↓ open it on the first item, ↑ on the last;
+  // ↑ ↓ Home End move; Esc closes back to the button; Tab or a click outside close it.
+
+  let unopenedPacks = 0;
+
+  // The avatar: the first letter of the account's name on a disc (Discord's CDN is not an image
+  // source the site's policy allows, so no picture), with the unopened-pack count over it.
+  function showAccount(me) {
+    const box = $("nav-acct");
+    if (!box) return;
+    const name = typeof me.name === "string" ? me.name.trim() : "";
+    $("acct-av").textContent = name ? Array.from(name)[0].toUpperCase() : "";
+    $("acct-profile").href = "/ladder/players/" + encodeURIComponent(me.account_id);
+    $("acct-signout").href = "/oauth2/sign_out?rd=" + encodeURIComponent(location.pathname + location.search);
+    box.dataset.name = name;
+    showBadge();
+    box.hidden = false;
+    accountMenu();
+  }
+
+  // The badge shows the count of unopened packs (none at 0); the button's name says it too.
+  function showBadge() {
+    const badge = $("acct-badge");
+    const box = $("nav-acct");
+    if (!badge || !box) return;
+    const n = unopenedPacks;
+    badge.textContent = n > 99 ? "99+" : String(n);
+    badge.hidden = n < 1;
+    const who = box.dataset.name ? "Account: " + box.dataset.name : "Account";
+    $("acct-btn").setAttribute("aria-label", n > 0 ? who + ", " + n + " unopened " + (n === 1 ? "pack" : "packs") : who);
+  }
+
+  function accountMenu() {
+    const btn = $("acct-btn");
+    const menu = $("acct-menu");
+    if (!btn || !menu || btn.dataset.ready) return;
+    btn.dataset.ready = "1";
+    const items = () => Array.from(menu.querySelectorAll('[role="menuitem"]'));
+    const isOpen = () => btn.getAttribute("aria-expanded") === "true";
+    const open = (at) => {
+      menu.hidden = false;
+      btn.setAttribute("aria-expanded", "true");
+      const all = items();
+      (at === "last" ? all[all.length - 1] : all[0]).focus();
+    };
+    const close = (refocus) => {
+      if (!isOpen()) return;
+      menu.hidden = true;
+      btn.setAttribute("aria-expanded", "false");
+      if (refocus) btn.focus();
+    };
+    btn.addEventListener("click", () => (isOpen() ? close(true) : open("first")));
+    btn.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        open(e.key === "ArrowUp" ? "last" : "first");
+      } else if (e.key === "Escape") {
+        close(true);
+      }
+    });
+    menu.addEventListener("keydown", (e) => {
+      const all = items();
+      const i = all.indexOf(document.activeElement);
+      let to = null;
+      if (e.key === "ArrowDown") to = all[(i + 1) % all.length];
+      else if (e.key === "ArrowUp") to = all[(i - 1 + all.length) % all.length];
+      else if (e.key === "Home") to = all[0];
+      else if (e.key === "End") to = all[all.length - 1];
+      else if (e.key === "Escape") { e.preventDefault(); close(true); return; }
+      else if (e.key === "Tab") { close(false); return; }
+      else if (e.key === " ") { e.preventDefault(); if (i >= 0) all[i].click(); return; }
+      if (to) { e.preventDefault(); to.focus(); }
+    });
+    document.addEventListener("pointerdown", (e) => {
+      if (isOpen() && !$("nav-acct").contains(e.target)) close(false);
+    });
+    menu.addEventListener("focusout", (e) => {
+      if (isOpen() && e.relatedTarget && !$("nav-acct").contains(e.relatedTarget)) close(false);
+    });
+  }
+
+  // ---- the LIVE pill: shown while the stream page is on air ---------------------------------
+  // One small cached answer (`/v1/stream/live`, max-age 30 s) once a minute while the tab is
+  // visible; the pill changes only when the answer does.
+  const LIVE_POLL_MS = 60000;
+  function showLive() {
+    const pill = $("nav-live");
+    if (!pill) return;
+    let timer = null;
+    const check = () => {
+      clearTimeout(timer);
+      if (document.hidden) return;
+      fetch("/v1/stream/live", { headers: { accept: "application/json" } })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((s) => {
+          const live = !!(s && s.live === true);
+          if (pill.hidden === live) pill.hidden = !live;
+        })
+        .catch(() => {})
+        .finally(() => { timer = setTimeout(check, LIVE_POLL_MS); });
+    };
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) check(); });
+    check();
   }
 
   // A sparkline: `points` (numbers; anything else is skipped) as one polyline, evenly spaced
@@ -1020,11 +1129,19 @@ const AB = (function () {
   }
 
   function packPrompt() {
-    if (!document.querySelector("header.site") || document.body.dataset.page === "packs") return;
+    if (!document.querySelector("header.site")) return;
+    document.addEventListener("ab:packs-opened", () => {
+      unopenedPacks = Math.max(0, unopenedPacks - 1);
+      showBadge();
+    });
     fetch("/ladder/api/packs/prompt?path=" + encodeURIComponent(location.pathname), { cache: "no-store", headers: { accept: "application/json" } })
       .then((res) => (res.ok ? res.json() : null))
       .then((p) => {
-        if (!p || typeof p.id !== "number") return;
+        if (!p) return;
+        // The account menu's badge: every unopened pack, wherever it belongs.
+        unopenedPacks = typeof p.unopened === "number" ? p.unopened : 0;
+        showBadge();
+        if (typeof p.id !== "number" || document.body.dataset.page === "packs") return;
         const b = el("button", "btn btn-accent pk-prompt", "Open pack ▸");
         b.type = "button";
         b.addEventListener("click", () => packOverlay(p.id, b));

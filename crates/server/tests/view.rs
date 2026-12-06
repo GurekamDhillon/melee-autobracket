@@ -716,6 +716,11 @@ async fn shell_is_the_signal_top_bar_and_footer() {
             header.contains(r#"<a class="btn btn-accent q-btn" id="nav-queue" href="/ladder/queue" hidden>QUEUE</a>"#),
             "{path}: the QUEUE button, hidden until the ladder answers"
         );
+        assert!(
+            header.contains(r#"<a class="live-pill" id="nav-live" href="/stream" hidden>"#),
+            "{path}: the LIVE pill, hidden until the stream is on air"
+        );
+        assert!(header.contains(r#"<div class="acct" id="nav-acct" hidden>"#), "{path}: the account menu, hidden until signed in");
         let footer = page.split("<footer class=\"site\">").nth(1).unwrap();
         let footer = footer.split("</footer>").next().unwrap();
         assert!(footer.contains(r#"MELEE<span class="wm-dot">.</span>RS"#), "{path}: footer wordmark");
@@ -738,6 +743,80 @@ async fn shell_is_the_signal_top_bar_and_footer() {
     assert!(home.contains("<title>melee.rs</title>"));
     // The script shows QUEUE only when the ladder's probe answers.
     assert!(home.contains(r#"fetch("/ladder/api/on""#));
+}
+
+/// The top bar's end: the LIVE pill (to /stream, hidden), then QUEUE, Sign in, and the account
+/// menu (hidden) with exactly the approved labels, as a menu button with its menu.
+#[tokio::test]
+async fn shell_bar_end_has_the_account_menu_and_live_pill() {
+    let app = TestApp::spawn(|_| {}).await;
+    let page = fetch(&app, "/").await.text().await.unwrap();
+    let end = page.split(r#"<div class="bar-end" id="bar-end">"#).nth(1).unwrap();
+    let end = end.split("</header>").next().unwrap();
+    let pill = end.split(r#"id="nav-live""#).nth(1).unwrap().split("</a>").next().unwrap();
+    assert!(pill.ends_with("LIVE"), "{pill}");
+    assert!(end.find("nav-live") < end.find("nav-queue") && end.find("nav-signin") < end.find("nav-acct"));
+    for needle in [
+        r#"<button type="button" class="acct-btn" id="acct-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="acct-menu" aria-label="Account">"#,
+        r#"<span class="acct-badge num" id="acct-badge" aria-hidden="true" hidden></span>"#,
+        r#"<ul class="acct-menu" id="acct-menu" role="menu" aria-labelledby="acct-btn" hidden>"#,
+    ] {
+        assert!(end.contains(needle), "{needle}");
+    }
+    let menu = end.split(r#"role="menu""#).nth(1).unwrap().split("</ul>").next().unwrap();
+    let items: Vec<(&str, &str)> = menu
+        .split(r#"<a role="menuitem""#)
+        .skip(1)
+        .map(|a| {
+            let href = a.split(r#"href=""#).nth(1).unwrap().split('"').next().unwrap();
+            let label = a.split('>').nth(1).unwrap().split('<').next().unwrap();
+            (label, href)
+        })
+        .collect();
+    assert_eq!(
+        items,
+        [("My profile", "/players"), ("Packs", "/packs"), ("Settings", "/account"), ("Sign out", "/oauth2/sign_out")]
+    );
+    // The script fills in the player's page and the way back after signing out.
+    for needle in [r#""/ladder/players/" + encodeURIComponent(me.account_id)"#, r#""/oauth2/sign_out?rd=" + encodeURIComponent("#, r#"fetch("/v1/stream/live""#, "LIVE_POLL_MS = 60000"] {
+        assert!(page.contains(needle), "{needle}");
+    }
+}
+
+/// `GET /v1/stream/live`: on air only with a stream configured and a running event's set
+/// ready; cached briefly.
+#[tokio::test]
+async fn stream_live_follows_the_stream_page() {
+    let off = TestApp::spawn(|_| {}).await;
+    let res = fetch(&off, "/v1/stream/live").await;
+    assert_eq!(res.headers()["cache-control"], "public, max-age=30");
+    assert_eq!(res.json::<serde_json::Value>().await.unwrap(), serde_json::json!({"live": false}));
+
+    let app = TestApp::spawn(|c| c.stream_url = Some("https://live.example.org/melee/".into())).await;
+    let live = |app: &TestApp| {
+        let url = format!("{}/v1/stream/live", app.url);
+        async move { reqwest::get(url).await.unwrap().json::<serde_json::Value>().await.unwrap()["live"].clone() }
+    };
+    assert_eq!(live(&app).await, false);
+    let event = app.create_event(Format::SingleElim).await;
+    sqlx::query("UPDATE events SET state = 'running' WHERE id = ?").bind(event).execute(&app.state.db).await.unwrap();
+    assert_eq!(live(&app).await, false, "running, nothing ready");
+    sqlx::query("INSERT INTO sets (event_id, set_id, state, wins0, wins1) VALUES (?, 1, 'ready', 0, 0)")
+        .bind(event)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(live(&app).await, true);
+}
+
+/// `/account` (the account menu's Settings): served with sign-in configured, 404 without.
+#[tokio::test]
+async fn account_settings_page_is_served_with_sign_in() {
+    let off = TestApp::spawn(|_| {}).await;
+    assert_eq!(fetch(&off, "/account").await.status(), StatusCode::NOT_FOUND);
+    let on = TestApp::spawn_identity(|_| {}).await;
+    let page = fetch(&on, "/account").await.text().await.unwrap();
+    assert!(page.contains("/account/api/settings"));
 }
 
 /// `GET /ladder/api/on`: 204 with a ladder configured, the usual JSON 404 without.
