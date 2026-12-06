@@ -137,3 +137,5 @@ img.ov-pic { width: auto; height: 72px; max-width: none; margin: -8px 0; object-
 .ov-hero img.ov-pic { height: 160px; margin: 0; }
 .ov-credit.ov-art-credit { position: static; width: auto; margin: 6px 0 0; font-size: 12px; }
 .ov-art-credit a { color: inherit; text-decoration: none; }
+/* The scorebug's credit: the stage's bottom-left corner, away from every UI element, so it can be cropped. */
+.ov-credit.ov-art-credit.ov-corner { position: absolute; left: 24px; bottom: 16px; right: auto; margin: 0; }
