@@ -180,6 +180,20 @@ message:
 Any other failure shows as `Error <status>`, and a request that never reached the server as
 `Error –`.
 
+## Watching a ladder set live
+
+The relay (docs/design/live-relay.md) carries ladder sets too, display only. When the Launcher starts
+writing a watched broadcast's game (`new-file-event`), the server tails that growing `.slp` and feeds
+its event bytes into the relay under event id `0` and the ladder set's id (`crates/server/src/ladder/relay.rs`):
+`start_game`, one `game_event` per frame (whole events), `end_game` at the Game End event. Viewers
+connect to `GET /v1/live/0/{set}` exactly as for a bracket set. `GET /v1/live` lists bracket sets only;
+`GET /v1/live?event=0` lists the ladder's. A set's stream is forgotten once the set is no longer active.
+
+`GET /ladder/api/spectate/{code}` (`TAG-123` or `TAG#123`) is the lookup the game's `spectate?code=`
+link asks: `{event_id: 0, set_id, watch_url}` while the player is in an active set the relay has a game
+of, else 404. `watch_url` is `[ladder] site` with `https` -> `wss` (`http` -> `ws`) and
+`/v1/live/0/{set}`. Nothing here is read by ingest or ratings.
+
 ## Discord posts
 
 A finished set queues a one-line post in `ladder_posts`, for example

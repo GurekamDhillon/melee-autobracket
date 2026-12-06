@@ -262,6 +262,7 @@ pub async fn tick(state: &AppState, now: i64) -> Result<(), sqlx::Error> {
         let mut next = state.ladder.next_b.lock().unwrap_or_else(|e| e.into_inner());
         next.retain(|id, _| sets.iter().any(|s| s.0 == *id));
     }
+    super::relay::prune(state, &sets);
     *state.ladder.sets.lock().unwrap_or_else(|e| e.into_inner()) = sets;
 
     pair(state, now).await?;

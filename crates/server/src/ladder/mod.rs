@@ -28,6 +28,7 @@ pub mod members;
 pub mod posts;
 pub mod queue;
 pub mod rating;
+pub mod relay;
 pub mod routes;
 
 use std::sync::{Arc, Mutex};
@@ -52,6 +53,8 @@ pub struct Runtime {
     pub sets: Mutex<Vec<(i64, String, String)>>,
     /// Per set, whose stream to watch next when both players broadcast (false: a, true: b).
     pub next_b: Mutex<std::collections::HashMap<i64, bool>>,
+    /// The sets whose game is being fed into the live relay ([`relay`]).
+    pub relay: relay::Followers,
 }
 
 impl Runtime {
@@ -192,6 +195,7 @@ pub async fn handle_viewer_event(state: &AppState, ev: ladder_viewer::ViewerEven
     use ladder_viewer::ViewerEvent;
     match ev {
         ViewerEvent::Broadcasts(list) => state.ladder.set_broadcasts(list),
+        ViewerEvent::GameStarted { broadcast, path } => relay::start(state, &broadcast, path),
         ViewerEvent::Game { broadcast, bytes, .. } => {
             match ingest(state, broadcast.as_ref(), &bytes, crate::db::now_unix()).await {
                 Ok(outcome) => tracing::info!(?outcome, "ladder game"),

@@ -144,10 +144,15 @@ pub struct ListQuery {
     event: Option<i64>,
 }
 
-/// `GET /v1/live[?event={id}]`: the sets with a streamed game (public).
+/// `GET /v1/live[?event={id}]`: the sets with a streamed game (public). Ladder sets (event
+/// [`crate::ladder::relay::LADDER_EVENT`]) are listed only when that event is asked for.
 pub async fn list(State(state): State<AppState>, Query(q): Query<ListQuery>) -> Json<Vec<LiveInfo>> {
     if !state.cfg.live_relay {
         return Json(Vec::new());
     }
-    Json(state.live.list(q.event))
+    let mut out = state.live.list(q.event);
+    if q.event.is_none() {
+        out.retain(|i| i.event_id != crate::ladder::relay::LADDER_EVENT);
+    }
+    Json(out)
 }

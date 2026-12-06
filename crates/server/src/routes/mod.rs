@@ -94,6 +94,7 @@ pub fn router() -> Router<AppState> {
         .merge(setflow::router())
         .merge(site::router())
         .merge(crate::ladder::routes::router())
+        .merge(crate::ladder::relay::router())
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
 }
