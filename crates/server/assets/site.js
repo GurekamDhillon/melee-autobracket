@@ -1168,6 +1168,7 @@ const AB = (function () {
         b.type = "button";
         b.addEventListener("click", () => packOverlay(p.id, b));
         document.body.append(b);
+        document.body.classList.add("has-pk-prompt");
       })
       .catch(() => {});
   }
