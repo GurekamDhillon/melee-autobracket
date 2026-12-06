@@ -216,6 +216,59 @@ The game uploads each finished ladder game itself, signed by a key made for that
   (the `[verifier]` setting); the answer is kept in `ladder_games.verify`, and a divergence, early end or crash
   disputes the game. With `verifier.mode = "off"` the answer is `skipped`.
 
+## How the ruleset is enforced
+
+Two rulesets exist. The **ladder's** is `[ladder]` in the config file (`best_of`, `stocks`,
+`timer_secs`, `legal_stages`, `lras_is_loss`). The **site ruleset** on the admin page (Ruleset
+tab, stored in the `settings` table) applies to bracket events only; editing it does not change
+the ladder.
+
+- **In the game, stock Slippi:** nothing from the ladder. Slippi Direct always plays 4 stocks
+  and 8 minutes. The client knows nothing of the ladder, so the players choose the stage
+  themselves and the site judges the result.
+- **In the game, our client** (game repo, `rust/melee/src/ladder_client.rs` and
+  `melee_modes/src/tu/slippi_css.rs`):
+  - When matched, it reads the set's `ruleset {best_of, stocks, timer_secs, legal_stages}`
+    from the queue status.
+  - It sets up Slippi Direct with the opponent's code and calls `set_ladder_stages`. The online
+    stage select then offers only the stages in both the ladder's list and Slippi's online six;
+    a pick outside them is refused.
+  - **Stocks and timer are not applied.** The client cannot change them: Direct's match setup
+    is Slippi's fixed 4 stocks / 8:00, and the opponent may be on stock Slippi. If the site
+    asks for anything else, the client does not auto-connect and shows `Ruleset`
+    (`Ruleset::direct_can_play`).
+  - The client counts no wins and limits no characters. `best_of` is kept by the site.
+- **On the site, after each game** (`ladder/ingest.rs` `rule_check`, for broadcast copies and
+  for the client's signed uploads alike):
+  - Checked:
+    - 1v1, no teams.
+    - A legal stage.
+    - The configured stocks and timer.
+    - A finished game: no Game End means a disconnect, so replay it.
+    - A winner: a tie is replayed.
+  - A No Contest is excluded, except a quit-out (LRAS) with `lras_is_loss`, which is the
+    quitter's loss.
+  - Not checked: Gecko codes, UCF, characters.
+- **A failing game** is stored as `excluded` with its reason on the set page. It does not count,
+  and the players replay it. It never disputes the set; disagreeing copies do.
+- **Bracket events** (`judge.rs` `legality`) check the event's own ruleset, a copy of the site
+  ruleset taken when the event was made, with its best-of:
+  - two human players on ports 1 and 2 (any two ports when identified by connect code);
+  - no teams;
+  - a legal stage;
+  - stocks and timer;
+  - no banned characters;
+  - a Gecko code list on the allow-list.
+
+  Our bracket client starts each game with the event's `--stocks` and `--time-secs`, so the
+  rules are set at game setup there. An illegal game gets the verdict `Illegal(<rule>)`: it does
+  not count, and the set goes to the organiser review queue (Award, Replay or DQ).
+- **What it would take** for the ladder to set stocks and timer in the game: our client would
+  have to send them in the netplay handshake and apply them to the match's rules on both sides.
+  That works only when both players run our client (stock Slippi peers always play 4 / 8:00, and
+  setting the rules on one side only desyncs). Until then, keep `stocks = 4` and
+  `timer_secs = 480`.
+
 ## Ratings
 
 - Glicko-2 (`crates/bracket/src/glicko.rs`), one outcome per set, per season. Deviation grows
