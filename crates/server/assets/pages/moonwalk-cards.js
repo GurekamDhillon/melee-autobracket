@@ -8,7 +8,7 @@
 //
 // Requests (all to this server, none carrying anything of the visitor's): the site's five font
 // files (`FONT_FILES`, read once so the SVG image carries them), and the pack opener's modules
-// under `/pack/` (`PACK_MODULE`, `PACK_STYLES`). Character pictures come from the page
+// under `/pack/` (`PACK_MODULE`). Character pictures come from the page
 // (moonwalk.js hands over the art route's images); the server's test holds this file to that.
 const MoonwalkCards = (function () {
   const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -24,9 +24,11 @@ const MoonwalkCards = (function () {
     ["Inter", 600, "/assets/fonts/inter-600.woff2"],
   ];
   const PACK_MODULE = "/pack/b/open-pack.js";
-  const DISPLAY = '"Barlow Condensed", "Arial Narrow", sans-serif';
-  const MONO = "Hasklig, ui-monospace, Consolas, monospace";
-  const SANS = 'Inter, system-ui, "Segoe UI", sans-serif';
+  // Font stacks for measuring (the cards' own styles name theirs).
+  const stack = (...names) => names.join(", ");
+  const DISPLAY = stack('"Barlow Condensed"', "sans-serif");
+  const MONO = stack("Hasklig", "monospace");
+  const SANS = stack("Inter", "sans-serif");
 
   // ---- the numbers ----------------------------------------------------------------------------
 
@@ -79,7 +81,7 @@ const MoonwalkCards = (function () {
 
   // ---- text that fits -------------------------------------------------------------------------
 
-  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => "&#" + c.charCodeAt(0) + ";");
+  const esc = (s) => String(s).replace(/[&<>\x22\x27]/g, (c) => "&#" + c.charCodeAt(0) + ";");
   let measurer = null;
   // The width of `text` in `font` at `size` px, with `ls` em of letter spacing.
   function widthOf(text, size, o) {
@@ -111,6 +113,8 @@ const MoonwalkCards = (function () {
       Math.floor((100 * w) / best.wide));
     return size > one ? { size, lines: best.pair } : { size: one, lines: [text] };
   }
+  // " k" when `on`: a class added to a class list.
+  const also = (on, k) => (on ? " " + k : "");
   const px = (s) => ' style="font-size:' + s + 'px"';
   const lines = (f) => f.lines.map((l) => "<span>" + esc(l) + "</span>").join("");
 
@@ -244,9 +248,15 @@ const MoonwalkCards = (function () {
       img(src, "cc-duo") + '<div class="plate-k"><div class="ht">' + img(src, "") + "<i></i></div></div></div>" : "";
     const side = (label, f, em) => "<div><small>" + label + "</small><strong" + px(f.size) + ">" + lines(f) + "</strong>" +
       (em ? "<em" + px(fit(em, 20, 236, { weight: 500, family: MONO, min: 12 })) + ">" + esc(em) + "</em>" : "") + "</div>";
-    const two = (t) => fitLines(String(t).toUpperCase(), 48, 236, { min: 22, two: 40, twoMax: 44 });
+    const two = (t, cap) => fitLines(String(t).toUpperCase(), 48, 236, { min: 22, two: 40, twoMax: cap || 44 });
     const st = vm.stages[0], sk = vm.streak, lg = vm.longest;
-    const month = (m) => '<div class="cc-m' + (m.hot ? " hot" : "") + (m.zero ? " zero" : "") + '"><b>' + esc(m.label.toUpperCase()) + "</b><i></i><span>" + esc(m.games) + "</span></div>";
+    let cName = two(c ? c.name : "–"), sName = two(st ? st.name : "–");
+    const both = cName.lines.length > 1 && sName.lines.length > 1;
+    if (both) {
+      cName = two(c ? c.name : "–", 36);
+      sName = two(st ? st.name : "–", 36);
+    }
+    const month = (m) => '<div class="cc-m' + also(m.hot, "hot") + also(m.zero, "zero") + '"><b>' + esc(m.label.toUpperCase()) + "</b><i></i><span>" + esc(m.games) + "</span></div>";
     const ms = vm.months.length ? vm.months : MONTHS.map((l) => ({ label: l, games: "0", zero: true, hot: false }));
     const half = Math.ceil(ms.length / 2);
     const tot = (label, v) => {
@@ -259,8 +269,9 @@ const MoonwalkCards = (function () {
       '<div class="cc-disc"></div>' + art +
       '<p class="cc-vert cc-who"' + px(fit(vm.code, 104, 420, { ls: 0.01, min: 40 })) + ">" + esc(vm.code) + "</p>" +
       '<p class="cc-vert cc-yr"' + px(fit(yearUp(vm), 140, 420, { min: 50 })) + ">" + esc(yearUp(vm)) + "</p>" +
-      '<div class="cc-side cc-l">' + side("TOP CHARACTER", two(c ? c.name : "–"), c ? c.games + " · " + c.rate : "") +
-      side("TOP STAGE", two(st ? st.name : "–"), st ? st.games + " · " + st.rate : "") + "</div>" +
+      '<div class="cc-side cc-l"' + (both || cName.lines.length + sName.lines.length > 2 ? ' style="top:' + (both ? 724 : 746) + 'px"' : "") + ">" +
+      side("TOP CHARACTER", cName, c ? c.games + " · " + c.rate : "") +
+      side("TOP STAGE", sName, st ? st.games + " · " + st.rate : "") + "</div>" +
       '<div class="cc-side cc-r">' + side("BEST STREAK", { size: 48, lines: [sk ? sk.wins : "0"] }, sk ? sk.date : "") +
       side("LONGEST GAME", { size: 48, lines: [lg ? lg.clock : "–"] }, lg ? lg.stage : "") + "</div>" +
       '<div class="cc-dates"><div class="cc-col">' + ms.slice(0, half).map(month).join("") + '</div><div class="cc-col">' + ms.slice(half).map(month).join("") + "</div>" +
@@ -274,8 +285,12 @@ const MoonwalkCards = (function () {
     const c = top(vm), pc = pic(p, 0);
     const name = c ? c.name : "–";
     const win = pc.css ? img(pc.css, "") : pc.stock ? img(pc.stock, "stock") : "<b" + px(fit(name.toUpperCase(), 150, 640, { min: 50 })) + ">" + esc(name.toUpperCase()) + "</b>";
-    const gS = fit(vm.games, 74, 300, { italic: true, min: 36 });
+    const gS = fit(vm.games, 74, 230, { italic: true, min: 36 });
     const gW = widthOf(vm.games, gS, { italic: true }) + widthOf("GAMES", 18, { weight: 500, family: MONO, ls: 0.12 }) + 10;
+    const typeNum = c ? c.games + " · " + c.rate : "–";
+    const typeW = widthOf(typeNum, 26, { weight: 500, family: MONO }) + (pc.stock ? 58 : 0) + 60;
+    const footLine = "MOONWALK " + yearUp(vm);
+    const footW = widthOf(footLine, 20, { weight: 500, family: MONO, ls: 0.12 }) + 26 + widthOf("RECORD", 18, { weight: 500, family: MONO, ls: 0.12 }) + 14;
     const st = vm.stages[0], sk = vm.streak, lg = vm.longest, bm = vm.busiest;
     const emW = (t) => (t ? widthOf(t, 17, { weight: 500, family: MONO, ls: 0.02 }) : 0);
     const cell = (label, v, em, acc) => {
@@ -289,13 +304,13 @@ const MoonwalkCards = (function () {
     const html = '<div class="mwc cd"><div class="cd-bg"></div><div class="cd-rays"></div><div class="cd-table"><div class="tcx"><div class="tcx-glare"></div><div class="tcx-face">' +
       '<div class="tcx-head"><b' + px(fit(vm.code, 74, 728 - gW - 16, { ls: 0.01, min: 30 })) + ">" + esc(vm.code) + "</b><span>GAMES<strong" + px(gS) + ">" + esc(vm.games) + "</strong></span></div>" +
       '<div class="tcx-win">' + win + "</div>" +
-      '<div class="tcx-type"><span>' + (pc.stock ? img(pc.stock, "") : "") + "<span" + px(fit(name, 32, 420, { weight: 600, family: SANS, min: 18 })) + ">" + esc(name) + "</span></span>" +
-      '<span class="num">' + (c ? esc(c.games + " · " + c.rate) : "–") + "</span></div>" +
+      '<div class="tcx-type"><span>' + (pc.stock ? img(pc.stock, "") : "") + "<span" + px(fit(name, 32, 700 - typeW, { weight: 600, family: SANS, min: 18 })) + ">" + esc(name) + "</span></span>" +
+      '<span class="num">' + esc(typeNum) + "</span></div>" +
       '<div class="tcx-panel">' + cell("WIN RATE", vm.rate, "", true) + cell("HOURS", vm.hours, "") +
       cell("TOP STAGE", st ? st.name : "–", st ? st.games + " · " + st.rate : "") + cell("BEST STREAK", sk ? sk.wins : "0", sk ? sk.date : "") +
       cell("LONGEST GAME", lg ? lg.clock : "–", lg ? lg.stage : "") + cell("BUSIEST MONTH", bm ? bm.label : "–", bm ? bm.games : "") + "</div>" +
-      '<div class="tcx-foot"><b' + px(fit(vm.record, 104, 480, { italic: true, min: 40 })) + ">" + esc(vm.record) + "<small>RECORD</small></b>" +
-      "<span><i></i>MOONWALK " + esc(yearUp(vm)) + "</span></div></div></div></div>" + sparks +
+      '<div class="tcx-foot"><b' + px(fit(vm.record, 104, 728 - footW - 30, { italic: true, min: 40 })) + ">" + esc(vm.record) + "<small>RECORD</small></b>" +
+      "<span><i></i>" + esc(footLine) + "</span></div></div></div></div>" + sparks +
       '<footer class="cd-foot"><span>MELEE.RS</span></footer><div class="grain"></div>';
     return html + credit(html) + "</div>";
   }
@@ -305,7 +320,7 @@ const MoonwalkCards = (function () {
   // ---- the pack's highlight faces (800 × 1120) ------------------------------------------------
 
   function face(vm, head, no, win, rest, plain) {
-    const html = '<div class="mwc hl' + (plain ? " plain" : "") + '"><div class="hl-face"><div class="hl-head"><span>' + head + "</span>" + (no ? "<b>" + no + "</b>" : "") + "</div>" +
+    const html = '<div class="mwc hl' + also(plain, "plain") + '"><div class="hl-face"><div class="hl-head"><span>' + head + "</span>" + (no ? "<b>" + no + "</b>" : "") + "</div>" +
       win + rest + '<div class="hl-foot"><span><i></i>MOONWALK ' + esc(yearUp(vm)) + "</span><span>MELEE.RS</span></div></div>" +
       '<div class="grain"></div>';
     return html + credit(html) + "</div>";
@@ -358,7 +373,7 @@ const MoonwalkCards = (function () {
   let cardCss = null;
   function stylesheet() {
     if (cardCss !== null) return cardCss;
-    const all = Array.from(document.querySelectorAll("style")).map((s) => s.textContent).join("\n");
+    const all = Array.from(document.querySelectorAll("style")).map((s) => s.textContent).join(String.fromCharCode(10));
     const a = all.indexOf("/* mwc:begin */"), b = all.indexOf("/* mwc:end */");
     cardCss = a >= 0 && b > a ? all.slice(a, b) : "";
     return cardCss;
@@ -380,7 +395,7 @@ const MoonwalkCards = (function () {
         if (!res.ok) return "";
         const url = await asDataUrl(await res.blob());
         return '@font-face{font-family:"' + family + '";font-weight:' + weight + ";src:url(" + url + ') format("woff2");}';
-      })).then((rules) => rules.join("\n"), () => {
+      })).then((rules) => rules.join(""), () => {
         fontsLoading = null;
         return "";
       });
@@ -393,12 +408,14 @@ const MoonwalkCards = (function () {
 
   const SHARP = '<defs><filter id="sharp" color-interpolation-filters="sRGB"><feConvolveMatrix order="3" kernelMatrix="0 -0.55 0 -0.55 3.2 -0.55 0 -0.55 0" preserveAlpha="true"/></filter></defs>';
 
+  // (The tag named apart, so the page's one inline style block stays its only one.)
+  const STYLE = "style";
   // One card's markup drawn into a new w × h canvas (`scale` times its CSS size).
   async function draw(html, w, h, scale) {
     scale = scale || 1;
     const css = (await fontCss()) + "\n" + stylesheet();
     const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + w * scale + '" height="' + h * scale + '" viewBox="0 0 ' + w + " " + h + '">' + SHARP +
-      '<foreignObject x="0" y="0" width="' + w + '" height="' + h + '"><div xmlns="http://www.w3.org/1999/xhtml"><style><![CDATA[' + css + "]]></style>" + html + "</div></foreignObject></svg>";
+      '<foreignObject x="0" y="0" width="' + w + '" height="' + h + '"><div xmlns="http://www.w3.org/1999/xhtml"><' + STYLE + "><![CDATA[" + css + "]]></" + STYLE + ">" + html + "</div></foreignObject></svg>";
     const pic = new Image();
     pic.decoding = "sync";
     pic.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
