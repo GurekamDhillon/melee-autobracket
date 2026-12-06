@@ -495,6 +495,19 @@ const MoonwalkCards = (function () {
     return cv;
   }
 
+  // Where the rare's foil goes: the frame in full, the cover barely (it stays readable).
+  function coverMask() {
+    const W = 800, H = 1120, cv = document.createElement("canvas");
+    cv.width = W;
+    cv.height = H;
+    const g = cv.getContext("2d");
+    g.fillStyle = "#fff";
+    g.fillRect(0, 0, W, H);
+    g.fillStyle = "#1a1a1a";
+    g.fillRect(26, 26, W - 52, H - 52);
+    return cv;
+  }
+
   // ---- saving and sharing ---------------------------------------------------------------------
 
   const blobOf = (cv) => new Promise((res) => cv.toBlob(res, "image/png"));
@@ -590,7 +603,10 @@ const MoonwalkCards = (function () {
   // `onReady` once it draws, `onDone` after the last card.
   async function open(container, faces, year, onReady, onDone) {
     const mod = await packModule();
-    const cards = faces.map((cv, i) => ({ face: cv, rarity: i === faces.length - 1 ? "secret" : "common", foil: i === 0 || i === faces.length - 1 }));
+    const last = faces.length - 1;
+    const cards = faces.map((cv, i) => ({
+      face: cv, rarity: i === last ? "secret" : "common", foil: i === 0 || i === last, foilMask: i === last ? coverMask() : null,
+    }));
     const h = await mod.openPack(container, cards, {
       seed: 2026, packStyle: packStyle(year), keys: false, autoPeel: true,
       onReady: () => onReady && onReady(), onDone: () => onDone && onDone(),
