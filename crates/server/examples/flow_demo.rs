@@ -510,10 +510,28 @@ async fn index(State(demo): State<Demo>, headers: HeaderMap) -> Response {
 /// they finish, which is also their seeding.
 const DEMO_EVENTS: [(&str, [i64; 4]); 2] = [("Harbour Weekly 12", [13, 11, 12, 14]), ("Lantern Cup 3", [3, 8, 6, 7])];
 
-/// A complete single-elimination event `id` in which the earlier of `finish` wins every set.
+/// The schedule's other test events (invented names, the demo only): one live today, two open
+/// for sign-ups, each with its start relative to now (seconds) and its entrants.
+const DEMO_SCHEDULE: [(&str, &str, i64, [i64; 4]); 3] = [
+    ("Harbour Weekly 13", "running", -3600, [1, 2, 4, 5]),
+    ("Tidepool Open 1", "signup", 26 * 3600 + 14 * 60, [9, 10, 11, 12]),
+    ("Lantern Cup 4", "signup", 4 * 86_400 + 2 * 3600, [3, 6, 7, 8]),
+];
+
+/// A single-elimination event `id` in which the earlier of `finish` wins every set: complete,
+/// or (`state` "running") with only its first set played, or ("signup") not drawn yet.
 async fn seed_event(state: &AppState, id: i64, name: &str, finish: &[i64; 4], at: i64) {
+    seed_event_as(state, id, name, finish, at, "complete").await;
+}
+
+async fn seed_event_as(state: &AppState, id: i64, name: &str, finish: &[i64; 4], at: i64, st: &str) {
     let mut b = bracket::build(bracket::Format::SingleElim, 4).expect("bracket");
+    let mut played = 0;
     loop {
+        if (st == "running" && played == 1) || st == "signup" {
+            break;
+        }
+        played += 1;
         let ready = b.ready_sets();
         let Some(&set) = ready.first() else { break };
         let slot = |i: usize| match b.sets[set as usize].slots[i] {
@@ -524,18 +542,19 @@ async fn seed_event(state: &AppState, id: i64, name: &str, finish: &[i64; 4], at
         let winner = u8::from(slot(1) < slot(0));
         b.report(set, winner).expect("report");
     }
-    assert!(b.is_complete());
+    assert_eq!(b.is_complete(), st == "complete");
     let ruleset = serde_json::to_string(&state.cfg.ruleset).expect("ruleset");
-    let json = serde_json::to_string(&b).expect("bracket json");
+    let json = (st != "signup").then(|| serde_json::to_string(&b).expect("bracket json"));
     sqlx::query(
         "INSERT INTO events (id, name, format, ruleset_json, state, bracket_json, created_at, starts_at)
-         VALUES (?, ?, 'single_elim', ?, 'complete', ?, ?, ?)",
+         VALUES (?, ?, 'single_elim', ?, ?, ?, ?, ?)",
     )
     .bind(id)
     .bind(name)
     .bind(ruleset)
+    .bind(st)
     .bind(json)
-    .bind(at)
+    .bind(at.min(now_unix()))
     .bind(at)
     .execute(&state.db)
     .await
@@ -615,8 +634,15 @@ async fn main() {
     // Two finished brackets this season, so the cards wear medals and the foil: an underdog
     // from the copper tail wins one (a gold medal on a copper frame, and the event win's foil),
     // the ladder's top players place in the other.
+    // Past events on the evenings before today, so the schedule's calendar and posters have a week.
+    // The season began a week ago, so those events count toward its cards' medals.
+    exec(state, &format!("UPDATE ladder_seasons SET started_at = {}", now - 7 * 86_400)).await;
     for (n, (name, finish)) in DEMO_EVENTS.iter().enumerate() {
-        seed_event(state, n as i64 + 1, name, finish, now + 1).await;
+        seed_event(state, n as i64 + 1, name, finish, now - (4 - 2 * n as i64) * 86_400).await;
+    }
+    for (n, (name, st, start, entrants)) in DEMO_SCHEDULE.iter().enumerate() {
+        let id = (DEMO_EVENTS.len() + n) as i64 + 1;
+        seed_event_as(state, id, name, entrants, now + start, st).await;
     }
 
     let url = &app.url;

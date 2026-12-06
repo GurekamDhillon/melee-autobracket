@@ -1,25 +1,48 @@
 <p class="notice" id="status" role="status" hidden></p>
-<main id="main" class="ld" aria-busy="true">
-  <div class="ld-head">
+<main id="main" class="ld sc" aria-busy="true">
+  <div class="ld-head sc-head">
     <div class="ld-title">
-      <div class="t-label">Brackets</div>
-      <div class="ld-name"><span class="ld-num ld-big">Schedule</span></div>
+      <div class="lad-season" id="sc-season" hidden></div>
+      <div class="ld-name"><span class="ld-num lad-big">Schedule</span></div>
     </div>
-    <dl class="ld-stats" id="ld-stats"></dl>
+    <dl class="ld-stats sc-stats" id="ld-stats"></dl>
   </div>
-  <div class="ld-stage" id="ld-stage">
-    <section class="ld-panel" aria-labelledby="list-label">
-      <div class="ld-panel-head">
-        <span class="t-label" id="list-label">Events</span>
-        <div class="ld-filter" id="filter" role="group" aria-label="Status"></div>
+  <article class="sf" id="sf" aria-labelledby="sf-name" hidden>
+    <div class="sf-rail"><span>Next</span><span class="flaps" id="sf-day"></span></div>
+    <div class="sf-main">
+      <h2 class="vh" id="sf-name"></h2>
+      <span class="flaps sf-title" id="sf-title"></span>
+      <div class="cd" id="cd" role="timer" aria-label="Starts in">
+        <div class="cd-g"><span class="flaps" data-k="d"></span><span>Days</span></div>
+        <div class="cd-sep" aria-hidden="true"><i></i><i></i></div>
+        <div class="cd-g"><span class="flaps" data-k="h"></span><span>Hours</span></div>
+        <div class="cd-sep" aria-hidden="true"><i></i><i></i></div>
+        <div class="cd-g"><span class="flaps" data-k="m"></span><span>Min</span></div>
+        <div class="cd-sep" aria-hidden="true"><i></i><i></i></div>
+        <div class="cd-g"><span class="flaps" data-k="s"></span><span>Sec</span></div>
       </div>
-      <div class="ld-scroll">
-        <table class="ld-table">
-          <thead><tr><th>Date</th><th>Event</th><th>Status</th><th class="r">Entrants</th><th class="wide">Start</th><th></th></tr></thead>
-          <tbody id="rows"></tbody>
-        </table>
-      </div>
-    </section>
-    <aside class="ld-side" id="ld-side" aria-label="Next"></aside>
-  </div>
+    </div>
+    <div class="sf-side">
+      <dl>
+        <div><dt>Start</dt><dd class="sf-when" id="sf-when"></dd></div>
+        <div class="sf-ent"><dt>Entrants</dt><dd><span class="flaps" id="sf-ent"></span></dd></div>
+      </dl>
+      <div class="sf-go" id="sf-go"></div>
+    </div>
+  </article>
+  <section id="sc-live" aria-labelledby="h-live" hidden>
+    <div class="sec-h"><h2 id="h-live">Live now</h2></div>
+    <div class="sc-lives" id="sc-lives"></div>
+  </section>
+  <section aria-labelledby="h-week">
+    <div class="sec-h"><h2 id="h-week">This week</h2>
+      <div class="pl-seg sc-view" id="sc-view" role="group" aria-label="View"><button type="button" data-v="listWeek" aria-pressed="true">Week</button><button type="button" data-v="dayGridMonth" aria-pressed="false">Month</button></div>
+    </div>
+    <div class="sc-cal" id="sc-cal"></div>
+  </section>
+  <section class="sc-client" id="sc-client" aria-label="Client" hidden></section>
+  <section id="sc-past" aria-labelledby="h-past" hidden>
+    <div class="sec-h"><h2 id="h-past">Past events</h2><a href="/history">History ▸</a></div>
+    <div class="pasts" id="pasts"></div>
+  </section>
 </main>

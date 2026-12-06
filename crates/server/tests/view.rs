@@ -37,7 +37,7 @@ async fn schedule_and_history_pages_fetch_their_data() {
     for needle in [
         "/v1/events",
         ">Schedule<",
-        "\"Next\"",
+        ">Next<",
         "autobracket-client register",
         "nextUp(events)",
     ] {
@@ -97,7 +97,7 @@ async fn players_pages_fetch_their_data() {
     let app = TestApp::spawn(|_| {}).await;
     app.player("Maple").await;
     let body = fetch(&app, "/players").await.text().await.unwrap();
-    assert!(body.contains("/v1/players"));
+    assert!(body.contains("/ladder/api/leaderboard"));
     assert!(body.contains(r#"type="search""#));
     assert!(body.contains(">Players<"));
     let body = fetch(&app, "/players/Maple").await.text().await.unwrap();
@@ -156,13 +156,29 @@ async fn bracket_page_has_a_vertical_layout() {
         .contains(r#".board[data-layout="vertical"] .bracket { display: block; width: auto; }"#));
 }
 
+/// `page` without the vendored library's own code and stylesheet (between
+/// `/*! vendor: … */` and `/*! end vendor */`, `view::VENDOR_BEGIN`): its error links and XML
+/// namespaces are strings it never fetches.
+fn own_part(page: &str) -> String {
+    let mut out = String::new();
+    let mut rest = page;
+    while let Some(a) = rest.find("/*! vendor: ") {
+        out.push_str(&rest[..a]);
+        let Some(b) = rest[a..].find("/*! end vendor */") else {
+            return out + &rest[a..];
+        };
+        rest = &rest[a + b..];
+    }
+    out + rest
+}
+
 #[tokio::test]
 async fn pages_have_no_external_urls() {
     let app = TestApp::spawn(|_| {}).await;
     for path in all_pages(&app).await {
         let res = fetch(&app, &path).await;
         assert_eq!(res.status(), StatusCode::OK, "{path}");
-        let body = res.text().await.unwrap();
+        let body = own_part(&res.text().await.unwrap());
         assert!(!body.contains("http://"), "{path} references http://");
         assert!(!body.contains("https://"), "{path} references https://");
     }
@@ -934,7 +950,7 @@ async fn every_page_assembles_and_uses_new_tokens() {
     let pages = autobracket_server::routes::assembled_pages();
     assert_eq!(pages.len(), 19, "{:?}", pages.iter().map(|p| p.0).collect::<Vec<_>>());
     for (name, page) in &pages {
-        assert!(!page.contains("{{"), "{name}: a placeholder is left");
+        assert!(!own_part(page).contains("{{"), "{name}: a placeholder is left");
         let tokens = class_tokens(page);
         for gone in REMOVED_CLASSES {
             assert!(!tokens.iter().any(|t| t == gone), "{name}: asks for the removed class {gone:?}");

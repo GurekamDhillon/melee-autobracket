@@ -38,6 +38,12 @@ pub const LABELS: &[&str] = &[
     "Sec",
     "History ▸",
     "Starts in",
+    // the schedule's calendar toggle, its status chip and the posters' label (pending owner OK)
+    "Week",
+    "Month",
+    "View",
+    "Sign-ups",
+    "Champion",
     // the ladder's rankings column (owner OK 2026-12-05)
     "Last 5",
     // names
@@ -286,6 +292,15 @@ pub fn js_built(js: &str) -> Vec<String> {
 pub fn prose_in(page: &str) -> Vec<String> {
     let classes = class_names(page);
     let script = page.split("<script>").nth(1).and_then(|s| s.split("</script>").next()).unwrap_or("");
+    // A vendored library's own strings (its errors, its defaults) are not the page's copy.
+    let unvendored;
+    let script = match (script.find("/*! vendor: "), script.find("/*! end vendor */")) {
+        (Some(a), Some(b)) if a < b => {
+            unvendored = format!("{}{}", &script[..a], &script[b..]);
+            unvendored.as_str()
+        }
+        _ => script,
+    };
     let mut texts = html_text(page);
     texts.extend(js_strings(script).into_iter().filter(|t| !is_class_list(t, &classes)));
     let mut out: Vec<String> = texts.into_iter().filter(|t| sentence_like(t)).collect();

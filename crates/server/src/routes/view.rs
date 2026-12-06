@@ -28,6 +28,17 @@ const ENGINE_JS: &str = include_str!("../../assets/pages/engine.js");
 /// [`wasm_csp`].
 const ENGINE_PAGES: &[&str] = &["moonwalk", "recap"];
 
+/// EventCalendar (vkurko/calendar 5.22.0, MIT; `assets/vendor/event-calendar/`), self-hosted:
+/// inlined into the pages of [`CALENDAR_PAGES`] between the site script and the page's own, its
+/// stylesheet before the site's, so the page's one script and style hash pin it too.
+const CALENDAR_JS: &str = include_str!("../../assets/vendor/event-calendar/event-calendar.min.js");
+const CALENDAR_CSS: &str = include_str!("../../assets/vendor/event-calendar/event-calendar.min.css");
+/// Pages that carry [`CALENDAR_JS`] and [`CALENDAR_CSS`].
+const CALENDAR_PAGES: &[&str] = &["schedule"];
+/// What the vendored script is wrapped in, so the copy checks skip a library's own strings.
+pub const VENDOR_BEGIN: &str = "/*! vendor: event-calendar */";
+pub const VENDOR_END: &str = "/*! end vendor */";
+
 /// The pages: name, title, body fragment, page script.
 const SOURCES: &[(&str, &str, &str, &str)] = &[
     (
@@ -263,15 +274,22 @@ const IMG_SRC: &str = "img-src data:";
 /// and no framing.
 fn assemble(name: &str, title: &str, body: &str, script: &str) -> Page {
     let engine = ENGINE_PAGES.contains(&name);
+    let calendar = CALENDAR_PAGES.contains(&name);
     let script = if engine {
         format!("{SITE_JS}\n{}\n{script}", *ENGINE_JS_PINNED)
+    } else if calendar {
+        format!("{SITE_JS}\n{VENDOR_BEGIN}\n{CALENDAR_JS}\n{VENDOR_END}\n{script}")
     } else {
         format!("{SITE_JS}\n{script}")
     };
-    let style = match PAGE_CSS.iter().find(|(page, _)| *page == name) {
+    let mut style = match PAGE_CSS.iter().find(|(page, _)| *page == name) {
         Some((_, css)) => format!("{SITE_CSS}\n{css}"),
         None => SITE_CSS.to_owned(),
     };
+    if calendar {
+        // The library's rules first, so the site's re-skin (site.css) wins on equal specificity.
+        style = format!("{VENDOR_BEGIN}\n{CALENDAR_CSS}\n{VENDOR_END}\n{style}");
+    }
     // The tab names the page on melee.rs ("Ladder · melee.rs"); the landing is the site itself.
     let tab = if name == "home" {
         title.to_owned()
