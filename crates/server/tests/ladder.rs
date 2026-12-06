@@ -76,6 +76,7 @@ async fn sign_in(app: &TestApp, sub: &str, discord: &str) -> i64 {
     let id = me["account_id"].as_i64().unwrap();
     // The top bar's account menu draws its avatar's letter from the name.
     assert_eq!(me["name"], format!("player {id}"));
+    assert!(me["avatar"].is_null(), "no Discord id bound yet: {me}");
     let res = hook(
         app,
         "/hooks/zitadel/token",
@@ -1277,4 +1278,40 @@ async fn queue_code_box_signed_out_offers_sign_in() {
         .unwrap();
     assert_eq!(res.status(), 401);
     assert!(prose_in(&html).is_empty());
+}
+
+/// `/ladder/api/me` carries the account's Discord avatar URL: its own picture when the profile has
+/// a hash, Discord's default avatar when it has none, and a URL only ever built from a numeric id
+/// and a checked hash.
+#[tokio::test]
+async fn me_carries_the_discord_avatar() {
+    let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(base_ladder())).await;
+    let hash = "0123456789abcdef0123456789abcdef";
+    sign_in(&app, "av-1", "4194304").await;
+    sign_in(&app, "av-2", "8388608").await;
+    sign_in(&app, "av-3", "12582912").await;
+    for (id, avatar) in [("4194304", Some(hash)), ("8388608", None), ("12582912", Some("x/../evil"))] {
+        sqlx::query(
+            "INSERT INTO discord_profiles (discord_id, username, global_name, avatar, updated_at)
+             VALUES (?, 'u', NULL, ?, 0)
+             ON CONFLICT(discord_id) DO UPDATE SET avatar = excluded.avatar",
+        )
+        .bind(id)
+        .bind(avatar)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    }
+    let me = |sub: &'static str| {
+        let app = &app;
+        async move {
+            let r: Value = app.web(&TestWeb::player(sub)).get("/ladder/api/me").await.json().await.unwrap();
+            r["avatar"].clone()
+        }
+    };
+    assert_eq!(me("av-1").await, format!("https://cdn.discordapp.com/avatars/4194304/{hash}.png?size=64"));
+    // 8388608 >> 22 = 2.
+    assert_eq!(me("av-2").await, "https://cdn.discordapp.com/embed/avatars/2.png?size=64");
+    // A hash that is not one is not used; the default avatar stands (12582912 >> 22 = 3).
+    assert_eq!(me("av-3").await, "https://cdn.discordapp.com/embed/avatars/3.png?size=64");
 }

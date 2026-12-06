@@ -118,7 +118,7 @@ async fn without_a_pack_every_page_is_as_before() {
         let res = c.get(format!("{}{path}", app.url)).send().await.unwrap();
         assert_eq!(res.status(), 200, "{path}");
         let csp = res.headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap().to_owned();
-        assert_eq!(img_src(&csp), "img-src data:", "{path}");
+        assert_eq!(img_src(&csp), "img-src data: https://cdn.discordapp.com", "{path}");
         let body = res.text().await.unwrap();
         let want = &pages.iter().find(|(n, _)| *n == name).unwrap().1;
         assert_eq!(&body, want, "{path}: the page as assembled, nothing added");
@@ -143,7 +143,7 @@ async fn with_a_pack_pages_carry_its_manifest_and_load_art_from_self_only() {
         let res = c.get(format!("{}{path}", app.url)).send().await.unwrap();
         assert_eq!(res.status(), 200, "{path}");
         let csp = res.headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap().to_owned();
-        assert_eq!(img_src(&csp), "img-src data: 'self'", "{path}");
+        assert_eq!(img_src(&csp), "img-src data: 'self' https://cdn.discordapp.com", "{path}");
         let before = c.get(format!("{}{path}", plain.url)).send().await.unwrap();
         let old = before.headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap().to_owned();
         assert_eq!(csp.replacen("img-src data: 'self'", "img-src data:", 1), old, "{path}: only img-src changes");

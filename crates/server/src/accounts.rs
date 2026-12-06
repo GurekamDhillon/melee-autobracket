@@ -397,7 +397,7 @@ fn client_view(key: &str, label: Option<String>, linked_at: i64) -> ClientView {
 /// The CDN URL of a Discord avatar: the user's own when `hash` looks like one (`a_` and/or
 /// 32 hex digits), else Discord's default avatar `(id >> 22) % 6`. `None` for an id that is
 /// not a Discord snowflake.
-fn avatar_url(discord_id: &str, hash: Option<&str>) -> Option<String> {
+pub(crate) fn avatar_url(discord_id: &str, hash: Option<&str>) -> Option<String> {
     if discord_id.is_empty() || discord_id.len() > 20 {
         return None;
     }

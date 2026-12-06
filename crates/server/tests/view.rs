@@ -279,7 +279,7 @@ async fn pages_have_security_headers() {
         for directive in [
             "default-src 'none'",
             "connect-src 'self'",
-            "img-src data:",
+            "img-src data: https://cdn.discordapp.com;",
             "base-uri 'none'",
             "form-action 'none'",
             "frame-ancestors 'none'",
@@ -290,7 +290,12 @@ async fn pages_have_security_headers() {
         assert!(csp.contains("font-src 'self';"), "{path}: {csp}");
         assert!(!csp.contains('*'), "{path}: no wildcard: {csp}");
         assert!(!csp.contains("unsafe"), "{path}: {csp}");
-        assert!(!csp.contains("http"), "{path}: no external origins: {csp}");
+        // Discord's CDN (the account menu's avatar) is the one outside origin, and only an image.
+        assert_eq!(csp.matches("https://cdn.discordapp.com").count(), 1, "{path}: {csp}");
+        assert!(
+            !csp.replace("https://cdn.discordapp.com", "").contains("http"),
+            "{path}: no other external origins: {csp}"
+        );
         let page = res.text().await.unwrap();
         for (tag, directive) in [("script", "script-src"), ("style", "style-src")] {
             let hash = base64(&Sha256::digest(inline_block(&page, tag).as_bytes()));
@@ -380,7 +385,7 @@ async fn stream_page_frames_only_the_configured_origin() {
         // Only this site (the pack overlay's frame), never the stream's origin.
         assert!(csp.ends_with("; frame-src 'self'"), "{path}: {csp}");
         assert!(!csp.contains("live.example.org"), "{path}: {csp}");
-        assert!(!csp.contains("http"), "{path}: {csp}");
+        assert!(!csp.replace("https://cdn.discordapp.com", "").contains("http"), "{path}: {csp}");
     }
 }
 
@@ -820,6 +825,27 @@ async fn account_settings_page_is_served_with_sign_in() {
     assert!(fetch(&on, "/account/").await.text().await.unwrap().contains("/account/api/settings"), "the slash form nginx redirects to");
 }
 
+/// The account page's recap setting is a switch (a button with `role="switch"` and its state in
+/// `aria-checked`, named by its label), styled by the page's own sheet; a signed-out visitor
+/// gets the Discord sign-in back to the page.
+#[tokio::test]
+async fn account_page_has_the_recap_switch() {
+    let on = TestApp::spawn_identity(|_| {}).await;
+    let res = fetch(&on, "/account/").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let page = res.text().await.unwrap();
+    let switch = page.split("<button").find(|b| b.contains(r#"role="switch""#)).expect("a switch");
+    let switch = switch.split('>').next().unwrap();
+    assert!(switch.contains(r#"id="ac-recaps""#), "{switch}");
+    assert!(switch.contains(r#"aria-checked="false""#), "{switch}");
+    assert!(switch.contains(r#"aria-labelledby="ac-recaps-label""#), "{switch}");
+    assert!(page.contains(r#"<span class="ac-row-label" id="ac-recaps-label">Show my set recaps publicly</span>"#));
+    assert!(page.contains(".ac-switch[aria-checked=\"true\"]"), "the page's own styles");
+    assert!(page.contains(r#"href="/oauth2/sign_in?rd=/account/""#), "Sign in comes back here");
+    assert!(page.contains(r#"href="/oauth2/sign_out?rd=/""#));
+    assert!(!page.contains(r#"type="checkbox""#), "no bare checkbox");
+}
+
 /// `GET /ladder/api/on`: 204 with a ladder configured, the usual JSON 404 without.
 #[tokio::test]
 async fn ladder_probe_answers_only_when_configured() {
@@ -1147,7 +1173,7 @@ async fn moonwalk_page_and_wasm() {
         "{csp}"
     );
     // Its pack's modules come from this server; its card images are data: (no blob: images).
-    assert!(csp.contains("img-src data:;"), "{csp}");
+    assert!(csp.contains("img-src data: https://cdn.discordapp.com;"), "{csp}");
     assert!(!csp.contains("blob: ;") && csp.ends_with("; worker-src blob:; frame-src 'self'"), "{csp}");
     // The cards' script and styles ride in the page's one script and style.
     let script = inline_block(&page, "script");
@@ -1162,7 +1188,7 @@ async fn moonwalk_page_and_wasm() {
     ] {
         assert!(csp.contains(directive), "{directive} in {csp}");
     }
-    assert!(!csp.contains("http") && !csp.contains('*'), "{csp}");
+    assert!(!csp.replace("https://cdn.discordapp.com", "").contains("http") && !csp.contains('*'), "{csp}");
     assert_eq!(csp.matches("unsafe").count(), 1, "{csp}");
     assert!(page.contains("id=\"mw-dir\" webkitdirectory"));
     let other = fetch(&app, "/schedule").await;

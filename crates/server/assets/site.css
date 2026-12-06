@@ -291,6 +291,7 @@ header.site {
   cursor: pointer;
 }
 .acct-av {
+  overflow: hidden;
   display: grid;
   place-items: center;
   width: 36px;
@@ -303,6 +304,7 @@ header.site {
   text-transform: uppercase;
   transition: border-color var(--m-hover) var(--ease);
 }
+.acct-av img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .acct-btn:hover .acct-av, .acct-btn[aria-expanded="true"] .acct-av { border-color: var(--c-text-2); }
 .acct-badge {
   position: absolute;
@@ -397,6 +399,8 @@ footer.site {
 .foot-credit { margin: 0 0 0 auto; font: 500 11px var(--f-mono); font-variant-ligatures: none; letter-spacing: 0.04em; color: var(--c-muted); }
 @media (max-width: 40rem) {
   .bar { flex-wrap: wrap; column-gap: 18px; }
+  /* Phone: QUEUE is for a signed-in visitor, so brand, LIVE and Sign in share one row. */
+  .bar:not([data-signed="in"]) .q-btn { display: none; }
   .nav { order: 3; width: 100%; gap: 18px; }
   .nav a { min-height: 2rem; }
   .foot-credit { margin-left: 0; }

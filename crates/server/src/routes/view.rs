@@ -224,11 +224,19 @@ const OVERLAY_SOURCES: &[(&str, &str, &str, &str, bool)] = &[
 const LINK_CSS: &str = include_str!("../../assets/pages/link.css");
 /// The pack page's styles.
 const PACKS_CSS: &str = include_str!("../../assets/pages/packs.css");
+/// The account page's styles (`/account/`).
+const ACCOUNT_CSS: &str = include_str!("../../assets/pages/account.css");
 
 /// Pages with styles of their own, appended to the shared stylesheet in the page's one
 /// `<style>` block (so its hash pins both).
 const PAGE_CSS: &[(&str, &str)] =
-    &[("recap", RECAP_CSS), ("moonwalk", MOONWALK_CSS), ("link", LINK_CSS), ("packs", PACKS_CSS)];
+    &[
+        ("recap", RECAP_CSS),
+        ("moonwalk", MOONWALK_CSS),
+        ("link", LINK_CSS),
+        ("packs", PACKS_CSS),
+        ("account", ACCOUNT_CSS),
+    ];
 
 /// A finished page and the policy that pins its inline blocks.
 struct Page {
@@ -282,7 +290,8 @@ static OVERLAYS: LazyLock<HashMap<&'static str, Page>> = LazyLock::new(|| {
 });
 
 /// Every page's image sources, as its policy states them.
-const IMG_SRC: &str = "img-src data:";
+/// The one remote origin is Discord's CDN: the top bar's account menu shows the visitor's avatar.
+const IMG_SRC: &str = "img-src data: https://cdn.discordapp.com";
 
 /// Fills the shell for page `name` (its `data-page`, for page-specific layout). The CSP allows
 /// nothing but the page's own inline script and
@@ -822,16 +831,20 @@ mod tests {
     fn new_pages_serve_with_csp() {
         for name in ["account", "admin", "privacy", "terms"] {
             let page = PAGES.get(name).unwrap_or_else(|| panic!("no page {name}"));
-            assert!(page.csp.contains("img-src data:;"), "{name}: {}", page.csp);
+            assert!(
+                page.csp.contains("img-src data: https://cdn.discordapp.com;"),
+                "{name}: {}",
+                page.csp
+            );
             assert_eq!(page.csp.matches("img-src").count(), 1, "{name}");
         }
-        let res = page_with_img_src("account", "https://cdn.discordapp.com");
+        let res = page_with_img_src("account", "blob:");
         let csp = res.headers()[header::CONTENT_SECURITY_POLICY]
             .to_str()
             .unwrap()
             .to_owned();
         assert_eq!(
-            csp.matches("img-src data: https://cdn.discordapp.com;")
+            csp.matches("img-src data: https://cdn.discordapp.com blob:;")
                 .count(),
             1,
             "{csp}"

@@ -378,6 +378,12 @@ const AB = (function () {
     showLive();
   }
 
+  // The bar knows whether the visitor is signed in (`data-signed`: phones hide QUEUE until it is).
+  function setSigned(v) {
+    const bar = document.querySelector(".bar");
+    if (bar) bar.dataset.signed = v;
+  }
+
   // The top bar's Discord sign-in: on every page for a signed-out visitor (it comes back to the
   // page it was pressed on). A signed-in visitor gets the account menu in its place; a server
   // without the ladder shows neither.
@@ -389,6 +395,7 @@ const AB = (function () {
       .then((me) => {
         if (!me) return;
         if (typeof me.account_id === "number") return showAccount(me);
+        setSigned("out");
         b.href = "/oauth2/sign_in?rd=" + encodeURIComponent(location.pathname + location.search);
         b.hidden = false;
       })
@@ -401,13 +408,28 @@ const AB = (function () {
 
   let unopenedPacks = 0;
 
-  // The avatar: the first letter of the account's name on a disc (Discord's CDN is not an image
-  // source the site's policy allows, so no picture), with the unopened-pack count over it.
+  // The avatar: the account's Discord picture on a disc (the server hands over the CDN URL, an
+  // `img-src` of the shell pages), the first letter of its name when there is none or it will
+  // not load, with the unopened-pack count over it.
   function showAccount(me) {
     const box = $("nav-acct");
     if (!box) return;
     const name = typeof me.name === "string" ? me.name.trim() : "";
-    $("acct-av").textContent = name ? Array.from(name)[0].toUpperCase() : "";
+    const av = $("acct-av");
+    const letter = name ? Array.from(name)[0].toUpperCase() : "";
+    av.textContent = letter;
+    let cdn = false;
+    try { cdn = typeof me.avatar === "string" && new URL(me.avatar).hostname === "cdn.discordapp.com"; } catch (e) { /* not a URL */ }
+    if (cdn) {
+      const img = new Image(36, 36);
+      img.alt = "";
+      img.referrerPolicy = "no-referrer";
+      img.decoding = "async";
+      img.addEventListener("error", () => { img.remove(); av.textContent = letter; });
+      img.addEventListener("load", () => { av.textContent = ""; av.appendChild(img); }, { once: true });
+      img.src = me.avatar;
+    }
+    setSigned("in");
     $("acct-profile").href = "/ladder/players/" + encodeURIComponent(me.account_id);
     $("acct-signout").href = "/oauth2/sign_out?rd=" + encodeURIComponent(location.pathname + location.search);
     box.dataset.name = name;

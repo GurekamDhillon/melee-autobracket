@@ -598,14 +598,26 @@ async fn me(State(state): State<AppState>, user: Result<WebUser, ApiError>) -> R
             .bind(user.account_id)
             .fetch_optional(&mut *conn)
             .await?;
-    // The top bar's account menu draws its avatar from this (the first letter on a disc:
-    // Discord's CDN is not an image source the site's policy allows).
+    // The top bar's account menu draws its avatar from these: the Discord picture (the CDN is
+    // an `img-src` of the shell pages; the URL is built here from a numeric id and a checked
+    // hash only), the first letter of the name on a disc when there is none.
     let name = display_name(&mut conn, user.account_id).await?;
+    let profile: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT a.discord_id, p.avatar FROM accounts a
+         LEFT JOIN discord_profiles p ON p.discord_id = a.discord_id WHERE a.id = ?",
+    )
+    .bind(user.account_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let avatar = profile
+        .and_then(|(id, hash)| crate::accounts::avatar_url(&id?, hash.as_deref()))
+        .map(|u| format!("{u}?size=64"));
     drop(conn);
     let status = queue::status(&state, user.account_id, now_unix()).await?;
     let body = Json(json!({
         "account_id": user.account_id,
         "name": name,
+        "avatar": avatar,
         "member": member,
         "code": link.as_ref().map(|l| l.0.clone()),
         "verified": link.as_ref().is_some_and(|l| l.1.is_some()),

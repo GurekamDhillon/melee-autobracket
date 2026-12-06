@@ -890,7 +890,7 @@ async fn recap_page_csp_still_hash_pinned() {
         let pins = csp.replace("script-src 'wasm-unsafe-eval' ", "script-src ");
         assert!(pins.contains(&format!("{directive} 'sha256-{hash}'")), "{tag} pinned: {csp}");
     }
-    for directive in ["default-src 'none'", "img-src data:", "connect-src 'self'", "frame-ancestors 'none'"] {
+    for directive in ["default-src 'none'", "img-src data: https://cdn.discordapp.com", "connect-src 'self'", "frame-ancestors 'none'"] {
         assert!(csp.contains(directive), "{directive} in {csp}");
     }
     // The one exception: the stats engine's wasm (`wasm_csp`).
