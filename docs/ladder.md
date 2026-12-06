@@ -147,7 +147,7 @@ account's Spectator ID. Its **Spectate Remote Control** feature (Launcher settin
 | GET | `/ladder/api/sets/{id}` | public | set (each player's rating before/after; the signed-in viewer's own recap `share_id`, never the opponent's) and every game with state, reason, client, replay hash |
 | GET | `/ladder/api/sets/{id}/frames/{game_no}` | public | a counted game's frames as the engine's binary blob (no names or codes), for a finished set only; `ETag` is the replay's sha, `If-None-Match` gets 304 |
 | GET | `/ladder/api/models` | public | the id of each servable site model (`danger`, `punish`, `habits`), `null` when not loaded or not approved |
-| GET | `/ladder/api/me` | signed in | membership, code, proven, Spectator ID, queue status |
+| GET | `/ladder/api/me` | anyone | membership, code, proven, Spectator ID, queue status; signed out `{"account_id": null}` |
 | POST | `/ladder/api/link` `{"code"}` | signed-in member | 204; refusals carry `code`: 400 `bad_code`; 403 `not_member`; 409 `code_in_use` or `in_set` (+`set_id`) |
 | GET/POST/DELETE | `/ladder/api/queue` | signed in | status / join (204; refusals carry `code`: 403 `not_member`, 409 `no_code`, `in_set` (+`set_id`), `cooldown` (+`until`)) / leave |
 | GET | `/r/{share_id}`, `/r/{share_id}/{panel}.png`, `/ladder/api/recaps/{share_id}` | anyone with the link | a recap (see [Recaps](#recaps)) |

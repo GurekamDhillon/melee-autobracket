@@ -583,9 +583,13 @@ async fn set(
     Ok(per_viewer(body, me.is_some()))
 }
 
-/// `GET /ladder/api/me`: membership, the linked code and the queue status.
-async fn me(State(state): State<AppState>, user: WebUser) -> Result<Response, ApiError> {
+/// `GET /ladder/api/me`: membership, the linked code and the queue status. Signed out it is
+/// `{"account_id": null}` (200, not 401: every page asks, and a signed-out visitor is no error).
+async fn me(State(state): State<AppState>, user: Result<WebUser, ApiError>) -> Result<Response, ApiError> {
     let cfg = cfg(&state)?;
+    let Ok(user) = user else {
+        return Ok(per_viewer(Json(json!({ "account_id": null })), false));
+    };
     let mut conn = state.db.acquire().await?;
     let member = members::is_member(&mut conn, cfg.members_only, user.account_id).await?;
     let link: Option<(String, Option<i64>)> =

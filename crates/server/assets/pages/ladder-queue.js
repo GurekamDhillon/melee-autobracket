@@ -109,16 +109,23 @@
     else facts([]);
   }
 
+  function signedOut() {
+    codeBox(false);
+    setNotice("status", "");
+    $("queue-state").textContent = "Signed out";
+    $("join").hidden = true;
+    $("leave").hidden = true;
+  }
+
+  // Signed out, /me answers `{"account_id": null}` (older servers: 401).
   async function refresh() {
-    try { render(await getJson("/ladder/api/me")); setNotice("status", ""); }
-    catch (e) {
-      if (e.status === 401) {
-        codeBox(false);
-        setNotice("status", "");
-        $("queue-state").textContent = "Signed out";
-        $("join").hidden = true;
-        $("leave").hidden = true;
-      } else setNotice("status", "Error " + (e.status || "–"));
+    try {
+      const m = await getJson("/ladder/api/me");
+      if (m.account_id === null) signedOut();
+      else { render(m); setNotice("status", ""); }
+    } catch (e) {
+      if (e.status === 401) signedOut();
+      else setNotice("status", "Error " + (e.status || "–"));
     }
   }
 

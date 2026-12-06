@@ -1038,7 +1038,7 @@ async fn ladder_pages_carry_no_prose() {
 
 /// The queue page's code box: signed out it is disabled and offers Sign in (the auth proxy's
 /// sign-in, back to the queue); a refused save shows inline under the box as a label. The
-/// save route answers a signed-out visitor 401, which is what the page keys on.
+/// save route answers a signed-out visitor 401 (`/me` answers `account_id: null`): the page keys on both.
 #[tokio::test]
 async fn queue_code_box_signed_out_offers_sign_in() {
     let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(base_ladder())).await;
@@ -1048,12 +1048,13 @@ async fn queue_code_box_signed_out_offers_sign_in() {
         "a hidden Sign in button in the code box"
     );
     assert!(html.contains(r#"id="code-error" role="status""#), "an inline error slot under the box");
-    // The script disables the box when /me is 401, and on a 401 save; the inline label.
+    // The script disables the box when /me has no account, and on a 401 save; the inline label.
     for needle in [
         "$(\"code\").disabled = !signedIn;",
         "$(\"save-code\").disabled = !signedIn;",
         "$(\"sign-in\").hidden = signedIn;",
-        "if (e.status === 401) {\n        codeBox(false);",
+        "function signedOut() {\n    codeBox(false);",
+        "if (m.account_id === null) signedOut();",
         "\"Not saved · \" + refusal(e)",
         ".catch((e) => codeError(saveRefusal(e)))",
     ] {
