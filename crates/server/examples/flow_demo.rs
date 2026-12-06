@@ -109,7 +109,7 @@ struct Demo {
     state: AppState,
     signer: WebSigner,
     origin: String,
-    /// The last set id the seeding made: the tester's own sets come after it.
+    /// The last set id the seeding made: the tester's own sets come after it. -1 while seeding.
     seeded: Arc<AtomicI64>,
     /// One demo action at a time (a reset wipes what a set being played would write).
     busy: Arc<tokio::sync::Mutex<()>>,
@@ -151,6 +151,13 @@ fn bar(me: Option<i64>) -> String {
 /// sign-in and sign-out links to the demo's own, and shows the demo bar on every page.
 async fn sign_in_layer(State(demo): State<Demo>, mut req: Request, next: Next) -> Response {
     let path = req.uri().path();
+    // While the demo data is being seeded (at start and on a reset), nobody can act: a tester's
+    // queue join would collide with the seeding's own sets.
+    if demo.seeded.load(Ordering::SeqCst) < 0 && !path.starts_with("/assets/") {
+        let mut res = label_page(StatusCode::SERVICE_UNAVAILABLE, "Setting up the test site · reload in a minute");
+        res.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("30"));
+        return res;
+    }
     if path.starts_with("/oauth2/sign_in") || path.starts_with("/oauth2/start") {
         return Redirect::to("/demo").into_response();
     }
@@ -504,6 +511,7 @@ async fn finish_set(State(demo): State<Demo>, headers: HeaderMap) -> Response {
 async fn reset(State(demo): State<Demo>) -> Response {
     let _busy = demo.busy.lock().await;
     let state = &demo.state;
+    demo.seeded.store(-1, Ordering::SeqCst);
     let tables: Vec<String> = sqlx::query_scalar(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite%' AND name NOT LIKE '%sqlx%'",
     )
@@ -991,7 +999,8 @@ async fn main() {
     let port: u16 = std::env::args().nth(1).and_then(|p| p.parse().ok()).unwrap_or(43460);
     // The identity layer wants an https origin; the middleware maps the page's own to it.
     let origin = autobracket_server::testkit::TEST_ORIGIN.to_owned();
-    let seeded = Arc::new(AtomicI64::new(0));
+    // -1 until the demo data is seeded: the middleware answers "setting up" until then.
+    let seeded = Arc::new(AtomicI64::new(-1));
     let seeded_r = seeded.clone();
     let app = TestApp::spawn_identity_wrapped(
         move |cfg| {
