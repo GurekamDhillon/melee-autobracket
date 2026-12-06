@@ -300,7 +300,9 @@ const AB = (function () {
     img.alt = "";
     img.decoding = "async";
     const file = kind === "css" ? kind : "stock";
-    img.src = "/art/" + id + "/" + costume + "/" + file + ".png";
+    // The pack's version pins the address, so the picture is cached for good (art::ART_CACHE_PINNED).
+    const v = typeof ART.v === "string" ? "?v=" + encodeURIComponent(ART.v) : "";
+    img.src = "/art/" + id + "/" + costume + "/" + file + ".png" + v;
     return img;
   }
   // The art's source, shown wherever its pictures are.

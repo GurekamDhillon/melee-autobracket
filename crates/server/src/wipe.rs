@@ -266,7 +266,12 @@ fn add_sources(csp: &str, hash: &str) -> String {
 pub async fn layer(State(state): State<AppState>, req: Request, next: Next) -> Response {
     let overlay = req.uri().path().starts_with("/overlay/");
     let res = next.run(req).await;
-    if overlay {
+    // Only a page can carry the wipe: anything else (a picture, JSON) never looks at its files.
+    let html = res
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .is_some_and(|v| v.as_bytes().starts_with(b"text/html"));
+    if overlay || !html {
         return res;
     }
     match current(&state) {

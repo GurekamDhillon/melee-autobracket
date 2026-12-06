@@ -11,8 +11,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
-use axum::extract::{Path as UrlPath, State};
-use axum::http::{header, HeaderValue, StatusCode};
+use axum::extract::{Path as UrlPath, RawQuery, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 
@@ -41,8 +41,13 @@ impl ArtConfig {
 /// a page without a pack holds no external address.
 pub const CREDIT_URL: &str = "https://github.com/AeonSSB/Melee-CSProject";
 
-/// How long a picture may be cached: a day. A rebuilt pack shows within a day.
+/// How long a picture asked for without a version may be cached: a day, then revalidated by its
+/// ETag. A rebuilt pack shows within a day.
 pub const ART_CACHE: &str = "public, max-age=86400";
+/// How long a picture asked for with the pack's version (`?v=`, the manifest's `v`, which
+/// `site.js` adds to every picture's address) may be cached: for good. A rebuilt pack has a new
+/// version, so new addresses.
+pub const ART_CACHE_PINNED: &str = "public, max-age=31536000, immutable";
 
 /// Each pack's manifest as the pages carry it (re-serialised, so only its known fields), by
 /// folder; read once.
@@ -54,20 +59,35 @@ struct Manifest {
     chars: HashMap<String, Char>,
 }
 
+/// The pack's version: the first 12 hex digits of the SHA-256 of `manifest.json`'s text and its
+/// modification time (a rebuilt pack rewrites its manifest).
+fn pack_version(text: &str, modified: Option<std::time::SystemTime>) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(text.as_bytes());
+    let nanos = modified
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+    h.update(nanos.to_le_bytes());
+    h.finalize()[..6].iter().map(|b| format!("{b:02x}")).collect()
+}
+
 #[derive(Deserialize, serde::Serialize)]
 struct Char {
     costumes: Vec<u8>,
 }
 
 /// The manifest of the pack at `root` as JSON (`{"version":1,"chars":{"<id>":{"costumes":[…]}},
-/// "credit_url":"…"}`),
+/// "credit_url":"…","v":"<pack version>"}`),
 /// or `None` when it is missing or unreadable (then the pages show no art).
 fn manifest(root: &Path) -> Option<Arc<str>> {
     let mut cache = MANIFESTS.lock().unwrap_or_else(|e| e.into_inner());
     cache
         .entry(root.to_owned())
         .or_insert_with(|| {
-            let text = std::fs::read_to_string(root.join("manifest.json")).ok()?;
+            let path = root.join("manifest.json");
+            let text = std::fs::read_to_string(&path).ok()?;
+            let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
             let m: Manifest = match serde_json::from_str(&text) {
                 Ok(m) => m,
                 Err(e) => {
@@ -77,6 +97,7 @@ fn manifest(root: &Path) -> Option<Arc<str>> {
             };
             let mut v = serde_json::to_value(&m).ok()?;
             v["credit_url"] = serde_json::Value::String(CREDIT_URL.to_owned());
+            v["v"] = serde_json::Value::String(pack_version(&text, modified));
             Some(Arc::from(serde_json::to_string(&v).ok()?))
         })
         .clone()
@@ -136,15 +157,65 @@ fn allowed(rest: &str) -> bool {
     parts.len() == 3 && num(parts[0]) && num(parts[1]) && (parts[2] == "css.png" || parts[2] == "stock.png")
 }
 
+/// A file's validator: its length and modification time, as a strong ETag.
+fn etag(meta: &std::fs::Metadata) -> String {
+    let nanos = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+    format!("\"{:x}-{:x}\"", meta.len(), nanos)
+}
+
+/// Whether an `If-None-Match` header names `tag` (or is `*`).
+fn none_match(headers: &HeaderMap, tag: &str) -> bool {
+    headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.split(',').map(str::trim).any(|t| t == "*" || t.trim_start_matches("W/") == tag))
+}
+
 /// `GET /art/{*rest}`: a picture (or the manifest) of the configured pack; 404 with no pack, for
 /// any other name, or a missing file.
-pub async fn serve(State(state): State<AppState>, UrlPath(rest): UrlPath<String>) -> Result<Response, ApiError> {
+///
+/// Every filesystem call (finding the pack's root, the file's metadata, its bytes) runs in one
+/// blocking task, never on the async workers: a page asking for dozens of pictures at once from
+/// a slow disk must not stall the server's other requests. With `?v=` the answer is cached for
+/// good ([`ART_CACHE_PINNED`]), without it for a day ([`ART_CACHE`]); either way it carries an
+/// ETag, and a request whose `If-None-Match` names it is answered 304 without reading the file.
+/// The route has its own, larger rate limit (`crate::build_app`).
+pub async fn serve(
+    State(state): State<AppState>,
+    UrlPath(rest): UrlPath<String>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
     let none = || ApiError::new(StatusCode::NOT_FOUND, "no such picture");
-    let art = state.cfg.art.as_ref().ok_or_else(none)?;
+    let art = state.cfg.art.clone().ok_or_else(none)?;
     if !allowed(&rest) {
         return Err(none());
     }
-    let bytes = tokio::fs::read(art.root().join(&rest)).await.map_err(|_| none())?;
+    let pinned = query.as_deref().is_some_and(|q| q.split('&').any(|kv| kv.starts_with("v=") && kv.len() > 2));
+    let cache = if pinned { ART_CACHE_PINNED } else { ART_CACHE };
+    let path = rest.clone();
+    let if_none = headers.clone();
+    // `None`: not modified (the tag matched); `Some`: the bytes.
+    let read = tokio::task::spawn_blocking(move || -> std::io::Result<(String, Option<Vec<u8>>)> {
+        let file = art.root().join(&path);
+        let meta = std::fs::metadata(&file)?;
+        if !meta.is_file() {
+            return Err(std::io::ErrorKind::NotFound.into());
+        }
+        let tag = etag(&meta);
+        if none_match(&if_none, &tag) {
+            return Ok((tag, None));
+        }
+        Ok((tag, Some(std::fs::read(&file)?)))
+    })
+    .await
+    .map_err(|_| none())?
+    .map_err(|_| none())?;
+    let (tag, bytes) = read;
     let kind = if rest.ends_with(".png") {
         "image/png"
     } else if rest.ends_with(".svg") {
@@ -152,15 +223,15 @@ pub async fn serve(State(state): State<AppState>, UrlPath(rest): UrlPath<String>
     } else {
         "application/json"
     };
-    let mut res = (
-        [
-            (header::CONTENT_TYPE, kind),
-            (header::CACHE_CONTROL, ART_CACHE),
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-        ],
-        bytes,
-    )
-        .into_response();
+    let head = [
+        (header::CACHE_CONTROL, cache),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::ETAG, tag.as_str()),
+    ];
+    let mut res = match bytes {
+        None => (StatusCode::NOT_MODIFIED, head).into_response(),
+        Some(bytes) => (head, [(header::CONTENT_TYPE, kind)], bytes).into_response(),
+    };
     if rest.ends_with(".svg") {
         res.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(SVG_CSP));
     }

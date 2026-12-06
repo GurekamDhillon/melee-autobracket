@@ -52,6 +52,9 @@ pub use state::AppState;
 
 /// How often the rate limiter forgets peers whose quota has fully replenished.
 const RATE_LIMIT_TRIM_PERIOD: Duration = Duration::from_secs(60);
+
+/// How many times the general rate and burst the art pack's pictures get (`/art/…`).
+pub const ART_RATE_FACTOR: u64 = 16;
 /// How long a connection may take to send a request's headers, and how long an idle
 /// keep-alive connection is kept open.
 pub const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(30);
@@ -85,6 +88,17 @@ pub async fn build_app(cfg: Config, resim: Arc<dyn Resim>) -> anyhow::Result<(Ro
         })
         .finish()
         .context("invalid rate limit: rate_per_sec and rate_burst must be positive")?;
+
+    // The art pack's pictures have their own, larger bucket: a page of cards asks for dozens at
+    // once, and they must not spend (or be refused by) the page's and the API's budget.
+    let art_governor = GovernorConfigBuilder::default()
+        .per_nanosecond((1_000_000_000 / cfg.rate_per_sec.saturating_mul(ART_RATE_FACTOR)).max(1))
+        .burst_size(cfg.rate_burst.saturating_mul(ART_RATE_FACTOR as u32))
+        .key_extractor(net::ClientKey {
+            trusted: trusted.clone(),
+        })
+        .finish()
+        .context("invalid art rate limit")?;
 
     let models = models::ModelStore::load(&cfg.models);
     let state = AppState {
@@ -130,11 +144,13 @@ pub async fn build_app(cfg: Config, resim: Arc<dyn Resim>) -> anyhow::Result<(Ro
         state.tasks.add(win.abort_handle());
     }
     let limiter = governor.limiter().clone();
+    let art_limiter = art_governor.limiter().clone();
     let trim = tokio::spawn(async move {
         let mut tick = tokio::time::interval(RATE_LIMIT_TRIM_PERIOD);
         loop {
             tick.tick().await;
             limiter.retain_recent();
+            art_limiter.retain_recent();
         }
     });
     state.tasks.add(trim.abort_handle());
@@ -144,6 +160,11 @@ pub async fn build_app(cfg: Config, resim: Arc<dyn Resim>) -> anyhow::Result<(Ro
         // The page-transition wipe, when the art pack has one (pages only; overlays skip it).
         .layer(axum::middleware::from_fn_with_state(state.clone(), wipe::layer))
         .layer(GovernorLayer::new(governor))
+        .merge(
+            axum::Router::new()
+                .route("/art/{*rest}", axum::routing::get(art::serve))
+                .layer(GovernorLayer::new(art_governor)),
+        )
         // Outermost, so the rate limiter's refusals are JSON too.
         .layer(axum::middleware::map_response(routes::json_errors))
         .with_state(state.clone());

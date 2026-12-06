@@ -192,6 +192,51 @@ async fn the_art_route_serves_pack_files_only() {
     assert_eq!(res.status(), 200);
 }
 
+/// A page of cards asks for dozens of pictures at once: under the production rate limits (not the
+/// test harness's raised ones), 64 concurrent `/art/` requests all succeed, quickly, and the
+/// API still answers while they run. Each answer carries an ETag that revalidates to 304, and
+/// a versioned address (`?v=`, as `site.js` asks) is cached for good.
+#[tokio::test]
+async fn many_pictures_at_once_all_load() {
+    let dir = tempfile::tempdir().unwrap();
+    test_pack(dir.path());
+    let defaults = autobracket_server::Config::new(Vec::new());
+    let pack = dir.path().to_owned();
+    let app = TestApp::spawn(move |cfg| {
+        cfg.ladder = Some(LadderConfig { members_only: false, ..LadderConfig::default() });
+        cfg.art = Some(ArtConfig { dir: pack });
+        cfg.rate_per_sec = defaults.rate_per_sec;
+        cfg.rate_burst = defaults.rate_burst;
+    })
+    .await;
+    let c = reqwest::Client::new();
+    let start = std::time::Instant::now();
+    let files = ["1/0/css.png", "1/0/stock.png", "1/2/css.png", "1/2/stock.png", "18/0/css.png", "18/0/stock.png"];
+    let mut tasks = tokio::task::JoinSet::new();
+    for i in 0..64 {
+        let url = format!("{}/art/{}?v=t{i}", app.url, files[i % files.len()]);
+        let c = c.clone();
+        tasks.spawn(async move { c.get(url).send().await.map(|r| r.status().as_u16()) });
+    }
+    let api = c.get(format!("{}/v1/events", app.url)).send().await.unwrap();
+    assert_eq!(api.status(), 200, "the API answers while the pictures load");
+    let mut ok = 0;
+    while let Some(r) = tasks.join_next().await {
+        assert_eq!(r.unwrap().unwrap(), 200);
+        ok += 1;
+    }
+    assert_eq!(ok, 64);
+    assert!(start.elapsed() < std::time::Duration::from_secs(5), "took {:?}", start.elapsed());
+
+    let res = c.get(format!("{}/art/1/0/css.png?v=abc", app.url)).send().await.unwrap();
+    assert_eq!(res.headers()[header::CACHE_CONTROL], autobracket_server::art::ART_CACHE_PINNED);
+    let tag = res.headers()[header::ETAG].to_str().unwrap().to_owned();
+    let res = c.get(format!("{}/art/1/0/css.png", app.url)).header(header::IF_NONE_MATCH, &tag).send().await.unwrap();
+    assert_eq!(res.status(), 304);
+    assert_eq!(res.headers()[header::ETAG].to_str().unwrap(), tag);
+    assert_eq!(res.headers()[header::CACHE_CONTROL], ART_CACHE);
+}
+
 async fn app_with(dir: &Path) -> TestApp {
     app(Some(dir.to_owned())).await
 }
