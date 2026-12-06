@@ -292,6 +292,11 @@ pub async fn queue(
     State(state): State<AppState>,
     _to: To,
 ) -> Result<Json<Vec<QueueItem>>, ApiError> {
+    open_queue(&state).await.map(Json)
+}
+
+/// The open review queue (`GET /v1/admin/queue`, `GET /admin/api/queue`).
+pub(crate) async fn open_queue(state: &AppState) -> Result<Vec<QueueItem>, ApiError> {
     let mut tx = state.db.begin().await?;
     let rows: Vec<QueueRow> = sqlx::query_as(
         "SELECT q.id, q.event_id, q.set_id, q.game_id, q.reason, g.verdict_json, g.resim_json,
@@ -343,7 +348,7 @@ pub async fn queue(
         });
     }
     tx.commit().await?;
-    Ok(Json(items))
+    Ok(items)
 }
 
 type QueueRow = (
@@ -409,8 +414,23 @@ pub async fn resolve(
 ) -> Result<StatusCode, ApiError> {
     let Path(id) = path.map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e.to_string()))?;
     let r: Resolve = parse_body(&to.body)?;
-    review::resolve_queue_item(&state, id, &r, &to.key).await?;
+    resolve_as(&state, &Actor::Key(to.key.clone()), &to.key, id, &r).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Resolves review queue item `id` for `actor` (`by` is what the item's resolution records),
+/// in the audit log.
+pub(crate) async fn resolve_as(
+    state: &AppState,
+    actor: &Actor,
+    by: &str,
+    id: i64,
+    r: &Resolve,
+) -> Result<(), ApiError> {
+    review::resolve_queue_item(state, id, r, by).await?;
+    let mut conn = state.db.acquire().await?;
+    audit::record(&mut conn, actor, "queue.resolve", Some(&id.to_string()), Some(json!({"resolve": r}))).await?;
+    Ok(())
 }
 
 /// `POST /v1/admin/players/{old_key}/rekey` (`RekeyReq`): moves a player, their entries and

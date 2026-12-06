@@ -25,6 +25,12 @@
 .adm-mono { font: var(--type-meta); font-variant-ligatures: none; }
 .adm-links { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
 
+/* a disputed set: its players and score, the games with every copy, the outcomes */
+.adm-cases { display: grid; gap: var(--sp-3); margin-top: var(--sp-3); }
+.adm-case { background: var(--color-surface-sunk); }
+.adm-case-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: var(--sp-2) var(--sp-4); }
+.adm-case .ld-box-name { margin-top: 0; }
+
 /* forms: labelled controls in a grid that is one column on a phone */
 .adm-form {
   margin-top: var(--sp-4);

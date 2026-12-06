@@ -442,3 +442,133 @@ async fn signups_and_check_in_are_announced_when_a_channel_is_configured() {
     assert_eq!(n, 0);
 }
 
+// ---- disputes and game review -------------------------------------------------------------
+
+fn ladder_cfg() -> LadderConfig {
+    LadderConfig { members_only: false, ..LadderConfig::default() }
+}
+
+/// A ladder set between two new accounts in state `st`, with one game whose two uploaded copies
+/// disagree (each stored as a replay file). Returns `(set, a, b)`.
+async fn disputed_set(app: &TestApp, st: &str, a_sub: &str, b_sub: &str) -> (i64, i64, i64) {
+    let a = player(app, a_sub, &format!("P{a_sub}")).await;
+    let b = player(app, b_sub, &format!("P{b_sub}")).await;
+    let db = &app.state.db;
+    sqlx::query("INSERT OR IGNORE INTO ladder_seasons (id, name, started_at) VALUES (1, 'Season 1', 1)")
+        .execute(db).await.unwrap();
+    let set: i64 = sqlx::query_scalar(
+        "INSERT INTO ladder_sets (season_id, a, b, code_a, code_b, best_of, state, wins_a, wins_b, reason,
+                                  created_at, last_activity_at)
+         VALUES (1, ?, ?, 'AAAA#1', 'BBBB#2', 3, ?, 1, 0, 'the opponent disputes this upload', 10, 20) RETURNING id",
+    )
+    .bind(a).bind(b).bind(st)
+    .fetch_one(db).await.unwrap();
+    let sha_a = "a".repeat(64);
+    let sha_b = "b".repeat(64);
+    let game: i64 = sqlx::query_scalar(
+        "INSERT INTO ladder_games (set_id, game_key, game_no, state, reason, first_seen_at, stage, char_a,
+                                   char_b, winner_side, last_frame, client, replay_sha256, uploaded_a, uploaded_b)
+         VALUES (?, 'k1', 2, 'disputed', 'copies disagree', 1, 31, 2, 20, 0, 100, 'gd-rust', ?, 1, 1) RETURNING id",
+    )
+    .bind(set).bind(&sha_a)
+    .fetch_one(db).await.unwrap();
+    for (side, acc, sha) in [(0, a, &sha_a), (1, b, &sha_b)] {
+        sqlx::query(
+            "INSERT INTO ladder_uploads (game_id, set_id, side, account_id, key_id, client_game_no, replay_sha256,
+                                         own_uid, opp_uid, opp_code, end_kind, created_at)
+             VALUES (?, ?, ?, ?, 1, 2, ?, 'uid', 'uid2', 'CODE#9', 'game', 30)",
+        )
+        .bind(game).bind(set).bind(side).bind(acc).bind(sha)
+        .execute(db).await.unwrap();
+        let dir = app.state.cfg.replay_dir.join("ladder").join(set.to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(format!("{sha}.slp")), format!("replay {side}")).unwrap();
+    }
+    (set, a, b)
+}
+
+/// The disputes list shows both copies of the disputed game with links to each replay and the
+/// set's page; an organiser resolves one set to a player and voids another; each is audited.
+/// The replay route serves only a stored SHA-256 name.
+#[tokio::test]
+async fn ladder_disputes_list_both_copies_and_resolve() {
+    let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(ladder_cfg())).await;
+    let (one, _, _) = disputed_set(&app, "disputed", "sub-a", "sub-b").await;
+    let (two, _, _) = disputed_set(&app, "disputed", "sub-c", "sub-d").await;
+    let (_done, _, _) = disputed_set(&app, "done", "sub-e", "sub-f").await;
+
+    let list = get(&app, "/admin/api/ladder/disputes").await;
+    let sets = list["sets"].as_array().unwrap();
+    assert_eq!(sets.iter().map(|s| s["id"].as_i64().unwrap()).collect::<Vec<_>>(), vec![one, two]);
+    let s = &sets[0];
+    assert_eq!(s["a"]["name"], "Psub-a");
+    assert_eq!(s["b"]["code"], "BBBB#2");
+    assert_eq!(s["page"], format!("/ladder/sets/{one}"));
+    let g = &s["games"][0];
+    assert_eq!(g["state"], "disputed");
+    let copies = g["copies"].as_array().unwrap();
+    assert_eq!(copies.len(), 2, "{g}");
+    assert_eq!((copies[0]["side"].as_str(), copies[1]["side"].as_str()), (Some("a"), Some("b")));
+    assert_ne!(copies[0]["sha256"], copies[1]["sha256"]);
+    let link = copies[1]["replay"].as_str().unwrap().to_owned();
+    assert_eq!(link, format!("/admin/api/ladder/replays/{one}/{}.slp", "b".repeat(64)));
+    let res = app.web(&admin()).get(&link).await;
+    assert_eq!(res.status(), 200);
+    assert!(res.headers()["content-disposition"].to_str().unwrap().starts_with("attachment"));
+    assert_eq!(res.text().await.unwrap(), "replay 1");
+    for bad in [format!("/admin/api/ladder/replays/{one}/..%2F..%2Fx.slp"), format!("/admin/api/ladder/replays/{one}/{}.slp", "c".repeat(64))] {
+        assert_eq!(app.web(&admin()).get(&bad).await.status(), 404, "{bad}");
+    }
+    assert_eq!(app.web(&admin_no_mfa()).get(&link).await.status(), 403);
+    assert_eq!(app.web(&TestWeb::player("sub-a")).get(&link).await.status(), 403);
+
+    for (who, path, body) in [
+        (TestWeb::player("sub-a"), format!("/admin/api/ladder/sets/{one}/resolve"), json!({"outcome": "a"})),
+        (admin_no_mfa(), format!("/admin/api/ladder/sets/{one}/resolve"), json!({"outcome": "a"})),
+        (admin_stale(), "/admin/api/ladder/disputes".to_owned(), Value::Null),
+    ] {
+        let method = if body.is_null() { Method::GET } else { Method::POST };
+        assert_eq!(send(&app, &who, method, &path, Some(&body)).await.0, 403, "{path}");
+    }
+    assert_eq!(post(&app, &format!("/admin/api/ladder/sets/{one}/resolve"), &json!({"outcome": "x"})).await.0, 400);
+    assert_eq!(post(&app, &format!("/admin/api/ladder/sets/{one}/resolve"), &json!({"outcome": "a"})).await.0, 204);
+    assert_eq!(post(&app, &format!("/admin/api/ladder/sets/{two}/resolve"), &json!({"outcome": "void"})).await.0, 204);
+    assert_eq!(post(&app, &format!("/admin/api/ladder/sets/{two}/resolve"), &json!({"outcome": "void"})).await.0, 409);
+    assert_eq!(post(&app, "/admin/api/ladder/sets/999/resolve", &json!({"outcome": "void"})).await.0, 404);
+    let states: Vec<(String, Option<i64>)> = sqlx::query_as("SELECT state, winner FROM ladder_sets WHERE id IN (?, ?) ORDER BY id")
+        .bind(one).bind(two).fetch_all(&app.state.db).await.unwrap();
+    assert_eq!(states[0].0, "done");
+    assert!(states[0].1.is_some());
+    assert_eq!(states[1], ("void".to_owned(), None));
+    assert!(get(&app, "/admin/api/ladder/disputes").await["sets"].as_array().unwrap().is_empty());
+    let resolved = audit_actions(&app).await.into_iter().filter(|(a, k, _)| a == "ladder.set.resolve" && k == "account").count();
+    assert_eq!(resolved, 2);
+}
+
+/// The bracket review queue on the page: listed, resolved (an award), audited; resolving again
+/// is a conflict. Without the ladder the disputes list is empty, not an error.
+#[tokio::test]
+async fn bracket_review_queue_is_listed_and_resolved() {
+    let app = TestApp::spawn_identity(|_| {}).await;
+    let p1 = app.player("Ann").await;
+    let p2 = app.player("Ben").await;
+    let event = app.started_event(bracket::Format::SingleElim, &[&p1, &p2]).await;
+    sqlx::query("INSERT INTO queue (event_id, set_id, game_id, reason, state, created_at) VALUES (?, 0, NULL, 'NoShow', 'open', 1)")
+        .bind(event).execute(&app.state.db).await.unwrap();
+    let items = get(&app, "/admin/api/queue").await;
+    assert_eq!(items.as_array().unwrap().len(), 1, "{items}");
+    assert_eq!(items[0]["tags"], json!(["Ann", "Ben"]));
+    let id = items[0]["id"].as_i64().unwrap();
+    for who in [TestWeb::player("sub-p"), admin_no_mfa()] {
+        assert_eq!(send(&app, &who, Method::GET, "/admin/api/queue", None).await.0, 403);
+        assert_eq!(send(&app, &who, Method::POST, &format!("/admin/api/queue/{id}/resolve"), Some(&json!({"Award": {"slot": 0}}))).await.0, 403);
+    }
+    assert_eq!(post(&app, &format!("/admin/api/queue/{id}/resolve"), &json!({"Award": {"slot": 2}})).await.0, 400);
+    assert_eq!(post(&app, &format!("/admin/api/queue/{id}/resolve"), &json!({"Award": {"slot": 0}})).await.0, 204);
+    assert_eq!(post(&app, &format!("/admin/api/queue/{id}/resolve"), &json!({"Award": {"slot": 0}})).await.0, 409);
+    assert!(get(&app, "/admin/api/queue").await.as_array().unwrap().is_empty());
+    let view: Value = reqwest::get(format!("{}/v1/events/{event}", app.url)).await.unwrap().json().await.unwrap();
+    assert_eq!(view["summary"]["state"], "complete", "{view}");
+    assert!(audit_actions(&app).await.iter().any(|(a, k, t)| a == "queue.resolve" && k == "account" && t.as_deref() == Some(&id.to_string())));
+    assert_eq!(get(&app, "/admin/api/ladder/disputes").await, json!({"sets": []}));
+}

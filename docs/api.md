@@ -1448,6 +1448,11 @@ open" go to the ladder's Discord webhook when one is configured.
 | POST | `/admin/api/events/{id}` | organiser | `{name, starts_at, description?, checkin_mins?}` | 204 | 400, 404, 409 started |
 | POST | `/admin/api/events/{id}/cancel` | organiser | none | 204 (state `cancelled`; it leaves `GET /v1/events`) | 404, 409 started |
 | POST | `/admin/api/events/{id}/start` | organiser | none | 200 [EventView](#eventview); check-in closes first once it has opened | 404, 409 |
+| GET | `/admin/api/queue` | organiser | none | 200 as `GET /v1/admin/queue` | 401, 403 |
+| POST | `/admin/api/queue/{id}/resolve` | organiser | [Resolve](#resolve) | 204 | as the signed route |
+| GET | `/admin/api/ladder/disputes` | organiser | none | 200 `{sets: [{id, state, reason, best_of, a, b, created_at, last_activity_at, page, games: [{id, game_no, state, reason, held, verify, stage, char_a, char_b, winner, replay, end, left, copies: [{kind ("upload" or "broadcast"), side, name?, sha256, replay, end?, opp_code?, uid?, at?}]}]}]}`: disputed sets and active ones with a held or disputed game; empty without the ladder | 401, 403 |
+| POST | `/admin/api/ladder/sets/{id}/resolve` | organiser | `{outcome: "a" \| "b" \| "void"}` | 204 | 400, 404, 409 over |
+| GET | `/admin/api/ladder/replays/{set}/{sha}.slp` | organiser | none | 200 the stored copy, as a download | 404 |
 | GET | `/v1/events/{id}/signup` | anyone | none | 200 `{signed_in, entered, player, checkin ({opens_at, closes_at} or null), checked_in}` | |
 | POST | `/v1/events/{id}/checkin` | signed in | none | 204 (again: 204) | 409 `code`: `no_player`, `not_entered`, `no_checkin`, `not_open` |
 

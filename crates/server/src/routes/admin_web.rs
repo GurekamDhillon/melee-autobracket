@@ -8,8 +8,8 @@
 //! [`AdminUser`]. Without `[identity]` every route here is 404.
 
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
-use axum::response::Response;
+use axum::http::{header, StatusCode};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
@@ -36,6 +36,11 @@ pub fn router() -> Router<AppState> {
         .route("/admin/api/events/{id}", post(edit_event))
         .route("/admin/api/events/{id}/cancel", post(cancel_event))
         .route("/admin/api/events/{id}/start", post(start_event))
+        .route("/admin/api/queue", get(queue))
+        .route("/admin/api/queue/{id}/resolve", post(resolve_item))
+        .route("/admin/api/ladder/disputes", get(disputes))
+        .route("/admin/api/ladder/sets/{id}/resolve", post(resolve_set))
+        .route("/admin/api/ladder/replays/{set}/{file}", get(replay))
 }
 
 /// `GET /admin`: the organiser page; 404 on a server without sign-in.
@@ -455,3 +460,150 @@ async fn start_event(
     signed::start_as(&state, &actor(&admin), id).await.map(Json)
 }
 
+// ---- disputes and game review -----------------------------------------------------------
+
+/// `GET /admin/api/queue`: the bracket review queue, as `GET /v1/admin/queue`.
+async fn queue(State(state): State<AppState>, _admin: AdminUser) -> Result<Json<Vec<proto::QueueItem>>, ApiError> {
+    signed::open_queue(&state).await.map(Json)
+}
+
+/// `POST /admin/api/queue/{id}/resolve` ([`proto::Resolve`]), as the signed route.
+async fn resolve_item(
+    State(state): State<AppState>,
+    admin: AdminUser,
+    Path(id): Path<i64>,
+    Json(r): Json<proto::Resolve>,
+) -> Result<StatusCode, ApiError> {
+    let by = format!("account:{}", admin.0.account_id);
+    signed::resolve_as(&state, &actor(&admin), &by, id, &r).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// A stored ladder replay's address on this page's API, when `sha` is a safe name.
+fn replay_link(set: i64, sha: &str) -> Option<String> {
+    is_sha(sha).then(|| format!("/admin/api/ladder/replays/{set}/{sha}.slp"))
+}
+
+fn is_sha(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// `GET /admin/api/ladder/disputes`: the ladder sets an organiser has to look at: disputed
+/// ones, and active ones with a game held or disputed; oldest first. Each with its players,
+/// its games and, per game, every copy the server has: the uploads (side, uploader, replay,
+/// how the game ended, whom the uploader saw as the opponent) and which broadcasts delivered
+/// it; links to each replay (`replay`, `/admin/api/ladder/replays/...`) and the set's page
+/// with its recap (`page`). Empty on a server without the ladder.
+async fn disputes(State(state): State<AppState>, _admin: AdminUser) -> Result<Json<Value>, ApiError> {
+    if state.cfg.ladder.is_none() {
+        return Ok(Json(json!({ "sets": [] })));
+    }
+    let mut conn = state.db.acquire().await?;
+    type SetRow = (i64, i64, i64, String, String, i64, String, i64, i64, Option<String>, i64, i64);
+    let sets: Vec<SetRow> = sqlx::query_as(
+        "SELECT s.id, s.a, s.b, s.code_a, s.code_b, s.best_of, s.state, s.wins_a, s.wins_b, s.reason,
+                s.created_at, s.last_activity_at
+         FROM ladder_sets s
+         WHERE s.state = 'disputed' OR (s.state = 'active' AND EXISTS
+             (SELECT 1 FROM ladder_games g WHERE g.set_id = s.id AND (g.held = 1 OR g.state = 'disputed')))
+         ORDER BY s.id",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut out = Vec::with_capacity(sets.len());
+    for (id, a, b, code_a, code_b, best_of, st, wins_a, wins_b, reason, created_at, last) in sets {
+        type GameRow = (i64, Option<i64>, String, Option<String>, i64, Option<String>, i64, i64, i64, Option<i64>, String, i64, i64, String, Option<i64>);
+        let games: Vec<GameRow> = sqlx::query_as(
+            "SELECT id, game_no, state, reason, held, verify, stage, char_a, char_b, winner_side,
+                    replay_sha256, seen_a, seen_b, end_kind, left_side
+             FROM ladder_games WHERE set_id = ? ORDER BY COALESCE(game_no, 1000000), id",
+        )
+        .bind(id)
+        .fetch_all(&mut *conn)
+        .await?;
+        let mut gs = Vec::with_capacity(games.len());
+        for g in games {
+            type UploadRow = (i64, i64, String, String, String, String, i64);
+            let uploads: Vec<UploadRow> = sqlx::query_as(
+                "SELECT side, account_id, replay_sha256, end_kind, opp_code, own_uid, created_at
+                 FROM ladder_uploads WHERE game_id = ? ORDER BY side",
+            )
+            .bind(g.0)
+            .fetch_all(&mut *conn)
+            .await?;
+            let mut copies = Vec::new();
+            for (side, account, sha, end, opp_code, own_uid, at) in uploads {
+                copies.push(json!({
+                    "kind": "upload", "side": if side == 0 { "a" } else { "b" },
+                    "name": crate::ladder::display_name(&mut conn, account).await?,
+                    "sha256": sha, "replay": replay_link(id, &sha), "end": end,
+                    "opp_code": opp_code, "uid": own_uid, "at": at,
+                }));
+            }
+            for (side, seen) in [("a", g.11), ("b", g.12)] {
+                if seen > 0 {
+                    copies.push(json!({
+                        "kind": "broadcast", "side": side, "sha256": g.10, "replay": replay_link(id, &g.10),
+                    }));
+                }
+            }
+            gs.push(json!({
+                "id": g.0, "game_no": g.1, "state": g.2, "reason": g.3, "held": g.4 != 0, "verify": g.5,
+                "stage": g.6, "char_a": g.7, "char_b": g.8,
+                "winner": g.9.map(|w| if w == 0 { "a" } else { "b" }),
+                "replay": replay_link(id, &g.10),
+                "end": g.13, "left": g.14.map(|w| if w == 0 { "a" } else { "b" }), "copies": copies,
+            }));
+        }
+        out.push(json!({
+            "id": id, "state": st, "reason": reason, "best_of": best_of,
+            "a": {"account_id": a, "name": crate::ladder::display_name(&mut conn, a).await?, "code": code_a, "wins": wins_a},
+            "b": {"account_id": b, "name": crate::ladder::display_name(&mut conn, b).await?, "code": code_b, "wins": wins_b},
+            "created_at": created_at, "last_activity_at": last,
+            "page": format!("/ladder/sets/{id}"),
+            "games": gs,
+        }));
+    }
+    Ok(Json(json!({ "sets": out })))
+}
+
+#[derive(Deserialize)]
+struct SetResolveReq {
+    outcome: String,
+}
+
+/// `POST /admin/api/ladder/sets/{id}/resolve {"outcome": "a" | "b" | "void"}`, as the ladder's
+/// admin route.
+async fn resolve_set(
+    State(state): State<AppState>,
+    admin: AdminUser,
+    Path(id): Path<i64>,
+    Json(req): Json<SetResolveReq>,
+) -> Result<StatusCode, ApiError> {
+    crate::ladder::routes::resolve_set(&state, &actor(&admin), id, &req.outcome).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /admin/api/ladder/replays/{set}/{sha}.slp`: a stored copy of a ladder game, as a
+/// download. 404 for a name that is not a SHA-256 or a file the server does not hold.
+async fn replay(
+    State(state): State<AppState>,
+    _admin: AdminUser,
+    Path((set, file)): Path<(i64, String)>,
+) -> Result<Response, ApiError> {
+    let none = || ApiError::new(StatusCode::NOT_FOUND, "no such replay");
+    let sha = file.strip_suffix(".slp").filter(|s| is_sha(s)).ok_or_else(none)?;
+    let path = state.cfg.replay_dir.join("ladder").join(set.to_string()).join(format!("{sha}.slp"));
+    let bytes = tokio::fs::read(&path).await.map_err(|_| none())?;
+    let name = format!("attachment; filename=\"set{set}-{}.slp\"", &sha[..12]);
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/octet-stream".to_owned()),
+            (header::CONTENT_DISPOSITION, name),
+            (header::CACHE_CONTROL, "private, no-store".to_owned()),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
+        ],
+        bytes,
+    )
+        .into_response())
+}

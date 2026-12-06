@@ -391,10 +391,99 @@
     placeForm(p, f);
   }
 
+  // ---- Disputes: ladder sets held for an organiser, and the bracket review queue ------------
+
+  const GAME_STATE = { pending: "Pending", counted: "Counted", excluded: "Excluded", disputed: "Disputed" };
+
+  function replayLink(href, label) {
+    if (!href) return el("span", "ld-chip", label + " " + dash);
+    const a = el("a", "btn btn-sm", label + " ▾");
+    a.href = href;
+    a.setAttribute("download", "");
+    return a;
+  }
+
+  function disputeCard(s) {
+    const box = el("div", "ld-box adm-case");
+    const head = el("div", "adm-case-head");
+    const title = el("div", "adm-cell");
+    title.append(el("span", "t-label", "Set #" + s.id));
+    const vs = el("span", "ld-box-name");
+    vs.textContent = s.a.name + " " + s.a.wins + dash + s.b.wins + " " + s.b.name;
+    title.append(vs, el("span", "ld-sub adm-mono", s.a.code + " · " + s.b.code + " · Bo" + s.best_of));
+    const page = el("a", "btn btn-sm", "Set ▸");
+    page.href = s.page;
+    const chips = el("span", "adm-links");
+    chips.append(el("span", "ld-chip" + (s.state === "disputed" ? " ld-err adm-err" : ""), s.state === "disputed" ? "Disputed" : "Held"), page);
+    head.append(title, chips);
+    box.append(head);
+    box.append(table(
+      ["Game", "Stage", "Players", "Winner", "Copies", "State"],
+      s.games.map((g) => {
+        const copies = el("span", "adm-links");
+        for (const c of g.copies) {
+          const who = c.side === "a" ? s.a.name : s.b.name;
+          copies.append(replayLink(c.replay, (c.kind === "upload" ? "Upload" : "Stream") + " · " + who));
+        }
+        if (!g.copies.length) copies.append(replayLink(g.replay, "Replay"));
+        const st = el("span", "adm-links");
+        st.append(el("span", "ld-chip" + (g.state === "disputed" ? " ld-err adm-err" : ""), GAME_STATE[g.state] || g.state));
+        if (g.held) st.append(el("span", "ld-chip", "Held"));
+        if (g.verify) st.append(el("span", "ld-chip", "Verify · " + g.verify.split(" ")[0]));
+        if (g.end && g.end !== "game") st.append(el("span", "ld-chip", g.end === "left" ? "Left" : "Desync"));
+        const winner = g.winner === "a" ? s.a.name : g.winner === "b" ? s.b.name : dash;
+        return [g.game_no === null ? dash : String(g.game_no), AB.stageName(g.stage),
+          AB.charName(g.char_a) + " · " + AB.charName(g.char_b), winner, copies, st];
+      })));
+    const acts = el("div", "adm-acts");
+    const go = (outcome) => async (b) => {
+      if (await act(b, () => api("POST", "/admin/api/ladder/sets/" + s.id + "/resolve", { outcome }))) refresh();
+    };
+    acts.append(armed("Win · " + s.a.name, go("a")), armed("Win · " + s.b.name, go("b")), armed("Void", go("void")));
+    box.append(acts);
+    return box;
+  }
+
+  function reviewRow(q) {
+    const tags = q.tags || [dash, dash];
+    const tools = el("span", "adm-row-acts");
+    const go = (r) => async (b) => {
+      if (await act(b, () => api("POST", "/admin/api/queue/" + q.id + "/resolve", r))) refresh();
+    };
+    tools.append(
+      armed("Award · " + tags[0], go({ Award: { slot: 0 } })),
+      armed("Award · " + tags[1], go({ Award: { slot: 1 } })),
+      armed("Replay", go("Replay")),
+      armed("DQ · " + tags[0], go({ Dq: { slot: 0 } })),
+      armed("DQ · " + tags[1], go({ Dq: { slot: 1 } })));
+    const ev = el("a", "tag", "#" + q.event_id);
+    ev.href = AB.eventHref(q.event_id);
+    const verdict = q.verdict ? (typeof q.verdict === "string" ? q.verdict : Object.keys(q.verdict)[0]) : dash;
+    return [ev, String(q.set_id), q.game_id === null ? dash : "#" + q.game_id, el("span", "ld-chip", q.reason), verdict, tags[0] + " · " + tags[1], tools];
+  }
+
+  async function drawDisputes() {
+    const [d, queue] = await Promise.all([load("/admin/api/ladder/disputes"), load("/admin/api/queue")]);
+    const wrap = el("div", "adm-stack");
+    const dp = panel("Disputes", d.sets.length);
+    if (d.sets.length) {
+      const list = el("div", "adm-cases");
+      list.append(...d.sets.map(disputeCard));
+      dp.append(list);
+    } else {
+      dp.append(table([], []));
+    }
+    const rp = panel("Review", queue.length);
+    rp.append(table(["Event", "Set", "Game", "Reason", "Verdict", "Players", ""], queue.map(reviewRow)));
+    wrap.append(dp, rp);
+    return wrap;
+  }
+
   // ---- tabs -------------------------------------------------------------------------------
 
   const TABS = [
     ["events", "Events", drawEvents],
+    ["disputes", "Disputes", drawDisputes],
   ];
   let current = null;
 

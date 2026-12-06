@@ -762,7 +762,20 @@ async fn resolve(
     Path(id): Path<i64>,
     Json(req): Json<ResolveReq>,
 ) -> Result<StatusCode, ApiError> {
-    let cfg = cfg(&state)?;
+    resolve_set(&state, &crate::audit::Actor::from(&admin.0), id, &req.outcome).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Settles ladder set `id` for `actor`: `outcome` `"a"` or `"b"` (that side wins the set, rated
+/// as any finished set) or `"void"`. 404 for an unknown set, 409 for one that is over, 400 for
+/// another outcome. Shared by the ladder's admin route and the organiser page.
+pub(crate) async fn resolve_set(
+    state: &AppState,
+    actor: &crate::audit::Actor,
+    id: i64,
+    outcome: &str,
+) -> Result<(), ApiError> {
+    let cfg = cfg(state)?;
     let now = now_unix();
     let mut tx = begin_write(&state.db).await?;
     let st: Option<String> = sqlx::query_scalar("SELECT state FROM ladder_sets WHERE id = ?")
@@ -774,13 +787,13 @@ async fn resolve(
         Some("done") | Some("void") => return Err(ApiError::new(StatusCode::CONFLICT, "the set is over")),
         _ => {}
     }
-    match req.outcome.as_str() {
+    match outcome {
         "a" | "b" => {
             sqlx::query("UPDATE ladder_sets SET state = 'active' WHERE id = ?")
                 .bind(id)
                 .execute(&mut *tx)
                 .await?;
-            super::rating::finish_set(&mut tx, cfg, id, req.outcome == "a", now).await?;
+            super::rating::finish_set(&mut tx, cfg, id, outcome == "a", now).await?;
             sqlx::query("UPDATE ladder_sets SET reason = 'decided by an organiser' WHERE id = ?")
                 .bind(id)
                 .execute(&mut *tx)
@@ -799,34 +812,46 @@ async fn resolve(
     }
     crate::audit::record(
         &mut tx,
-        &crate::audit::Actor::from(&admin.0),
+        actor,
         "ladder.set.resolve",
         Some(&id.to_string()),
-        Some(json!({"outcome": req.outcome})),
+        Some(json!({"outcome": outcome})),
     )
     .await?;
     tx.commit().await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
 }
 
 #[derive(Deserialize)]
-struct SeasonReq {
-    name: String,
+pub(crate) struct SeasonReq {
+    pub name: String,
 }
 
 /// `POST /ladder/api/admin/seasons {name}`: ends the season and starts a new one.
 async fn new_season(
     State(state): State<AppState>,
-    _admin: AdminUser,
+    admin: AdminUser,
     Json(req): Json<SeasonReq>,
 ) -> Result<Json<Value>, ApiError> {
-    cfg(&state)?;
-    let name = req.name.trim();
+    let id = start_season_as(&state, &crate::audit::Actor::from(&admin.0), &req.name).await?;
+    Ok(Json(json!({"id": id})))
+}
+
+/// Ends the open season and starts `name` (1 to 40 characters) for `actor`, in the audit log.
+pub(crate) async fn start_season_as(
+    state: &AppState,
+    actor: &crate::audit::Actor,
+    name: &str,
+) -> Result<i64, ApiError> {
+    cfg(state)?;
+    let name = name.trim();
     if name.is_empty() || name.chars().count() > 40 || name.chars().any(char::is_control) {
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "a season name is 1 to 40 characters"));
     }
-    let id = super::start_season(&state, name, now_unix()).await?;
-    Ok(Json(json!({"id": id})))
+    let id = super::start_season(state, name, now_unix()).await?;
+    let mut conn = state.db.acquire().await?;
+    crate::audit::record(&mut conn, actor, "ladder.season.start", Some(&id.to_string()), Some(json!({"name": name}))).await?;
+    Ok(id)
 }
 
 /// Whether set `set` has a player who opted out of public recaps, and who its players are.
@@ -1282,7 +1307,12 @@ async fn report_game(
 /// `GET /ladder/api/admin/reports`: the open game reports, oldest first, with the set and game
 /// they are about and the reporter's name.
 async fn open_reports(State(state): State<AppState>, _admin: AdminUser) -> Result<Json<Value>, ApiError> {
-    cfg(&state)?;
+    open_reports_json(&state).await.map(Json)
+}
+
+/// The open game reports, oldest first (`GET /ladder/api/admin/reports`).
+pub(crate) async fn open_reports_json(state: &AppState) -> Result<Value, ApiError> {
+    cfg(state)?;
     let mut conn = state.db.acquire().await?;
     // (id, game, reporter, created, set, game number, game state)
     type ReportRow = (i64, i64, i64, i64, i64, Option<i64>, String);
@@ -1306,5 +1336,5 @@ async fn open_reports(State(state): State<AppState>, _admin: AdminUser) -> Resul
             "game_state": game_state,
         }));
     }
-    Ok(Json(json!({"reports": reports})))
+    Ok(json!({"reports": reports}))
 }
