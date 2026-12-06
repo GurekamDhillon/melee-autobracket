@@ -1890,8 +1890,8 @@ img.tc-pic { position: absolute; left: 50%; top: -2%; width: 96%; height: auto; 
 .pocket { position: relative; container-type: inline-size; padding: 8px; border-radius: 12px;
   background: linear-gradient(180deg, rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0.015)); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.12); }
 .pocket::after { content: ""; position: absolute; left: 10%; right: 10%; top: 3px; height: 1px; background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.25), transparent); pointer-events: none; }
-.pocket.empty { aspect-ratio: 63 / 88; background: none; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.05); }
-.pocket.empty::before { content: ""; position: absolute; inset: 8px; border-radius: 9px; border: 1px dashed rgba(255, 255, 255, 0.07); }
+/* an empty sleeve: the same plastic, the same size (a card-shaped gap inside the same padding) */
+.pocket-gap { aspect-ratio: 63 / 88; border-radius: calc(16 * 100cqi / 300); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.05); }
 .pocket .tc-host { --tc-w: 100cqi; padding: 0; }
 .pocket .tc-face { box-shadow: 0 20px 40px rgba(0, 0, 0, 0.55), 0 0 26px -8px var(--tc-glow), inset 0 0 0 1px rgba(255, 255, 255, 0.18); }
 .pocket .tc-line { font-size: max(10px, calc(12 * var(--tc-u))); padding: 2px 6px; }
@@ -1938,7 +1938,7 @@ img.tc-pic { position: absolute; left: 50%; top: -2%; width: 96%; height: auto; 
   /* phone: no pages, two columns of sleeves */
   .binder { grid-template-columns: 1fr 1fr; gap: 10px; padding: 0; margin: 20px 0 40px; background: none; box-shadow: none; }
   .bpage { display: contents; }
-  .bpage::before, .bpage-no, .pocket.empty { display: none; }
+  .bpage::before, .bpage-no, .pocket.pk-empty { display: none; }
   .pocket { padding: 6px; border-radius: 10px; }
 }
 

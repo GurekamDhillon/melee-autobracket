@@ -71,8 +71,8 @@
     const pg = el("div", "bpage");
     for (let j = 0; j < PER_PAGE; j++) {
       const s = slots[j];
-      const pk = el("div", "pocket" + (s ? "" : " empty"));
-      if (s) pk.append(s.slot);
+      const pk = el("div", "pocket" + (s ? "" : " pk-empty"));
+      pk.append(s ? s.slot : el("div", "pocket-gap"));
       pg.append(pk);
     }
     pg.append(el("span", "bpage-no num", String(no)));
