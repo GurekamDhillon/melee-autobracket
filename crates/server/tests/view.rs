@@ -548,11 +548,14 @@ async fn event_facts_are_labels() {
 #[tokio::test]
 async fn entering_is_a_website_button_not_a_command() {
     let app = TestApp::spawn(|_| {}).await;
-    let event = fetch(&app, "/events/1").await.text().await.unwrap();
+    // The event page is 404 unless the event exists.
+    let id = app.create_event(Format::SingleElim).await;
+    let event_path = format!("/events/{id}");
+    let event = fetch(&app, &event_path).await.text().await.unwrap();
     for needle in ["\"Sign up ▸\"", "\"Sign in ▸\"", "\"/signup\"", "\"x-ab-csrf\""] {
-        assert!(event.contains(needle), "/events/1 has {needle:?}");
+        assert!(event.contains(needle), "{event_path} has {needle:?}");
     }
-    for path in ["/", "/schedule", "/events/1", "/ladder", "/ladder/queue", "/players"] {
+    for path in ["/", "/schedule", &event_path, "/ladder", "/ladder/queue", "/players"] {
         let body = fetch(&app, path).await.text().await.unwrap();
         assert!(!body.contains("autobracket-client"), "{path}");
         assert!(!body.contains("howToEnter"), "{path}");
