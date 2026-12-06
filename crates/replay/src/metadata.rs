@@ -237,6 +237,9 @@ pub fn normalize_code(code: &str) -> Option<String> {
             .bytes()
             .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
         && (1..=6).contains(&num.len())
+        // A replay stores the code in 10 bytes: the '#' takes two (Shift-JIS) plus a terminator, so
+        // a real Slippi code has at most 7 letters and digits. Longer ones can never match a game.
+        && tag.len() + num.len() <= 7
         && num.bytes().all(|b| b.is_ascii_digit());
     ok.then_some(s)
 }
@@ -290,6 +293,9 @@ mod tests {
             Some("AB1#123")
         );
         assert_eq!(normalize_code("TOOLONGTAG#1"), None);
+        // Longer than a replay's code field holds, so it could never match a game.
+        assert_eq!(normalize_code("ASDASD#123"), None);
+        assert_eq!(normalize_code("ABCD#123").as_deref(), Some("ABCD#123"));
         assert_eq!(normalize_code("ABC123"), None);
         assert_eq!(normalize_code("A#"), None);
     }
