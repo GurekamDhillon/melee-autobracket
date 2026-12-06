@@ -64,4 +64,34 @@ check("longest", many.longest, { clock: "5:10", stage: "Pokémon Stadium", date:
 // An empty summary still makes a card.
 const none = Cards.model({}, 2026, charName, stageName);
 check("empty", [none.games, none.chars.length, none.stages.length, none.months.length], ["0", 0, 0, 0]);
+
+// Clocks are whole seconds, whatever the parser hands over.
+check("clock", Cards.clockOf(310), "5:10");
+check("clock of a fraction", Cards.clockOf(125.75), "2:05");
+check("clock of nothing", [Cards.clockOf(0), Cards.clockOf(-4), Cards.clockOf(NaN)], ["0:00", "0:00", "0:00"]);
+check("longest, fractional", Cards.model({ longest: { seconds: 61.9, stage: 3, character: 0 } }, 2026, charName, stageName).longest.clock, "1:01");
+
+// Text into a card's XML: escaped, and the control characters XML forbids dropped.
+check("esc", Cards.esc("A&B<\"'>"), "A&#38;B&#60;&#34;&#39;&#62;");
+check("esc controls", Cards.esc("MO\u0000ON\u0007#\u001F1\u007F\u000B\u000C"), "MOON#1");
+check("esc keeps tab and newlines", Cards.esc("a\tb\nc\rd"), "a\tb\nc\rd");
+
+// After the folder is read: the sealed pack opens, or (no game) goes; nothing when none is up.
+check("read, games", Cards.afterRead("sealed", 12), "open");
+check("read, no game", Cards.afterRead("sealed", 0), "end");
+check("read, nothing up", [Cards.afterRead("", 5), Cards.afterRead("studio", 5), Cards.afterRead("opening", 0)], ["", "", ""]);
+
+// A quick read waits for the sealed pack still loading, instead of skipping the opening.
+const sealedCases = async () => {
+  const r = { sealed: null, sealing: null };
+  let up;
+  r.sealing = new Promise((res) => { up = res; }).then((h) => { r.sealed = h; });
+  const got = Cards.sealedNow(r);
+  up("pack");
+  check("sealed, loading", await got, "pack");
+  check("sealed, up", await Cards.sealedNow({ sealed: "up", sealing: null }), "up");
+  check("sealed, none", await Cards.sealedNow({ sealed: null, sealing: null }), null);
+  check("sealed, failed", await Cards.sealedNow({ sealed: null, sealing: Promise.reject(new Error("no WebGL")) }), null);
+};
+await sealedCases();
 console.log("moonwalk cards js ok");

@@ -37,7 +37,10 @@ const MoonwalkCards = (function () {
   const rateOf = (r) => (decided(r) ? Math.round((100 * r.wins) / decided(r)) + "%" : "–");
   const recordOf = (r) => num(r.wins) + "–" + num(r.losses);
   const hoursOf = (s) => (s < 36000 ? (s / 3600).toFixed(1) : num(Math.round(s / 3600)));
-  const clockOf = (s) => Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+  const clockOf = (s) => {
+    s = Math.max(0, Math.floor(Number(s) || 0));
+    return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+  };
   // "2026-05-13…" → "May 13" (the date the parser put in the player's own clock).
   function dateOf(at) {
     const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(at || "");
@@ -81,7 +84,9 @@ const MoonwalkCards = (function () {
 
   // ---- text that fits -------------------------------------------------------------------------
 
-  const esc = (s) => String(s).replace(/[&<>\x22\x27]/g, (c) => "&#" + c.charCodeAt(0) + ";");
+  // (Control characters XML forbids are dropped: one in a code would stop the card's image.)
+  const esc = (s) => String(s).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "")
+    .replace(/[&<>\x22\x27]/g, (c) => "&#" + c.charCodeAt(0) + ";");
   let measurer = null;
   // The width of `text` in `font` at `size` px, with `ls` em of letter spacing.
   function widthOf(text, size, o) {
@@ -141,13 +146,14 @@ const MoonwalkCards = (function () {
   // The cards' pictures for `vm`: `artImg(id, costume, kind)` is the page's (an image or null).
   // `css` is null for Sheik (upside down in the pack); a card without either falls back to type.
   async function pictures(vm, artImg) {
-    const one = async (id, costume) => ({
-      css: id === SHEIK ? null : await dataUrl(artImg(id, costume, "css")),
-      stock: await dataUrl(artImg(id, costume, "stock")),
-    });
-    const chars = [];
-    for (const c of vm.chars) chars.push(await one(c.id, c.costume));
-    const longest = vm.longest ? await one(vm.longest.id, vm.longest.costume) : { css: null, stock: null };
+    const one = async (id, costume) => {
+      const [css, stock] = await Promise.all([id === SHEIK ? null : dataUrl(artImg(id, costume, "css")), dataUrl(artImg(id, costume, "stock"))]);
+      return { css, stock };
+    };
+    const [chars, longest] = await Promise.all([
+      Promise.all(vm.chars.map((c) => one(c.id, c.costume))),
+      vm.longest ? one(vm.longest.id, vm.longest.costume) : { css: null, stock: null },
+    ]);
     return { chars, longest };
   }
   const anyArt = (html) => html.includes("<img");
@@ -392,7 +398,8 @@ const MoonwalkCards = (function () {
     if (!fontsLoading) {
       fontsLoading = Promise.all(FONT_FILES.map(async ([family, weight, path]) => {
         const res = await fetch(path);
-        if (!res.ok) return "";
+        // one font failing fails the lot, so the next card asks again (no short set kept)
+        if (!res.ok) throw new Error(path + ": " + res.status);
         const url = await asDataUrl(await res.blob());
         return '@font-face{font-family:"' + family + '";font-weight:' + weight + ";src:url(" + url + ') format("woff2");}';
       })).then((rules) => rules.join(""), () => {
@@ -428,8 +435,7 @@ const MoonwalkCards = (function () {
   }
 
   async function ready() {
-    await pageFonts();
-    await fontCss();
+    await Promise.all([pageFonts(), fontCss()]);
   }
 
   // Cover `style` ("a"…"d") as a 1080 × 1350 canvas.
@@ -510,12 +516,21 @@ const MoonwalkCards = (function () {
 
   // ---- saving and sharing ---------------------------------------------------------------------
 
-  const blobOf = (cv) => new Promise((res) => cv.toBlob(res, "image/png"));
+  // The PNG, or null (a canvas the browser will not encode).
+  const blobOf = (cv) => new Promise((res) => {
+    try {
+      cv.toBlob(res, "image/png");
+    } catch (_) {
+      res(null);
+    }
+  });
   const fileName = (vm, style) => "moonwalk-" + (vm.code || "replays").replace(/[^A-Za-z0-9]+/g, "-") + "-" +
     vm.year.replace(/[^A-Za-z0-9]+/g, "-").toLowerCase() + "-" + style + ".png";
 
   async function download(cv, vm, style) {
-    const blob = await blobOf(cv);
+    save(await blobOf(cv), vm, style);
+  }
+  function save(blob, vm, style) {
     if (!blob) return;
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
@@ -539,7 +554,19 @@ const MoonwalkCards = (function () {
         if (e && e.name === "AbortError") return;
       }
     }
-    await download(cv, vm, style);
+    save(blob, vm, style);
+  }
+
+  // ---- the reveal's flow (pure; moonwalk.js asks) ---------------------------------------------
+
+  // What the sealed pack does once the folder is read: "open" (the year has games), "end" (no
+  // game read: back to the page), "" (no sealed pack up).
+  const afterRead = (stage, games) => (stage !== "sealed" ? "" : games > 0 ? "open" : "end");
+  // The sealed pack's handle once it is up: the one still loading (`r.sealing`) is waited for,
+  // so a quick read never finds it missing. null when it failed, or none was asked for.
+  async function sealedNow(r) {
+    if (!r.sealed && r.sealing) await Promise.resolve(r.sealing).catch(() => null);
+    return r.sealed || null;
   }
 
   // ---- the pack -------------------------------------------------------------------------------
@@ -615,5 +642,6 @@ const MoonwalkCards = (function () {
     return h;
   }
 
-  return { STYLES, model, pictures, cover, faces, coverFace, download, share, sealed, open, dateOf, fitLines, highlights, COVERS };
+  return { STYLES, model, pictures, cover, faces, coverFace, download, share, sealed, open, dateOf, fitLines, highlights, COVERS,
+    afterRead, sealedNow, esc, clockOf };
 })();
