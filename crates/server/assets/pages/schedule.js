@@ -107,7 +107,7 @@
       $("cd").hidden = true;
     }
     board($("sf-ent"), String(next.entrants || 0));
-    $("sf-go").replaceChildren(link("Enter ▸", eventHref(next.id), "btn btn-accent"), link("Bracket ▸", eventHref(next.id), "btn"));
+    $("sf-go").replaceChildren(link("Enter ▸", eventHref(next.id) + "#ev-client", "btn btn-accent"), link("Bracket ▸", eventHref(next.id), "btn"));
     $("sf").hidden = false;
   }
 
@@ -207,6 +207,8 @@
   // entrants, as our own chips.
   function chipsFor(ev, list) {
     const box = el("span", "sc-ev sc-ev-" + ev.state + (list ? " sc-ev-list" : ""));
+    // A month's day cell truncates the name: the whole name on hover.
+    box.title = ev.name;
     const t = startOf(ev);
     box.append(el("span", "sc-ev-t num", t ? new Date(t * 1000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }) : dash));
     box.append(el("span", "sc-ev-n", ev.name));
@@ -239,7 +241,8 @@
       buttonText: { today: "Today", prev: "‹", next: "›" },
       noEventsContent: dash,
       displayEventEnd: false,
-      dayMaxEvents: true,
+      // Every event shows in its day: no "+N more" to click first.
+      dayMaxEvents: false,
       listDayFormat: { weekday: "short" },
       listDaySideFormat: { day: "numeric", month: "short" },
       eventContent: (info) => {
@@ -265,18 +268,6 @@
         cal.setOption("view", b.dataset.v);
       });
     }
-  }
-
-  // ---- the client's two commands for the next open bracket ---------------------------------------
-
-  function drawClient(next) {
-    if (!next) return;
-    const b = $("sc-client");
-    b.append(el("div", "t-label", "Client"));
-    const register = el("code", "ld-cmd", "autobracket-client register --server " + location.origin + " --tag YOURTAG");
-    const signup = el("code", "ld-cmd", "autobracket-client signup " + next.id);
-    b.append(el("div", "t-label ld-cmd-label", "Register"), register, el("div", "t-label ld-cmd-label", "Sign up"), signup);
-    b.hidden = false;
   }
 
   // ---- past events: posters ---------------------------------------------------------------------
@@ -342,7 +333,6 @@
       const next = nextUp(events);
       drawNext(next);
       drawCalendar(events);
-      drawClient(next);
       drawPast(history, board && board.season, board && board.season_no);
       $("main").removeAttribute("aria-busy");
       await drawLive(events, live);

@@ -76,6 +76,30 @@
     return running.reduce((n, r) => n + r.lines.length, 0);
   }
 
+  // The bracket being played now (the first running one), with its count of live sets.
+  function liveBracket(events, running) {
+    const ev = events.find((e) => e.state === "running");
+    if (!ev) return null;
+    const r = running.find((x) => x.ev.id === ev.id);
+    return { ev, sets: r ? r.lines.length : 0 };
+  }
+
+  // A live bracket, in the hub's side column ahead of the next one.
+  function liveBox(live) {
+    const b = el("div", "ld-box");
+    b.append(el("div", "t-label", "Live now"));
+    const name = el("div", "ld-box-name");
+    name.append(link(live.ev.name, eventHref(live.ev.id)));
+    b.append(name);
+    const facts = el("dl", "ld-facts");
+    facts.append(stat("Sets", String(live.sets)), stat("Entrants", String(live.ev.entrants || 0)));
+    b.append(facts);
+    const go = el("div", "ld-actions");
+    go.append(link("Bracket ▸", eventHref(live.ev.id), "btn btn-accent"));
+    b.append(go);
+    return b;
+  }
+
   // The next bracket's start, short; a dash when none is open or it has no time yet.
   function nextWhen(next) {
     return next && knownTime(next.starts_at) ? shortWhen(next.starts_at) : dash;
@@ -139,7 +163,11 @@
     }
     heroCard(board, d.latest);
     const next = nextUp(events);
-    const tiles = [tile("Live now", liveCount(running) + (liveCount(running) === 1 ? " set" : " sets"), "Watch ▸", "/stream")];
+    // A live bracket leads: its name, its live sets, its page. The next bracket follows.
+    const live = liveBracket(events, running);
+    const tiles = [live
+      ? tile("Live now", live.ev.name, live.sets + (live.sets === 1 ? " set ▸" : " sets ▸"), eventHref(live.ev.id))
+      : tile("Live now", liveCount(running) + (liveCount(running) === 1 ? " set" : " sets"), "Watch ▸", "/stream")];
     if (board) tiles.push(tile("Ladder · " + board.season, board.total + " players", "Rankings ▸", "/ladder"));
     tiles.push(tile("Next bracket", nextWhen(next), next ? "Sign up ▸" : "Brackets ▸", next ? eventHref(next.id) : "/schedule"));
     $("tiles").replaceChildren(...tiles);
@@ -242,6 +270,8 @@
     for (const r of running) for (const line of r.lines) cards.push(liveCard(r.ev, line, streamed));
     $("live-grid").replaceChildren(...(cards.length ? cards : [el("div", "ld-num ld-n52 t-2", dash)]));
     const side = [];
+    const live = liveBracket(events, running);
+    if (live) side.push(liveBox(live));
     if (board) side.push(topFive(board, meId));
     side.push(nextBox(nextUp(events)));
     $("hub-side").replaceChildren(...side);

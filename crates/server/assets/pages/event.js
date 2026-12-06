@@ -442,16 +442,57 @@
     AB.creditIfArt($("main"));
   }
 
-  // The client's two commands, before the bracket is drawn.
-  function renderClient(show) {
+  // Before the bracket is drawn: Sign up on the website (signed in) or Sign in (signed out).
+  // `/v1/events/{id}/signup` answers `{signed_in, entered, player}`.
+  let signupBusy = false;
+  async function renderSignup(show) {
     const b = $("ev-client");
     b.hidden = !show;
-    if (!show || b.childElementCount) return;
-    b.append(el("div", "t-label", "Client"),
-      el("div", "t-label ld-cmd-label", "Register"),
-      el("code", "ld-cmd", "autobracket-client register --server " + location.origin + " --tag YOURTAG"),
-      el("div", "t-label ld-cmd-label", "Sign up"),
-      el("code", "ld-cmd", "autobracket-client signup " + eventId));
+    if (!show || signupBusy) return;
+    let me = null;
+    try {
+      me = await getJson("/v1/events/" + eventId + "/signup");
+    } catch (_) {
+      return;
+    }
+    const go = el("div", "ev-signup");
+    if (!me.signed_in) {
+      const a = el("a", "btn btn-accent", "Sign in ▸");
+      a.href = "/oauth2/sign_in?rd=" + encodeURIComponent(location.pathname);
+      go.append(a);
+    } else if (me.entered) {
+      go.append(el("span", "ev-in", "Signed up"));
+    } else {
+      const btn = el("button", "btn btn-accent", "Sign up ▸");
+      btn.type = "button";
+      const why = el("span", "ev-why");
+      if (!me.player) {
+        btn.disabled = true;
+        why.textContent = "No player";
+      }
+      btn.addEventListener("click", async () => {
+        btn.disabled = true;
+        signupBusy = true;
+        const res = await fetch("/v1/events/" + eventId + "/signup", {
+          method: "POST",
+          headers: { "x-ab-csrf": "1", accept: "application/json" },
+        }).catch(() => null);
+        signupBusy = false;
+        let code = "";
+        if (res && !res.ok) {
+          try { code = (await res.json()).code || ""; } catch (_) { /* not JSON */ }
+        }
+        if (res && (res.ok || code === "entered")) {
+          drawnKey = "";
+          refresh();
+          return;
+        }
+        why.textContent = { full: "Full", not_open: "Closed", no_player: "No player" }[code] || "Error " + (res ? res.status : "");
+        btn.disabled = false;
+      });
+      go.append(btn, why);
+    }
+    b.replaceChildren(go);
   }
 
   // A podium place without a ladder card: the name on a plate.
@@ -555,7 +596,7 @@
 
     const playing = new Set(view.bracket ? AB.liveSetLines(view).flatMap((l) => [l.a, l.b]) : []);
     renderEntrants(tags, playing);
-    renderClient(sum.state === "signup");
+    renderSignup(sum.state === "signup");
     renderPodium(sum);
     if (view.bracket) {
       $("strip").replaceChildren(renderStrip(view));

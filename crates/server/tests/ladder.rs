@@ -479,6 +479,56 @@ async fn pairing_waits_for_the_window_to_cover_the_gap() {
     assert_eq!(status["opponent_code"], "TEST#002");
 }
 
+/// A signed-in player enters an open bracket from the website: no command line. Signed out is
+/// told so; a sign-up without signing in is refused; an account without a player, a closed bracket and a second sign-up are refused by code.
+#[tokio::test]
+async fn website_sign_up_enters_the_accounts_player() {
+    let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(base_ladder())).await;
+    let a = sign_in(&app, "sub-a", "1001").await;
+    sign_in(&app, "sub-b", "1002").await;
+    for (id, st) in [(1, "signup"), (2, "running")] {
+        sqlx::query(
+            "INSERT INTO events (id, name, format, ruleset_json, state, created_at) VALUES (?, 'Cup', 'single_elim', '{}', ?, 1)",
+        )
+        .bind(id)
+        .bind(st)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    }
+    sqlx::query("INSERT INTO players (key, tag, created_at, account_id) VALUES ('k-a', 'Ava', 1, ?)")
+        .bind(a)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(get_json(&app, "/v1/events/1/signup").await, json!({"signed_in": false, "entered": false, "player": false}));
+    assert_eq!(get_as(&app, "sub-a", "/v1/events/1/signup").await, json!({"signed_in": true, "entered": false, "player": true}));
+    assert_eq!(get_as(&app, "sub-b", "/v1/events/1/signup").await, json!({"signed_in": true, "entered": false, "player": false}));
+    let post = |sub: &'static str, id: i64| {
+        let app = &app;
+        async move {
+            let res = app
+                .web(&TestWeb::player(sub))
+                .request(reqwest::Method::POST, &format!("/v1/events/{id}/signup"), &[])
+                .send()
+                .await
+                .unwrap();
+            let status = res.status().as_u16();
+            let code = res.json::<Value>().await.ok().and_then(|v| v["code"].as_str().map(str::to_owned));
+            (status, code)
+        }
+    };
+    let anon = reqwest::Client::new().post(format!("{}/v1/events/1/signup", app.url)).send().await.unwrap();
+    assert!(matches!(anon.status().as_u16(), 401 | 403), "{}", anon.status());
+    assert_eq!(post("sub-a", 1).await, (201, None));
+    assert_eq!(get_as(&app, "sub-a", "/v1/events/1/signup").await, json!({"signed_in": true, "entered": true, "player": true}));
+    assert_eq!(post("sub-a", 1).await, (409, Some("entered".into())));
+    assert_eq!(post("sub-a", 2).await, (409, Some("not_open".into())));
+    assert_eq!(post("sub-b", 1).await, (409, Some("no_player".into())));
+    let view: Value = get_json(&app, "/v1/events/1").await;
+    assert!(view.to_string().contains("Ava"), "{view}");
+}
+
 #[tokio::test]
 async fn ladder_routes_are_404_when_off() {
     let app = TestApp::spawn(|_| {}).await;

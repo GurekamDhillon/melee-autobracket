@@ -48,6 +48,13 @@ pub const LABELS: &[&str] = &[
     "Place",
     "Entrants",
     "Bracket",
+    // the event page's website sign-up, replacing the client's commands (pending owner OK)
+    "Sign up ▸",
+    "Sign in ▸",
+    "Signed up",
+    "No player",
+    "Closed",
+    "Full",
     // the ladder's rankings column (owner OK 2026-12-05)
     "Last 5",
     // names

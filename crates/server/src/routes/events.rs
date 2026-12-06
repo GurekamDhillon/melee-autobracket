@@ -8,8 +8,10 @@ use serde_json::json;
 use sqlx::SqlitePool;
 
 use super::{check_text, parse_body, ApiError, MAX_BUILD_CHARS};
+use crate::accounts::account_player;
 use crate::auth::Player;
 use crate::db::begin_write;
+use crate::identity::WebUser;
 use crate::lifecycle::{load_bracket_on, LifecycleError, MAX_ENTRANTS};
 use crate::logging::label;
 use crate::state::AppState;
@@ -118,6 +120,87 @@ pub async fn signup(
         engine_build = %label(&body.engine_build),
         "signed up"
     );
+    Ok(StatusCode::CREATED)
+}
+
+/// The engine build a website sign-up records: the site has no game build to name. The build
+/// is the game's to prove when its replays reach the server.
+pub const WEB_SIGNUP_BUILD: &str = "web";
+
+/// `GET /v1/events/{id}/signup`: `{signed_in, entered, player}`: whether a visitor is signed in,
+/// whether the account's player is entered, and whether the account has a player at all.
+pub async fn web_signup_status(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    user: Result<WebUser, ApiError>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let Ok(user) = user else {
+        return Ok(Json(json!({ "signed_in": false, "entered": false, "player": false })));
+    };
+    let mut conn = state.db.acquire().await?;
+    let player = account_player(&mut conn, user.account_id).await?;
+    let entered = match &player {
+        Some((key, _)) => sqlx::query_scalar::<_, i64>(
+            "SELECT 1 FROM entrants WHERE event_id = ? AND player_key = ?",
+        )
+        .bind(id)
+        .bind(key)
+        .fetch_optional(&mut *conn)
+        .await?
+        .is_some(),
+        None => false,
+    };
+    Ok(Json(json!({ "signed_in": true, "entered": entered, "player": player.is_some() })))
+}
+
+/// `POST /v1/events/{id}/signup`: the signed-in account enters its player from the website, in
+/// sign-up order, as the client's sign-up does. Refusals carry a `code`: `no_player`,
+/// `not_open`, `entered` or `full`.
+pub async fn web_signup(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    user: WebUser,
+) -> Result<StatusCode, ApiError> {
+    let mut tx = begin_write(&state.db).await?;
+    let Some((key, tag)) = account_player(&mut tx, user.account_id).await? else {
+        return Err(ApiError::coded(StatusCode::CONFLICT, "no_player", "the account has no player yet"));
+    };
+    let event_state: Option<String> = sqlx::query_scalar("SELECT state FROM events WHERE id = ?")
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    match event_state.as_deref() {
+        None => return Err(LifecycleError::NoSuchEvent.into()),
+        Some("signup") => {}
+        Some(_) => {
+            return Err(ApiError::coded(StatusCode::CONFLICT, "not_open", "event is not open for sign-up"))
+        }
+    }
+    let entered: Option<i64> =
+        sqlx::query_scalar("SELECT 1 FROM entrants WHERE event_id = ? AND player_key = ?")
+            .bind(id)
+            .bind(&key)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if entered.is_some() {
+        return Err(ApiError::coded(StatusCode::CONFLICT, "entered", "already entered"));
+    }
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM entrants WHERE event_id = ?")
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+    if count >= MAX_ENTRANTS {
+        return Err(ApiError::coded(StatusCode::CONFLICT, "full", "event is full"));
+    }
+    sqlx::query("INSERT INTO entrants (event_id, player_key, seed, engine_build) VALUES (?, ?, ?, ?)")
+        .bind(id)
+        .bind(&key)
+        .bind(count)
+        .bind(WEB_SIGNUP_BUILD)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    tracing::info!(event = id, tag = %label(&tag), seed = count, "signed up on the website");
     Ok(StatusCode::CREATED)
 }
 

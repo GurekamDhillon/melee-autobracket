@@ -38,7 +38,6 @@ async fn schedule_and_history_pages_fetch_their_data() {
         "/v1/events",
         ">Schedule<",
         ">Next<",
-        "autobracket-client register",
         "nextUp(events)",
     ] {
         assert!(schedule.contains(needle), "/schedule has {needle:?}");
@@ -544,23 +543,18 @@ async fn event_facts_are_labels() {
     assert!(!body.contains("text += \". \""));
 }
 
-/// How to enter is the client's two commands, as labelled code beside the schedule: no
-/// sentences, and none on the landing.
+/// Players never run a command line: the event page signs up on the website (Sign up when
+/// signed in, Sign in when not), and no page names the client's commands.
 #[tokio::test]
-async fn how_to_enter_is_two_labelled_commands() {
+async fn entering_is_a_website_button_not_a_command() {
     let app = TestApp::spawn(|_| {}).await;
-    let body = fetch(&app, "/schedule").await.text().await.unwrap();
-    for needle in [
-        "\"Client\"",
-        "\"Register\"",
-        "\"Sign up\"",
-        "autobracket-client register --server \" + location.origin + \" --tag YOURTAG",
-        "autobracket-client signup \" + next.id",
-    ] {
-        assert!(body.contains(needle), "/schedule has {needle:?}");
+    let event = fetch(&app, "/events/1").await.text().await.unwrap();
+    for needle in ["\"Sign up ▸\"", "\"Sign in ▸\"", "\"/signup\"", "\"x-ab-csrf\""] {
+        assert!(event.contains(needle), "/events/1 has {needle:?}");
     }
-    for path in ["/", "/schedule"] {
+    for path in ["/", "/schedule", "/events/1", "/ladder", "/ladder/queue", "/players"] {
         let body = fetch(&app, path).await.text().await.unwrap();
+        assert!(!body.contains("autobracket-client"), "{path}");
         assert!(!body.contains("howToEnter"), "{path}");
         assert!(!body.contains("For testers"), "{path}");
     }

@@ -2044,14 +2044,14 @@ img.tc-pic { position: absolute; left: 50%; top: -2%; width: 96%; height: auto; 
 .sc-ev-signup .sc-ev-s { background: var(--c-text); color: var(--c-bg); box-shadow: none; }
 .sc-ev-complete .sc-ev-n { color: var(--c-text-2); }
 .sc-ev .lv-dot { width: 7px; height: 7px; }
-/* in a month's day, the name and status only */
-.ec-day-grid .sc-ev { gap: 6px; padding: 3px 6px; }
-.ec-day-grid .sc-ev-n { font-size: 15px; }
-.ec-day-grid .sc-ev-e, .ec-day-grid .sc-ev-t { display: none; }
-.ec-day-grid .sc-ev-s { font-size: 11px; padding: 2px 6px 1px; }
+/* in a month's day, compact: the start time over the name, cut with an ellipsis (the edge's
+   colour carries the state); cells tall enough for a few */
+.sc-cal .ec-day-grid .ec-day { min-height: 104px; }
+.ec-day-grid .sc-ev { flex-direction: column; align-items: stretch; flex-wrap: nowrap; gap: 1px; padding: 3px 6px 4px 8px; }
+.ec-day-grid .sc-ev-t { font-size: 11px; line-height: 1.2; }
+.ec-day-grid .sc-ev-n { font-size: 14px; flex: none; }
+.ec-day-grid .sc-ev-e, .ec-day-grid .sc-ev-s { display: none; }
 
-.sc-client { margin-top: 28px; max-width: 46rem; }
-.sc-client[hidden] { display: none; }
 
 /* past events: poster tiles on paper */
 .pasts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; padding-bottom: 40px; }
@@ -2154,6 +2154,11 @@ img.tc-pic { position: absolute; left: 50%; top: -2%; width: 96%; height: auto; 
 .ev-ico img { width: 24px; height: 24px; object-fit: contain; }
 .ev-none { color: var(--c-muted); }
 .ev-client { margin-top: 16px; }
+.ev-signup { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
+.ev-signup .btn { height: 46px; padding: 0 24px; font-size: 16px; }
+.ev-signup .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.ev-in { display: inline-flex; align-items: center; height: 46px; padding: 0 18px; border: 1px solid var(--c-accent); border-radius: 8px; color: var(--c-accent); font: 600 15px var(--f-sans); }
+.ev-why { color: var(--c-text-2); font-size: 14px; }
 .ev .ld-toolbar { margin-bottom: 14px; }
 /* the bracket, broadcast: slanted round tags, square sets, the live set in coral */
 .ev .round-head { border-bottom: 1px solid var(--c-line); }
