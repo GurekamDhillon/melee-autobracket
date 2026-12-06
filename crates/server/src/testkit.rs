@@ -529,6 +529,19 @@ impl TestApp {
         edit: impl FnOnce(&mut Config),
         wrap: impl FnOnce(axum::Router, &AppState, WebSigner) -> axum::Router,
     ) -> Self {
+        Self::spawn_identity_full(edit, Arc::new(NoResim), wrap).await
+    }
+
+    /// As [`TestApp::spawn_identity`], with `resim` as the verifier.
+    pub async fn spawn_identity_with(edit: impl FnOnce(&mut Config), resim: Arc<dyn Resim>) -> Self {
+        Self::spawn_identity_full(edit, resim, |app, _, _| app).await
+    }
+
+    async fn spawn_identity_full(
+        edit: impl FnOnce(&mut Config),
+        resim: Arc<dyn Resim>,
+        wrap: impl FnOnce(axum::Router, &AppState, WebSigner) -> axum::Router,
+    ) -> Self {
         let t1 = SigningKey::generate(&mut OsRng);
         let t2 = SigningKey::generate(&mut OsRng);
         let keys = Arc::new(Mutex::new(vec![ed25519_jwk("t1", &t1)]));
@@ -577,7 +590,7 @@ impl TestApp {
                 },
             });
             edit(cfg);
-        }, Arc::new(NoResim), move |app, state| wrap(app, state, signer))
+        }, resim, move |app, state| wrap(app, state, signer))
         .await;
         app.state.tasks.add(server.abort_handle());
         app.identity = Some(IdentityKit {

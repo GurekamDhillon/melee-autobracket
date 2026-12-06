@@ -60,8 +60,25 @@
     const who = g.winner === 0 ? s.a.name : g.winner === 1 ? s.b.name : dash;
     const seen = [g.seen_a ? s.a.name : null, g.seen_b ? s.b.name : null].filter(Boolean).join(" · ") || dash;
     const stocks = g.stocks_a === null || g.stocks_b === null ? dash : g.stocks_a + dash + g.stocks_b;
-    const state = el("td", "q", GAME_STATE[g.state] || g.state);
+    const state = el("td", "q", g.held ? "Held" : GAME_STATE[g.state] || g.state);
     if (g.reason) state.append(" ", el("span", "ld-chip", g.reason));
+    // A lone upload from the opponent's game: confirm it, or dispute it.
+    if (g.answer) {
+      for (const [label, path] of [["Confirm", "confirm"], ["Dispute", "dispute"]]) {
+        const btn = el("button", "btn", label);
+        btn.type = "button";
+        btn.addEventListener("click", async () => {
+          btn.disabled = true;
+          const r = await fetch("/ladder/api/sets/" + encodeURIComponent(s.id) + "/games/" + g.id + "/" + path, {
+            method: "POST",
+            headers: { "x-ab-csrf": "1", accept: "application/json" },
+          });
+          if (r.ok) location.reload();
+          else { btn.disabled = false; setNotice("status", "Error " + r.status); }
+        });
+        state.append(" ", btn);
+      }
+    }
     const chars = el("td", "q wide", charName(g.char_a) + " · " + charName(g.char_b));
     const ia = art([g.char_a, g.costume_a], "stock"), ib = art([g.char_b, g.costume_b], "stock");
     if (ia && ib) chars.replaceChildren(ia, charName(g.char_a) + " · ", ib, charName(g.char_b));

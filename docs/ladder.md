@@ -186,6 +186,36 @@ token). It calls `/ladder/api/me`, `/ladder/api/link` and `/ladder/api/queue` wi
 - `examples/ladder_game_demo.rs`: this API plus a fake identity provider on 127.0.0.1, for the game's local
   end-to-end run.
 
+### Direct report (`ladder/upload.rs`)
+
+The game uploads each finished ladder game itself, signed by a key made for that install.
+
+- Keys: `POST /ladder/api/keys {"public_key": <64 hex>, "label"}` (bearer) registers an install's Ed25519 public
+  key (`{"id"}`; the same key again: the same id; `key_taken`, `too_many_keys` over `max_client_keys`, `bad_key`).
+  `GET /ladder/api/keys` lists the account's keys, `DELETE /ladder/api/keys/{id}` revokes one (the game's Sign out).
+- `POST /ladder/api/games`: the `.slp` as the body; headers `X-Ladder-Key`, `-Set`, `-Game`, `-Time`, `-Nonce`
+  (16 to 64 letters and digits), `-Opponent-Uid`, `-Opponent-Code` (as Slippi's matchmaking showed them), `-End`
+  (`game`, `left`: the opponent disconnected, `desync`) and `-Signature` (hex) over `upload::message`: `melee-rs
+  ladder upload v1`, sha256 of the body, set, game number, time, nonce, opponent uid, opponent code, end, one per
+  line. Refusals carry `code`: 401 `unsigned`, `unknown_key`, `revoked_key`, `bad_signature`, `stale_time` (over
+  `upload_skew_secs`); 409 `nonce_reused` (a refused request spends its nonce too), `not_in_set`; 413 `too_large`
+  (`upload_max_bytes`); 400 `bad_end`, `bad_game_no`; 422 `bad_replay`, `wrong_game`, `opponent_mismatch`; 403
+  `uid_mismatch` (a replay uid is not that code's proven uid). Answer: `{set_id, game_id, state, held}`.
+- Counting: a game counts at once with a copy from each side (two agreeing uploads, an upload and the opponent's
+  broadcast, two broadcasts). Two uploads must agree on the end, winner, stage, stocks and, when both have one, the
+  per-frame trace; else the game and set are disputed (the organisers' path). A lone upload counts when the opponent
+  confirms it (`POST /ladder/api/sets/{set}/games/{game}/confirm`, set page `Confirm`), or after `lone_upload_secs`
+  (24 h) with no `dispute` (set page `Dispute`: disputed for the organisers).
+- Uid proof: an upload from a code with no proven uid is held (`held`: kept, never counted, never timed out) until a
+  copy from the other side vouches for it: the opponent's signed upload (another account and key) naming that uid
+  as its opponent, or the opponent's broadcast of the game. A set that ends counted proves the vouched uids; a
+  proven uid releases held games of sets still on.
+- Disconnects follow Slippi: `left` is the leaver's loss; `desync` is excluded (replay it); both sides saying the
+  other left is excluded; two `left` losses by one player forfeit the set (`forfeit: two disconnects`).
+- Verifier: disagreements, disputes and `verify_sample_pct` of other uploads are re-simulated by `AppState::resim`
+  (the `[verifier]` setting); the answer is kept in `ladder_games.verify`, and a divergence, early end or crash
+  disputes the game. With `verifier.mode = "off"` the answer is `skipped`.
+
 ## Ratings
 
 - Glicko-2 (`crates/bracket/src/glicko.rs`), one outcome per set, per season. Deviation grows

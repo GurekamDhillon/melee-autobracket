@@ -33,6 +33,7 @@ pub mod queue;
 pub mod rating;
 pub mod relay;
 pub mod routes;
+pub mod upload;
 
 use std::sync::{Arc, Mutex};
 

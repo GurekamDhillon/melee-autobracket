@@ -558,6 +558,14 @@ async fn set(
     .bind(id)
     .fetch_all(&mut *conn)
     .await?;
+    // The direct report's columns (ladder/upload.rs), in the same order.
+    let uploads: Vec<(i64, i64, i64, i64, String)> = sqlx::query_as(
+        "SELECT id, uploaded_a, uploaded_b, held, end_kind
+         FROM ladder_games WHERE set_id = ? ORDER BY first_seen_at, id",
+    )
+    .bind(id)
+    .fetch_all(&mut *conn)
+    .await?;
     let set_mains = super::mains(&mut conn, super::MainsOf::Sets(&[id])).await?;
     let side_a = set_side(&mut conn, id, a, me == Some(a), set_mains.get(&(id, a))).await?;
     let side_b = set_side(&mut conn, id, b, me == Some(b), set_mains.get(&(id, b))).await?;
@@ -574,11 +582,19 @@ async fn set(
         "reason": reason,
         "created_at": created,
         "ended_at": ended,
-        "games": games.iter().map(|g| json!({
+        "games": games.iter().zip(&uploads).map(|(g, u)| json!({
             "game_no": g.0, "state": g.1, "reason": g.2, "seen_a": g.3 == 1, "seen_b": g.4 == 1,
             "stage": g.5, "char_a": g.6, "char_b": g.7, "winner": g.8, "stocks_a": g.9,
             "stocks_b": g.10, "client": g.11, "replay_sha256": g.12,
             "costume_a": g.13, "costume_b": g.14,
+            "id": u.0, "uploaded_a": u.1 == 1, "uploaded_b": u.2 == 1,
+            "held": u.3 == 1, "end": u.4,
+            // A lone upload the viewer, as the opponent, may confirm or dispute.
+            "answer": st == "active" && g.1 == "pending" && u.3 == 0 && {
+                let (from_a, from_b) = (u.1 + g.3 > 0, u.2 + g.4 > 0);
+                (u.1 + u.2 > 0)
+                    && ((from_a && !from_b && me == Some(b)) || (from_b && !from_a && me == Some(a)))
+            },
         })).collect::<Vec<_>>(),
     }));
     Ok(per_viewer(body, me.is_some()))

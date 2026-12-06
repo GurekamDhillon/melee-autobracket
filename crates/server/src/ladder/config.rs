@@ -90,6 +90,24 @@ pub struct LadderConfig {
     /// Where the webhook's URL must point (tests use a local one).
     #[serde(default = "default_webhook_prefix")]
     pub webhook_url_prefix: String,
+    /// The game's direct report (`POST /ladder/api/games`, ladder/upload.rs): the largest
+    /// replay accepted.
+    #[serde(default = "default_upload_max_bytes")]
+    pub upload_max_bytes: usize,
+    /// How far (seconds) an upload's signed time may be from ours, either way.
+    #[serde(default = "default_upload_skew")]
+    pub upload_skew_secs: i64,
+    /// Signing keys an account may have registered at once (one per game install).
+    #[serde(default = "default_max_client_keys")]
+    pub max_client_keys: i64,
+    /// Percent of uploaded games re-simulated by the verifier at random (disputed uploaded
+    /// games always are).
+    #[serde(default = "default_verify_sample_pct")]
+    pub verify_sample_pct: u8,
+    /// A lone upload (nothing from the opponent's side) counts this long after it arrived
+    /// unless the opponent disputes it first; their confirm counts it at once.
+    #[serde(default = "default_lone_upload")]
+    pub lone_upload_secs: i64,
 }
 
 /// Where the ladder's live games come from.
@@ -176,6 +194,21 @@ fn default_stocks() -> u8 {
 }
 fn default_timer() -> u32 {
     480
+}
+fn default_upload_max_bytes() -> usize {
+    16 << 20
+}
+fn default_upload_skew() -> i64 {
+    300
+}
+fn default_max_client_keys() -> i64 {
+    10
+}
+fn default_verify_sample_pct() -> u8 {
+    10
+}
+fn default_lone_upload() -> i64 {
+    86_400
 }
 fn default_true() -> bool {
     true
@@ -277,6 +310,12 @@ impl LadderConfig {
     }
 
     pub fn validate(&self) -> anyhow::Result<()> {
+        if self.verify_sample_pct > 100 {
+            bail!("ladder.verify_sample_pct must be 0 to 100");
+        }
+        if self.upload_skew_secs < 30 || self.upload_max_bytes < 1024 || self.max_client_keys < 1 {
+            bail!("ladder.upload_skew_secs must be at least 30, upload_max_bytes 1024, max_client_keys 1");
+        }
         if self.best_of == 0 || self.best_of % 2 == 0 || self.best_of > 9 {
             bail!("ladder.best_of must be odd, 1 to 9");
         }

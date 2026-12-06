@@ -347,7 +347,7 @@ async fn stream_owner(
 }
 
 /// `(port, normalised code)` of the two human players: Game Start codes, else metadata codes.
-fn game_codes(f: &ReplayFacts) -> Vec<(u8, String)> {
+pub(super) fn game_codes(f: &ReplayFacts) -> Vec<(u8, String)> {
     let humans: Vec<u8> = f
         .players
         .iter()
@@ -372,7 +372,7 @@ fn game_codes(f: &ReplayFacts) -> Vec<(u8, String)> {
 }
 
 /// The winning port, with LRAS treated per `lras_is_loss`.
-fn winner(cfg: &LadderConfig, f: &ReplayFacts) -> Option<u8> {
+pub(super) fn winner(cfg: &LadderConfig, f: &ReplayFacts) -> Option<u8> {
     match f.end.as_ref() {
         Some(e) if e.method == 7 && !cfg.lras_is_loss => None,
         _ => replay::winner_port(f),
@@ -381,7 +381,7 @@ fn winner(cfg: &LadderConfig, f: &ReplayFacts) -> Option<u8> {
 
 /// The ruleset check: what normal Slippi netplay produces passes (Gecko codes, UCF and the
 /// stock netplay settings are not checked).
-fn rule_check(cfg: &LadderConfig, f: &ReplayFacts) -> Result<(), String> {
+pub(super) fn rule_check(cfg: &LadderConfig, f: &ReplayFacts) -> Result<(), String> {
     if f.is_teams {
         return Err("teams game".into());
     }
@@ -408,7 +408,7 @@ fn rule_check(cfg: &LadderConfig, f: &ReplayFacts) -> Result<(), String> {
 
 /// Matches the two players' copies of one game: the online match id and game number (Slippi
 /// 3.14+), else the seed and setup.
-fn game_key(f: &ReplayFacts, port_a: u8, port_b: u8) -> String {
+pub(super) fn game_key(f: &ReplayFacts, port_a: u8, port_b: u8) -> String {
     match (&f.match_id, f.game_number) {
         (Some(m), Some(n)) => format!("m:{m}#{n}"),
         _ => {
@@ -430,7 +430,7 @@ fn client_hint(bytes: &[u8], f: &ReplayFacts) -> String {
 }
 
 /// Keeps the copy under `<replay_dir>/ladder/<set>/<sha>.slp` (best effort).
-fn store_replay(state: &AppState, set_id: i64, sha: &str, bytes: &[u8]) {
+pub(super) fn store_replay(state: &AppState, set_id: i64, sha: &str, bytes: &[u8]) {
     let dir = state.cfg.replay_dir.join("ladder").join(set_id.to_string());
     let path = dir.join(format!("{sha}.slp"));
     if path.exists() {
@@ -442,7 +442,7 @@ fn store_replay(state: &AppState, set_id: i64, sha: &str, bytes: &[u8]) {
 }
 
 /// Counts pending games that may count and finishes the set when someone has enough wins.
-pub(crate) async fn settle(
+pub async fn settle(
     conn: &mut SqliteConnection,
     cfg: &LadderConfig,
     set_id: i64,
@@ -455,14 +455,53 @@ pub(crate) async fn settle(
     if set_state != "active" {
         return Ok(());
     }
-    let pending: Vec<(i64, i64, i64, i64, i64)> = sqlx::query_as(
-        "SELECT id, seen_a, seen_b, other_present, first_seen_at FROM ladder_games
-         WHERE set_id = ? AND state = 'pending' ORDER BY first_seen_at, id",
+    type Pending = (i64, i64, i64, i64, i64, i64, i64, Option<i64>);
+    let pending: Vec<Pending> = sqlx::query_as(
+        "SELECT id, seen_a, seen_b, other_present, first_seen_at, uploaded_a, uploaded_b, confirmed_at
+         FROM ladder_games WHERE set_id = ? AND state = 'pending' ORDER BY first_seen_at, id",
     )
     .bind(set_id)
     .fetch_all(&mut *conn)
     .await?;
-    for (id, seen_a, seen_b, other_present, first) in pending {
+    let vouched = if pending.iter().any(|p| p.5 == 1 || p.6 == 1) {
+        super::upload::vouched(conn, set_id).await?
+    } else {
+        [false; 2]
+    };
+    for (id, seen_a, seen_b, other_present, first, up_a, up_b, confirmed) in pending {
+        if up_a == 1 || up_b == 1 {
+            // The game's own uploads (upload.rs). A side's copy is good when it is a broadcast,
+            // or an upload whose uid is proven or vouched for (the other side's broadcast of the
+            // same game vouches too).
+            let ta = seen_a == 1 || (up_a == 1 && (vouched[0] || seen_b == 1));
+            let tb = seen_b == 1 || (up_b == 1 && (vouched[1] || seen_a == 1));
+            let held = !ta && !tb;
+            sqlx::query("UPDATE ladder_games SET held = ? WHERE id = ?")
+                .bind(i64::from(held))
+                .bind(id)
+                .execute(&mut *conn)
+                .await?;
+            if held {
+                continue;
+            }
+            let verdict = if ta && tb {
+                Some(None)
+            } else if confirmed.is_some() {
+                Some(Some("confirmed by the opponent"))
+            } else if now - first >= cfg.lone_upload_secs {
+                Some(Some("not disputed in time"))
+            } else {
+                None
+            };
+            if let Some(reason) = verdict {
+                sqlx::query("UPDATE ladder_games SET state = 'counted', reason = ? WHERE id = ?")
+                    .bind(reason)
+                    .bind(id)
+                    .execute(&mut *conn)
+                    .await?;
+            }
+            continue;
+        }
         // Counted at once: a copy from each stream, or a player's stream while the other
         // player was broadcasting too (the Launcher watches one of the two).
         let both = (seen_a == 1 && seen_b == 1) || (other_present == 1 && (seen_a == 1 || seen_b == 1));
@@ -516,9 +555,28 @@ pub(crate) async fn settle(
         .bind(set_id)
         .execute(&mut *conn)
         .await?;
+    // Disconnects follow Slippi: the leaver lost that game (counted above); two in one set
+    // forfeit the set.
+    let left: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT left_side, COUNT(*) FROM ladder_games
+         WHERE set_id = ? AND state = 'counted' AND end_kind = 'left' AND left_side IS NOT NULL
+         GROUP BY left_side",
+    )
+    .bind(set_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    if let Some((quitter, _)) = left.iter().find(|(_, n)| *n >= 2) {
+        super::rating::finish_set(conn, cfg, set_id, *quitter == 1, now).await?;
+        sqlx::query("UPDATE ladder_sets SET reason = 'forfeit: two disconnects' WHERE id = ?")
+            .bind(set_id)
+            .execute(&mut *conn)
+            .await?;
+        return super::upload::prove_vouched(conn, set_id, now).await;
+    }
     let need = cfg.wins_needed();
     if wa >= need || wb >= need {
         super::rating::finish_set(conn, cfg, set_id, wa >= need, now).await?;
+        super::upload::prove_vouched(conn, set_id, now).await?;
     }
     Ok(())
 }
