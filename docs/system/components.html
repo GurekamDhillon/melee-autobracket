@@ -1,0 +1,415 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>melee.rs · components</title>
+<!-- The real site stylesheet, by relative path: this page shows what site.css draws, nothing else. -->
+<link rel="stylesheet" href="../../crates/server/assets/site.css">
+<style>
+/* The fonts again by relative path (site.css asks for /assets/fonts/, which a file on disk cannot reach). */
+@font-face { font-family: "Barlow Condensed"; src: url("../../crates/server/assets/fonts/barlow-condensed-700.woff2") format("woff2"); font-weight: 700; }
+@font-face { font-family: "Hasklig"; src: url("../../crates/server/assets/fonts/hasklig-400.woff2") format("woff2"); font-weight: 400; }
+@font-face { font-family: "Hasklig"; src: url("../../crates/server/assets/fonts/hasklig-500.woff2") format("woff2"); font-weight: 500; }
+@font-face { font-family: "Inter"; src: url("../../crates/server/assets/fonts/inter-400.woff2") format("woff2"); font-weight: 400; }
+@font-face { font-family: "Inter"; src: url("../../crates/server/assets/fonts/inter-600.woff2") format("woff2"); font-weight: 600; }
+
+/* The inventory's own frame: only layout for the specimens, all on the site's tokens. */
+.inv { padding-block: var(--sp-6) var(--sp-7); }
+.inv > section { margin-top: var(--sp-7); }
+.inv h2 { margin-bottom: var(--sp-4); }
+.inv h3 { margin: var(--sp-5) 0 var(--sp-3); }
+.inv-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: var(--sp-3); }
+.inv-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-3) var(--sp-4); }
+.inv-spec { display: grid; gap: var(--sp-2); justify-items: start; align-content: start; }
+.inv-cap { font: var(--type-label); letter-spacing: 0.08em; text-transform: uppercase; color: var(--color-text-subtle); font-variant-ligatures: none; }
+.inv-val { font: 400 12px/1.4 var(--f-mono); color: var(--color-text-muted); font-variant-ligatures: none; overflow-wrap: anywhere; }
+.inv-sw { width: 100%; height: 56px; border-radius: var(--radius-md); border: 1px solid var(--color-rule); }
+.inv-table { width: 100%; border-collapse: collapse; }
+.inv-table th, .inv-table td { text-align: left; padding: var(--sp-2) var(--sp-3); border-bottom: 1px solid var(--color-rule-soft); vertical-align: top; }
+.inv-table th { font: var(--type-label); letter-spacing: 0.08em; text-transform: uppercase; color: var(--color-text-subtle); }
+.inv-states { display: grid; grid-template-columns: max-content repeat(5, max-content); gap: var(--sp-3) var(--sp-4); align-items: center; overflow-x: auto; padding: 4px; }
+.inv-box { padding: var(--sp-4); background: var(--color-surface-raised); border: 1px solid var(--color-rule); border-radius: var(--radius-lg); }
+.inv-bar { height: 12px; background: var(--color-accent); border-radius: 2px; }
+.inv-rad { width: 64px; height: 64px; background: var(--color-surface-raised); border: 1px solid var(--color-outline-strong); }
+.inv-elev { width: 100%; height: 72px; background: var(--color-surface-raised); border-radius: var(--radius-lg); }
+.inv-motion { width: 32px; height: 32px; border-radius: 50%; background: var(--color-accent); }
+.inv-track { position: relative; height: 36px; border: 1px dashed var(--color-outline); border-radius: var(--radius-full); padding: 1px; }
+.inv-track:hover .inv-motion { translate: calc(100% * 4) 0; }
+.inv-bp { display: flex; height: 28px; border-radius: var(--radius-sm); overflow: hidden; font: 500 11px/28px var(--f-mono); font-variant-ligatures: none; }
+.inv-bp > span { padding-inline: var(--sp-2); white-space: nowrap; overflow: hidden; }
+/* A box that holds a position:fixed child (the loading line) inside itself. */
+.inv-contain { transform: translateZ(0); min-height: 120px; padding: var(--sp-4); border: 1px dashed var(--color-outline); border-radius: var(--radius-md); }
+.inv .acct { display: inline-flex; }
+.inv .acct-menu.inv-open { position: static; margin-top: var(--sp-2); }
+.inv header.site { position: static; }
+@media (max-width: 599px) {
+  .inv-states { grid-template-columns: max-content repeat(5, max-content); }
+}
+</style>
+</head>
+<body>
+<svg class="defs" width="0" height="0" aria-hidden="true" focusable="false">
+  <symbol id="i-chev" viewBox="0 0 24 24"><path d="M9 5.5 16 12l-7 6.5"/></symbol>
+  <symbol id="i-star" viewBox="0 0 24 24"><polygon points="12.0,2.6 14.6,9.0 21.5,9.5 16.2,14.0 17.9,20.7 12.0,17.0 6.1,20.7 7.8,14.0 2.5,9.5 9.4,9.0"/></symbol>
+  <symbol id="i-mark" viewBox="0 0 32 32">
+    <path d="M5 8H13V24H5M13 16H27" fill="none" stroke="currentColor" stroke-width="3.6" stroke-linecap="square"/>
+    <circle cx="26" cy="16" r="3.4" fill="#ff5a36"/>
+  </symbol>
+</svg>
+
+<!-- Nav: the real top bar, current page Ladder. -->
+<header class="site">
+  <div class="wrap bar">
+    <a class="brand" href="#"><svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false"><use href="#i-mark"/></svg><span class="wordmark">MELEE<span class="wm-dot">.</span>RS</span></a>
+    <nav class="nav" aria-label="Site"><a href="#" aria-current="page">Ladder</a><a href="#">Brackets</a><a href="#">Players</a><a href="#">Moonwalk</a></nav>
+    <div class="bar-end"><a class="live-pill" href="#"><span class="live-pill-dot" aria-hidden="true"></span>LIVE</a><a class="btn btn-accent" href="#">QUEUE</a><div class="acct"><button type="button" class="acct-btn" aria-label="Account"><span class="acct-av" aria-hidden="true">M</span><span class="acct-badge num" aria-hidden="true">3</span></button></div></div>
+  </div>
+</header>
+
+<div class="wrap page inv">
+  <div class="ld-head"><div class="ld-title"><div class="t-label">melee.rs · system</div><div class="ld-name"><span class="ld-num ld-big">Components</span></div></div></div>
+
+  <!-- ===== Tokens ===== -->
+  <section id="colour">
+    <h2>Colour roles</h2>
+    <div class="inv-grid" id="swatches"></div>
+    <h3>Text contrast (WCAG)</h3>
+    <div class="ld-scroll"><table class="inv-table" id="contrast"><thead><tr><th>Role</th><th>surface</th><th>surface-raised</th><th>surface-hover</th></tr></thead><tbody></tbody></table></div>
+  </section>
+
+  <section id="type">
+    <h2>Type scale</h2>
+    <table class="inv-table">
+      <tbody>
+        <tr><td class="inv-cap">display</td><td><div style="font: var(--type-display); text-transform: uppercase">Ladder</div><div class="inv-val">--type-display · Barlow Condensed 700 · clamp(40–64 px)/0.95</div></td></tr>
+        <tr><td class="inv-cap">headline</td><td><div style="font: var(--type-headline); text-transform: uppercase">Latest sets</div><div class="inv-val">--type-headline · 28 px/1.1</div></td></tr>
+        <tr><td class="inv-cap">title</td><td><div style="font: var(--type-title)">Winners final</div><div class="inv-val">--type-title · 20 px/1.15</div></td></tr>
+        <tr><td class="inv-cap">body</td><td><div style="font: var(--type-body)">Show my set recaps publicly</div><div class="inv-val">--type-body · Inter 400 15 px/1.5</div></td></tr>
+        <tr><td class="inv-cap">control</td><td><div style="font: var(--type-control)">Join queue</div><div class="inv-val">--type-control · Inter 600 14 px</div></td></tr>
+        <tr><td class="inv-cap">meta</td><td><div style="font: var(--type-meta); font-variant-ligatures: none">MAPL#4 · 1,532</div><div class="inv-val">--type-meta · Hasklig 400 13 px/1.5</div></td></tr>
+        <tr><td class="inv-cap">label</td><td><div class="t-label">Connect code</div><div class="inv-val">--type-label · Hasklig 500 11 px/1.3 · +0.12em · uppercase</div></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section id="spacing">
+    <h2>Spacing</h2>
+    <div class="inv-grid" id="space"></div>
+  </section>
+
+  <section id="radius">
+    <h2>Radius</h2>
+    <div class="inv-row" id="radii"></div>
+  </section>
+
+  <section id="elevation">
+    <h2>Elevation</h2>
+    <div class="inv-grid">
+      <div class="inv-spec"><div class="inv-elev" style="box-shadow: var(--elev-0); border: 1px solid var(--color-rule)"></div><span class="inv-cap">elev-0</span><span class="inv-val">none · hairline edge</span></div>
+      <div class="inv-spec"><div class="inv-elev" style="box-shadow: var(--elev-1)"></div><span class="inv-cap">elev-1</span><span class="inv-val">1 px ring</span></div>
+      <div class="inv-spec"><div class="inv-elev" style="box-shadow: var(--elev-2)"></div><span class="inv-cap">elev-2</span><span class="inv-val">menus</span></div>
+      <div class="inv-spec"><div class="inv-elev" style="box-shadow: var(--elev-3)"></div><span class="inv-cap">elev-3</span><span class="inv-val">a lifted card</span></div>
+    </div>
+  </section>
+
+  <section id="motion">
+    <h2>Motion</h2>
+    <div class="inv-grid">
+      <div class="inv-spec"><div class="inv-track" style="width: 168px"><div class="inv-motion" style="transition: translate var(--dur-short) var(--ease-standard)"></div></div><span class="inv-cap">dur-short · standard</span><span class="inv-val">67 ms</span></div>
+      <div class="inv-spec"><div class="inv-track" style="width: 168px"><div class="inv-motion" style="transition: translate var(--dur-medium) var(--ease-standard)"></div></div><span class="inv-cap">dur-medium · standard</span><span class="inv-val">150 ms</span></div>
+      <div class="inv-spec"><div class="inv-track" style="width: 168px"><div class="inv-motion" style="transition: translate var(--dur-long) var(--ease-standard)"></div></div><span class="inv-cap">dur-long · standard</span><span class="inv-val">300 ms</span></div>
+      <div class="inv-spec"><div class="inv-track" style="width: 168px"><div class="inv-motion" style="transition: translate var(--dur-long) var(--ease-emphasized)"></div></div><span class="inv-cap">dur-long · emphasized</span><span class="inv-val">cubic-bezier(.2,1.6,.4,1)</span></div>
+    </div>
+    <p class="inv-val">prefers-reduced-motion: reduce → animation: none; transition: none</p>
+  </section>
+
+  <section id="breakpoints">
+    <h2>Breakpoints</h2>
+    <div class="inv-bp">
+      <span style="flex: 600; background: var(--color-rule)">compact &lt; 600</span>
+      <span style="flex: 424; background: var(--color-outline)">medium 600–1023</span>
+      <span style="flex: 416; background: var(--color-outline-strong)">expanded ≥ 1024</span>
+    </div>
+    <p class="inv-val">pointer: coarse → targets ≥ 44 px (--target)</p>
+  </section>
+
+  <!-- ===== Components ===== -->
+  <section id="buttons">
+    <h2>Buttons</h2>
+    <div class="inv-states">
+      <span></span><span class="inv-cap">rest</span><span class="inv-cap">hover</span><span class="inv-cap">pressed</span><span class="inv-cap">focus</span><span class="inv-cap">disabled</span>
+
+      <span class="inv-cap">btn</span>
+      <button class="btn" type="button">Leave queue</button>
+      <button class="btn" type="button" style="border-color: var(--color-outline-hover); background-image: linear-gradient(var(--state-hover) 0 0)">Leave queue</button>
+      <button class="btn" type="button" style="border-color: var(--color-outline-hover); background-image: linear-gradient(var(--state-press) 0 0)">Leave queue</button>
+      <button class="btn" type="button" style="outline: var(--focus-ring); outline-offset: var(--focus-offset)">Leave queue</button>
+      <button class="btn" type="button" disabled>Leave queue</button>
+
+      <span class="inv-cap">btn-accent</span>
+      <button class="btn btn-accent" type="button">Join queue</button>
+      <button class="btn btn-accent" type="button" style="border-color: var(--color-text); background-image: linear-gradient(var(--state-hover) 0 0)">Join queue</button>
+      <button class="btn btn-accent" type="button" style="border-color: var(--color-text); background-image: linear-gradient(var(--state-press) 0 0)">Join queue</button>
+      <button class="btn btn-accent" type="button" style="outline: var(--focus-ring); outline-offset: var(--focus-offset)">Join queue</button>
+      <button class="btn btn-accent" type="button" disabled>Join queue</button>
+
+      <span class="inv-cap">btn-discord</span>
+      <a class="btn btn-discord" href="#">Sign in</a>
+      <a class="btn btn-discord" href="#" style="background-color: var(--color-discord-hover); border-color: var(--color-on-live)">Sign in</a>
+      <a class="btn btn-discord" href="#" style="background-color: var(--color-discord-hover); background-image: linear-gradient(var(--state-press) 0 0)">Sign in</a>
+      <a class="btn btn-discord" href="#" style="outline: var(--focus-ring); outline-offset: var(--focus-offset)">Sign in</a>
+      <a class="btn btn-discord" href="#" aria-disabled="true">Sign in</a>
+
+      <span class="inv-cap">btn-quiet</span>
+      <button class="btn btn-quiet" type="button">Rotate</button>
+      <button class="btn btn-quiet" type="button" style="color: var(--color-text); background-image: linear-gradient(var(--state-hover) 0 0)">Rotate</button>
+      <button class="btn btn-quiet" type="button" style="color: var(--color-text); background-image: linear-gradient(var(--state-press) 0 0)">Rotate</button>
+      <button class="btn btn-quiet" type="button" style="outline: var(--focus-ring); outline-offset: var(--focus-offset)">Rotate</button>
+      <button class="btn btn-quiet" type="button" disabled>Rotate</button>
+
+      <span class="inv-cap">btn-sm</span>
+      <a class="btn btn-sm" href="#">Recap ▸</a>
+      <a class="btn btn-sm" href="#" style="border-color: var(--color-outline-hover); background-image: linear-gradient(var(--state-hover) 0 0)">Recap ▸</a>
+      <a class="btn btn-sm" href="#" style="border-color: var(--color-outline-hover); background-image: linear-gradient(var(--state-press) 0 0)">Recap ▸</a>
+      <a class="btn btn-sm" href="#" style="outline: var(--focus-ring); outline-offset: var(--focus-offset)">Recap ▸</a>
+      <a class="btn btn-sm" href="#" aria-disabled="true">Recap ▸</a>
+    </div>
+    <h3>Live (point and tab)</h3>
+    <div class="inv-row"><button class="btn" type="button">Save</button><button class="btn btn-accent" type="button">Join queue</button><a class="btn btn-discord" href="#">Sign in</a><button class="btn btn-quiet" type="button">Rotate</button><button class="pill" type="button">Bracket ▸</button><button class="jump" type="button"><span class="live-dot" aria-hidden="true"></span>LIVE</button></div>
+  </section>
+
+  <section id="links">
+    <h2>Links</h2>
+    <div class="inv-states" style="grid-template-columns: max-content repeat(3, max-content)">
+      <span></span><span class="inv-cap">rest</span><span class="inv-cap">hover</span><span class="inv-cap">focus</span>
+      <span class="inv-cap">link</span>
+      <a class="link" href="#">lunarmelee.com</a>
+      <a class="link" href="#" style="text-decoration-thickness: 2px">lunarmelee.com</a>
+      <a class="link" href="#" style="outline: var(--focus-ring); outline-offset: var(--focus-offset)">lunarmelee.com</a>
+      <span class="inv-cap">tag (a name)</span>
+      <a class="tag" href="#">Maple</a>
+      <a class="tag" href="#" style="text-decoration: underline 1px; text-underline-offset: 4px">Maple</a>
+      <a class="tag" href="#" style="outline: var(--focus-ring); outline-offset: var(--focus-offset)">Maple</a>
+      <span class="inv-cap">ld-go</span>
+      <a class="ld-go" href="#">Recap ▸</a>
+      <a class="ld-go" href="#" style="color: var(--color-text)">Recap ▸</a>
+      <a class="ld-go" href="#" style="outline: var(--focus-ring); outline-offset: var(--focus-offset)">Recap ▸</a>
+    </div>
+  </section>
+
+  <section id="nav">
+    <h2>Nav</h2>
+    <div class="inv-states" style="grid-template-columns: repeat(4, max-content)">
+      <span class="inv-cap">rest</span><span class="inv-cap">hover</span><span class="inv-cap">current</span><span class="inv-cap">focus</span>
+      <nav class="nav" aria-label="Rest"><a href="#">Players</a></nav>
+      <nav class="nav" aria-label="Hover"><a href="#" style="color: var(--color-text)">Players</a></nav>
+      <nav class="nav" aria-label="Current"><a href="#" aria-current="page">Players</a></nav>
+      <nav class="nav" aria-label="Focus"><a href="#" style="color: var(--color-text); outline: var(--focus-ring); outline-offset: var(--focus-offset)">Players</a></nav>
+    </div>
+    <h3>Footer</h3>
+    <nav class="foot-nav" aria-label="Footer"><a href="#">Ladder</a><a href="#" aria-current="page">Brackets</a><a href="#">History</a><a href="#">Players</a><a href="#">Stream</a><a href="#">Moonwalk</a></nav>
+  </section>
+
+  <section id="account-menu">
+    <h2>Account menu</h2>
+    <div class="inv-row" style="align-items: flex-start">
+      <div class="inv-spec">
+        <span class="inv-cap">avatar · rest / open</span>
+        <div class="inv-row">
+          <div class="acct"><button type="button" class="acct-btn" aria-label="Account"><span class="acct-av" aria-hidden="true">M</span></button></div>
+          <div class="acct"><button type="button" class="acct-btn" aria-label="Account" aria-expanded="true"><span class="acct-av" aria-hidden="true">M</span><span class="acct-badge num" aria-hidden="true">3</span></button></div>
+        </div>
+      </div>
+      <div class="inv-spec">
+        <span class="inv-cap">menu · item rest, hover, focus</span>
+        <ul class="acct-menu inv-open" role="menu">
+          <li role="none"><a role="menuitem" href="#">My profile</a></li>
+          <li role="none"><a role="menuitem" href="#" style="background: var(--color-surface-hover); color: var(--color-text)">Packs</a></li>
+          <li role="none"><a role="menuitem" href="#" style="background: var(--color-surface-hover); color: var(--color-text); outline: var(--focus-ring); outline-offset: -2px">Settings</a></li>
+          <li role="none"><a role="menuitem" href="#">Sign out</a></li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section id="toggles">
+    <h2>Toggles</h2>
+    <div class="inv-states" style="grid-template-columns: max-content repeat(5, max-content)">
+      <span></span><span class="inv-cap">off</span><span class="inv-cap">on</span><span class="inv-cap">hover</span><span class="inv-cap">focus</span><span class="inv-cap">disabled</span>
+      <span class="inv-cap">switch</span>
+      <input class="switch" type="checkbox" role="switch" aria-label="switch off">
+      <input class="switch" type="checkbox" role="switch" aria-label="switch on" checked>
+      <input class="switch" type="checkbox" role="switch" aria-label="switch hover" style="border-color: var(--color-outline-hover); background-image: linear-gradient(var(--state-hover) 0 0)">
+      <input class="switch" type="checkbox" role="switch" aria-label="switch focus" checked style="outline: var(--focus-ring); outline-offset: var(--focus-offset)">
+      <input class="switch" type="checkbox" role="switch" aria-label="switch disabled" disabled checked>
+    </div>
+    <h3>Settings row</h3>
+    <section class="ld-panel" style="max-width: 40rem">
+      <div class="t-label">Recaps</div>
+      <ul class="ld-settings"><li class="ld-setting"><label for="inv-sw">Show my set recaps publicly</label><input class="switch" id="inv-sw" type="checkbox" role="switch" checked></li></ul>
+    </section>
+    <h3>Segmented</h3>
+    <div class="inv-row">
+      <div class="layout" role="group" aria-label="layout"><button type="button" aria-pressed="true">Tree</button><button type="button" aria-pressed="false">List</button></div>
+      <div class="ld-filter" role="group" aria-label="filter"><button type="button" aria-pressed="true">All</button><button type="button" aria-pressed="false" style="color: var(--color-text); background-image: linear-gradient(var(--state-hover) 0 0)">Live</button><button type="button" aria-pressed="false">Done</button></div>
+    </div>
+  </section>
+
+  <section id="inputs">
+    <h2>Inputs</h2>
+    <div class="inv-grid" style="grid-template-columns: repeat(auto-fill, minmax(200px, 1fr))">
+      <label class="inv-spec"><span class="inv-cap">rest</span><input class="field" placeholder="ABCD#123"></label>
+      <label class="inv-spec"><span class="inv-cap">filled</span><input class="field" value="MAPL#4"></label>
+      <label class="inv-spec"><span class="inv-cap">hover</span><input class="field" value="MAPL#4" style="border-color: var(--color-outline-hover)"></label>
+      <label class="inv-spec"><span class="inv-cap">focus</span><input class="field" value="MAPL#4" style="outline: var(--focus-ring); outline-offset: 1px"></label>
+      <label class="inv-spec"><span class="inv-cap">invalid</span><input class="field" value="MAPL" aria-invalid="true"></label>
+      <label class="inv-spec"><span class="inv-cap">disabled</span><input class="field" placeholder="ABCD#123" disabled></label>
+    </div>
+    <h3>Field with action</h3>
+    <div class="ld-box" style="max-width: 380px">
+      <div class="ld-row"><span class="t-label">Connect code</span><span class="ld-chip ok">Verified</span></div>
+      <div class="ld-code">MAPL#4</div>
+      <div class="ld-field"><input class="field" placeholder="ABCD#123" aria-label="Connect code"><button class="btn" type="button">Save</button></div>
+      <div class="ld-chip ld-err">Not saved · Code taken</div>
+    </div>
+    <h3>Select</h3>
+    <label class="pick"><span class="t-label">Event</span><span class="pick-box"><select><option>Weekly #12</option><option>Weekly #11</option></select></span></label>
+  </section>
+
+  <section id="cards">
+    <h2>Cards</h2>
+    <div class="inv-grid" style="grid-template-columns: repeat(auto-fill, minmax(220px, 1fr))">
+      <div class="inv-spec" style="justify-items: stretch"><span class="inv-cap">ld-panel</span><div class="ld-panel"><div class="t-label">State</div><div class="ld-num" style="font-size: 52px">Idle</div></div></div>
+      <div class="inv-spec" style="justify-items: stretch"><span class="inv-cap">ld-box</span><div class="ld-box"><div class="t-label">Rating</div><div class="ld-num" style="font-size: 30px">1,532</div></div></div>
+      <div class="inv-spec" style="justify-items: stretch"><span class="inv-cap">card-link · rest</span><a class="card-link" href="#"><div class="t-label">Set #41</div><div class="ld-box-name">Maple 2–1 Zest</div></a></div>
+      <div class="inv-spec" style="justify-items: stretch"><span class="inv-cap">card-link · hover</span><a class="card-link" href="#" style="border-color: var(--color-outline-hover)"><div class="t-label">Set #41</div><div class="ld-box-name">Maple 2–1 Zest</div></a></div>
+      <div class="inv-spec" style="justify-items: stretch"><span class="inv-cap">card-link · focus</span><a class="card-link" href="#" style="outline: var(--focus-ring); outline-offset: 3px"><div class="t-label">Set #41</div><div class="ld-box-name">Maple 2–1 Zest</div></a></div>
+    </div>
+  </section>
+
+  <section id="tables">
+    <h2>Tables</h2>
+    <div class="ld-panel ld">
+      <div class="ld-scroll">
+        <table class="ld-table">
+          <thead><tr><th>#</th><th>Player</th><th class="r">Rating</th><th class="wide">Last 5</th><th></th></tr></thead>
+          <tbody>
+            <tr><td class="ld-rank n">1</td><td class="ld-who">Zest</td><td class="r ld-rating">1,688<span class="delta-up">+14</span></td><td class="wide"><span class="ld-pips"><i class="ld-pip w"></i><i class="ld-pip w"></i><i class="ld-pip"></i><i class="ld-pip w"></i><i class="ld-pip e"></i></span></td><td class="r"><a class="ld-go" href="#">Profile ▸</a></td></tr>
+            <tr class="me"><td class="ld-rank n">2</td><td class="ld-who">Maple</td><td class="r ld-rating">1,532<span class="delta-down">−9</span></td><td class="wide"><span class="ld-pips"><i class="ld-pip"></i><i class="ld-pip w"></i><i class="ld-pip w"></i><i class="ld-pip"></i><i class="ld-pip w"></i></span></td><td class="r"><a class="ld-go" href="#">Profile ▸</a></td></tr>
+            <tr><td class="ld-rank n">3</td><td class="ld-who">Arbour</td><td class="r ld-rating">1,490</td><td class="wide"><span class="ld-pips"><i class="ld-pip e"></i><i class="ld-pip e"></i><i class="ld-pip w"></i><i class="ld-pip"></i><i class="ld-pip"></i></span></td><td class="r"><a class="ld-go" href="#">Profile ▸</a></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section id="badges">
+    <h2>Badges and pills</h2>
+    <div class="inv-row">
+      <div class="inv-spec"><span class="inv-cap">live-pill</span><a class="live-pill" href="#"><span class="live-pill-dot" aria-hidden="true"></span>LIVE</a></div>
+      <div class="inv-spec"><span class="inv-cap">count</span><span class="inv-row"><span class="count">3</span><span class="count quiet">12</span></span></div>
+      <div class="inv-spec"><span class="inv-cap">acct-badge</span><span style="position: relative; display: inline-block; width: 28px; height: 20px"><span class="acct-badge num" style="top: 0; right: 0">3</span></span></div>
+      <div class="inv-spec"><span class="inv-cap">badge-w / badge-l</span><span class="inv-row"><span class="badge-w">W</span><span class="badge-l">L</span></span></div>
+      <div class="inv-spec"><span class="inv-cap">ld-chip</span><span class="inv-row"><span class="ld-chip">Unverified</span><span class="ld-chip ok">Verified</span><span class="ld-chip ld-err" style="margin: 0">Code taken</span></span></div>
+      <div class="inv-spec"><span class="inv-cap">status</span><span class="inv-row"><span class="status">Complete</span><span class="status running">In progress</span><span class="status signup">Sign-ups open</span></span></div>
+      <div class="inv-spec"><span class="inv-cap">delta</span><span class="inv-row"><span class="delta-up">+14</span><span class="delta-down">−9</span></span></div>
+    </div>
+  </section>
+
+  <section id="notices">
+    <h2>Notices and states</h2>
+    <div class="inv-grid" style="grid-template-columns: repeat(auto-fill, minmax(240px, 1fr))">
+      <div class="inv-spec"><span class="inv-cap">notice · info</span><p class="notice" style="margin: 0">Unverified games · 2</p></div>
+      <div class="inv-spec"><span class="inv-cap">notice · error</span><p class="notice error" style="margin: 0">Error 404</p></div>
+      <div class="inv-spec"><span class="inv-cap">notice · warn</span><p class="notice warn" style="margin: 0">Unverified games · 2</p></div>
+    </div>
+    <h3>Empty</h3>
+    <div class="empty" style="max-width: 36rem">
+      <svg class="empty-mark" viewBox="0 0 32 32" aria-hidden="true"><use href="#i-mark"/></svg>
+      <span class="t-label">Latest sets</span>
+      <span class="ld-num">0</span>
+    </div>
+    <h3>Loading</h3>
+    <div class="inv-contain">
+      <main aria-busy="true" class="ld" style="display: grid; gap: var(--sp-3)">
+        <span class="skeleton line" style="width: 30%"></span>
+        <span class="skeleton big"></span>
+        <span class="skeleton"></span>
+        <span class="skeleton"></span>
+      </main>
+    </div>
+  </section>
+</div>
+
+<script>
+// Swatches, spacing and radii from the live tokens; contrast computed from the computed colours.
+(function () {
+  const css = getComputedStyle(document.documentElement);
+  const tok = (n) => css.getPropertyValue(n).trim();
+  const roles = ["surface", "surface-raised", "surface-sunk", "surface-hover", "text", "text-muted", "text-subtle",
+    "accent", "on-accent", "accent-face", "danger", "live", "on-live", "success", "rule", "rule-soft", "outline",
+    "outline-strong", "outline-input", "outline-hover", "focus", "discord"];
+  const probe = document.createElement("i");
+  document.body.append(probe);
+  const rgb = (v) => { probe.style.color = v; return getComputedStyle(probe).color.match(/[\d.]+/g).slice(0, 3).map(Number); };
+  const hex = (c) => "#" + c.map((x) => x.toString(16).padStart(2, "0")).join("");
+  const lum = (c) => { const l = c.map((x) => { x /= 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; }); return 0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2]; };
+  const ratio = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+  const mk = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+  const sw = document.getElementById("swatches");
+  for (const r of roles) {
+    const v = "var(--color-" + r + ")";
+    const box = mk("div", "inv-spec");
+    const chip = mk("div", "inv-sw"); chip.style.background = v;
+    box.append(chip, mk("span", "inv-cap", r), mk("span", "inv-val", hex(rgb(v))));
+    sw.append(box);
+  }
+  const tb = document.querySelector("#contrast tbody");
+  for (const r of ["text", "text-muted", "text-subtle", "accent", "danger", "success"]) {
+    const tr = mk("tr");
+    tr.append(mk("td", "inv-cap", r));
+    for (const bg of ["surface", "surface-raised", "surface-hover"]) {
+      const n = ratio(rgb("var(--color-" + r + ")"), rgb("var(--color-" + bg + ")"));
+      const td = mk("td");
+      td.style.background = "var(--color-" + bg + ")";
+      const s = mk("span", null, "Aa " + n.toFixed(2) + (n >= 4.5 ? " AA" : " ✕"));
+      s.style.color = "var(--color-" + r + ")";
+      s.style.fontFamily = "var(--f-mono)";
+      td.append(s);
+      tr.append(td);
+    }
+    tb.append(tr);
+  }
+  for (const [fg, bg] of [["on-accent", "accent"], ["on-live", "live"], ["on-live", "discord"], ["text", "accent-face"]]) {
+    const tr = mk("tr");
+    tr.append(mk("td", "inv-cap", fg + " on " + bg));
+    const td = mk("td");
+    td.colSpan = 3;
+    const n = ratio(rgb("var(--color-" + fg + ")"), rgb("var(--color-" + bg + ")"));
+    const s = mk("span", null, "Aa " + n.toFixed(2) + (n >= 4.5 ? " AA" : " ✕"));
+    Object.assign(s.style, { color: "var(--color-" + fg + ")", background: "var(--color-" + bg + ")", padding: "2px 8px", borderRadius: "4px", fontFamily: "var(--f-mono)" });
+    td.append(s);
+    tr.append(td);
+    tb.append(tr);
+  }
+  probe.remove();
+  const sp = document.getElementById("space");
+  for (let i = 1; i <= 7; i++) {
+    const box = mk("div", "inv-spec");
+    const bar = mk("div", "inv-bar"); bar.style.width = "var(--sp-" + i + ")";
+    box.append(bar, mk("span", "inv-cap", "sp-" + i), mk("span", "inv-val", tok("--sp-" + i)));
+    sp.append(box);
+  }
+  const rd = document.getElementById("radii");
+  for (const r of ["xs", "sm", "md", "lg", "xl", "full"]) {
+    const box = mk("div", "inv-spec");
+    const sq = mk("div", "inv-rad"); sq.style.borderRadius = "var(--radius-" + r + ")";
+    box.append(sq, mk("span", "inv-cap", "radius-" + r), mk("span", "inv-val", tok("--radius-" + r)));
+    rd.append(box);
+  }
+})();
+</script>
+</body>
+</html>
