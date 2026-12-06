@@ -55,6 +55,7 @@ pub fn router() -> Router<AppState> {
         .route("/l/{*rest}", get(links::twin))
         .route("/assets/stats_engine.wasm", get(view::stats_engine_wasm).layer(wasm_compression()))
         .route("/v1/stream", get(stream::stream))
+        .route("/v1/stream/live", get(stream::live))
         .route("/v1/players", post(players::register))
         .route("/v1/players/slippi", post(players::set_slippi_code))
         .route("/v1/events", get(events::list))

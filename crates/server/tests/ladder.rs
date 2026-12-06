@@ -74,6 +74,8 @@ async fn hook(app: &TestApp, path: &str, key: &str, body: &Value) -> reqwest::Re
 async fn sign_in(app: &TestApp, sub: &str, discord: &str) -> i64 {
     let me: Value = app.web(&TestWeb::player(sub)).get("/ladder/api/me").await.json().await.unwrap();
     let id = me["account_id"].as_i64().unwrap();
+    // The top bar's account menu draws its avatar's letter from the name.
+    assert_eq!(me["name"], format!("player {id}"));
     let res = hook(
         app,
         "/hooks/zitadel/token",

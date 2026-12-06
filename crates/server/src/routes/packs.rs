@@ -166,19 +166,20 @@ pub fn relevant(packs: &[Pack], path: &str, now: i64) -> Option<i64> {
 }
 
 /// `GET /ladder/api/packs/prompt?path=`: `{"id", "kind"}` of the unopened pack that belongs to
-/// the page at `path` ([`relevant`]), else `{"id": null}` (also for a visitor signed out).
+/// the page at `path` ([`relevant`]), else `{"id": null}` (also for a visitor signed out), and
+/// `unopened`: how many unopened packs the player holds (the top bar's badge; 0 signed out).
 async fn prompt(
     State(state): State<AppState>,
     Query(q): Query<PromptQuery>,
     user: Result<WebUser, ApiError>,
 ) -> Result<Response, ApiError> {
     cfg(&state)?;
-    let Ok(user) = user else { return Ok(private(Json(json!({"id": null})))) };
+    let Ok(user) = user else { return Ok(private(Json(json!({"id": null, "unopened": 0})))) };
     let mut conn = state.db.acquire().await?;
     let all = packs::unopened(&mut conn, user.account_id).await?;
     let id = relevant(&all, q.path.as_deref().unwrap_or("/"), now_unix());
     let kind = id.and_then(|id| all.iter().find(|p| p.id == id)).map(|p| p.kind);
-    Ok(private(Json(json!({"id": id, "kind": kind}))))
+    Ok(private(Json(json!({"id": id, "kind": kind, "unopened": all.len()}))))
 }
 
 /// `POST /ladder/api/packs/{id}/open`: opens the signed-in player's pack (idempotent: a second

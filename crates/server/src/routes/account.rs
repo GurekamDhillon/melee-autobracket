@@ -1,7 +1,9 @@
-//! The signed-in account's settings: `GET`/`POST /account/api/settings`.
+//! The signed-in account's settings: `GET`/`POST /account/api/settings`, and the page that
+//! edits them (`/account`, the top bar's Settings). Without `[identity]`: 404.
 
 use axum::extract::State;
 use axum::http::StatusCode;
+use axum::response::Response;
 use axum::routing::get;
 use axum::{Json, Router};
 use serde::Deserialize;
@@ -12,7 +14,17 @@ use crate::routes::ApiError;
 use crate::state::AppState;
 
 pub fn router() -> Router<AppState> {
-    Router::new().route("/account/api/settings", get(settings).post(set_settings))
+    Router::new()
+        .route("/account", get(page))
+        .route("/account/api/settings", get(settings).post(set_settings))
+}
+
+/// `GET /account`: the settings page; 404 on a server without sign-in.
+async fn page(State(state): State<AppState>) -> Result<Response, ApiError> {
+    if state.cfg.identity.is_none() {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "no such route"));
+    }
+    Ok(crate::routes::view::page("account"))
 }
 
 /// `recaps_public`: whether the account's set recaps are public (the default). Off hides them

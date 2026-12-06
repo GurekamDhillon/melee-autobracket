@@ -319,7 +319,11 @@ async fn pack_routes_prompt_open_and_collect() {
     assert_eq!(json(me.get(&prompt("/events/2")).await).await["id"], serde_json::Value::Null);
     let anon = reqwest::get(format!("{}{}", app.url, prompt("/events/1"))).await.unwrap();
     assert_eq!(anon.status(), 200);
-    assert_eq!(json(anon).await["id"], serde_json::Value::Null);
+    let anon = json(anon).await;
+    assert_eq!(anon["id"], serde_json::Value::Null);
+    // The top bar's badge: the unopened count on any page, 0 signed out.
+    assert_eq!(anon["unopened"], 0);
+    assert_eq!(json(me.get(&prompt("/ladder")).await).await["unopened"], 1);
     let listed = json(me.get("/ladder/api/packs").await).await;
     assert_eq!(listed["packs"][0]["kind"], "event");
     assert_eq!(listed["packs"][0]["event"]["name"], "Cup");

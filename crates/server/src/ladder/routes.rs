@@ -598,10 +598,14 @@ async fn me(State(state): State<AppState>, user: Result<WebUser, ApiError>) -> R
             .bind(user.account_id)
             .fetch_optional(&mut *conn)
             .await?;
+    // The top bar's account menu draws its avatar from this (the first letter on a disc:
+    // Discord's CDN is not an image source the site's policy allows).
+    let name = display_name(&mut conn, user.account_id).await?;
     drop(conn);
     let status = queue::status(&state, user.account_id, now_unix()).await?;
     let body = Json(json!({
         "account_id": user.account_id,
+        "name": name,
         "member": member,
         "code": link.as_ref().map(|l| l.0.clone()),
         "verified": link.as_ref().is_some_and(|l| l.1.is_some()),
