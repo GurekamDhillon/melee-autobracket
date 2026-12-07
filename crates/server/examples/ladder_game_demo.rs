@@ -11,6 +11,12 @@
 //!   redirect) or `refresh_token`; answers a native-app JWT as access and ID token (10 min) and a rotated refresh token.
 //! - `GET /demo-game/opponent`: a stock Slippi player (`BBBB#002`, linked on the web) joins the queue.
 //! - `GET /demo-game/state`: the queue, sets, links, install keys, games and uploads, for the test log.
+//! - `GET /demo-game/bracket?code=1&stocks=4&name=Weekly%2012`: a two-player bracket event, the game's account
+//!   against the stock player, started (src/ladder/bracket.rs makes the set the game sees). `code=0`: the opponent has
+//!   no linked code yet (the game cannot connect, the ladder queue refuses `in_bracket`). `stocks`: the event's stocks
+//!   (anything but 4 is a ruleset Slippi Direct cannot play). Answers `{event_id}`.
+//! - `GET /demo-game/bracket-score?a=1&b=0`: the newest bracket set's counted games, as if played (side a = the game).
+//! - `GET /demo-game/bracket-done`: the newest bracket set's event awarded to the game's account (the set is over).
 //!
 //! Every account, token and code is made up; everything lives in a temporary directory that goes with the process.
 
@@ -35,6 +41,9 @@ use sha2::{Digest, Sha256};
 const GAME_SUB: &str = "game-player-1";
 const OPPONENT_SUB: &str = "stock-player-2";
 const OPPONENT_CODE: &str = "BBBB#002";
+/// The game's account's code when a bracket is made (`/demo-game/bracket`).
+const GAME_CODE: &str = "MAPL#001";
+
 
 #[derive(Clone)]
 struct Idp {
@@ -163,6 +172,149 @@ async fn opponent(State(idp): State<Idp>) -> Result<Json<Value>, (StatusCode, St
     Ok(Json(json!({ "account_id": id, "code": OPPONENT_CODE })))
 }
 
+#[derive(Deserialize)]
+struct BracketReq {
+    #[serde(default = "one")]
+    code: u8,
+    #[serde(default = "four")]
+    stocks: u8,
+    name: Option<String>,
+}
+
+fn one() -> u8 {
+    1
+}
+
+fn four() -> u8 {
+    4
+}
+
+async fn upsert_account(db: &sqlx::SqlitePool, sub: &str, now: i64) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(
+        "INSERT INTO accounts (sub, created_at, last_seen_at) VALUES (?, ?, ?)
+         ON CONFLICT (sub) DO UPDATE SET last_seen_at = excluded.last_seen_at RETURNING id",
+    )
+    .bind(sub)
+    .bind(now)
+    .bind(now)
+    .fetch_one(db)
+    .await
+}
+
+/// A bracket event between the game's account (seed 0) and the stock player, started.
+async fn bracket(State(idp): State<Idp>, Query(q): Query<BracketReq>) -> Result<Json<Value>, (StatusCode, String)> {
+    let e = |e: sqlx::Error| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+    let now = now_unix();
+    let db = &idp.state.db;
+    let me = upsert_account(db, GAME_SUB, now).await.map_err(e)?;
+    let opp = upsert_account(db, OPPONENT_SUB, now).await.map_err(e)?;
+    sqlx::query("INSERT OR IGNORE INTO ladder_links (account_id, code, linked_at) VALUES (?, ?, ?)")
+        .bind(me)
+        .bind(GAME_CODE)
+        .bind(now)
+        .execute(db)
+        .await
+        .map_err(e)?;
+    if q.code == 1 {
+        sqlx::query("INSERT OR IGNORE INTO ladder_links (account_id, code, linked_at) VALUES (?, ?, ?)")
+            .bind(opp)
+            .bind(OPPONENT_CODE)
+            .bind(now)
+            .execute(db)
+            .await
+            .map_err(e)?;
+    } else {
+        sqlx::query("DELETE FROM ladder_links WHERE account_id = ?").bind(opp).execute(db).await.map_err(e)?;
+    }
+    for (acc, key, tag) in [(me, "demo-game-player", "Maple"), (opp, "demo-stock-player", "Zest")] {
+        sqlx::query("INSERT OR IGNORE INTO players (key, tag, created_at, account_id) VALUES (?, ?, ?, ?)")
+            .bind(key)
+            .bind(tag)
+            .bind(now)
+            .bind(acc)
+            .execute(db)
+            .await
+            .map_err(e)?;
+    }
+    let ruleset = proto::Ruleset { stocks: q.stocks, ..proto::Ruleset::default() };
+    let event: i64 = sqlx::query_scalar(
+        "INSERT INTO events (name, format, ruleset_json, state, created_at) VALUES (?, 'single_elim', ?, 'signup', ?)
+         RETURNING id",
+    )
+    .bind(q.name.as_deref().unwrap_or("Weekly 12"))
+    .bind(serde_json::to_string(&ruleset).unwrap_or_default())
+    .bind(now)
+    .fetch_one(db)
+    .await
+    .map_err(e)?;
+    for (seed, key) in ["demo-game-player", "demo-stock-player"].into_iter().enumerate() {
+        sqlx::query("INSERT INTO entrants (event_id, player_key, seed, engine_build) VALUES (?, ?, ?, 'web')")
+            .bind(event)
+            .bind(key)
+            .bind(seed as i64)
+            .execute(db)
+            .await
+            .map_err(e)?;
+    }
+    autobracket_server::lifecycle::start_event(&idp.state, event)
+        .await
+        .map_err(|x| (StatusCode::INTERNAL_SERVER_ERROR, x.to_string()))?;
+    let mut tx = db.begin().await.map_err(e)?;
+    autobracket_server::ladder::bracket::sync(&mut tx, now).await.map_err(e)?;
+    tx.commit().await.map_err(e)?;
+    println!("bracket event {event} started (opponent code: {}, stocks {})", q.code == 1, q.stocks);
+    Ok(Json(json!({ "event_id": event })))
+}
+
+#[derive(Deserialize)]
+struct ScoreReq {
+    a: u8,
+    b: u8,
+}
+
+/// The newest bracket set's counted games, as if played.
+async fn bracket_score(State(idp): State<Idp>, Query(q): Query<ScoreReq>) -> Result<Json<Value>, (StatusCode, String)> {
+    let e = |e: sqlx::Error| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+    let db = &idp.state.db;
+    let set: i64 = sqlx::query_scalar("SELECT id FROM ladder_sets WHERE event_id IS NOT NULL ORDER BY id DESC LIMIT 1")
+        .fetch_one(db)
+        .await
+        .map_err(e)?;
+    let now = now_unix();
+    let sides = std::iter::repeat_n(0, usize::from(q.a)).chain(std::iter::repeat_n(1, usize::from(q.b)));
+    for (n, side) in sides.enumerate() {
+        sqlx::query(
+            "INSERT INTO ladder_games (set_id, game_key, state, first_seen_at, stage, char_a, char_b, winner_side,
+                 last_frame, client, replay_sha256)
+             VALUES (?, ?, 'counted', ?, 31, 20, 2, ?, 4000, 'demo', '')",
+        )
+        .bind(set)
+        .bind(format!("demo:{now}:{n}"))
+        .bind(now + n as i64)
+        .bind(side)
+        .execute(db)
+        .await
+        .map_err(e)?;
+    }
+    println!("bracket set {set}: {}-{} counted", q.a, q.b);
+    Ok(Json(json!({ "set_id": set })))
+}
+
+/// The newest bracket set awarded to the game's account (slot 0).
+async fn bracket_done(State(idp): State<Idp>) -> Result<Json<Value>, (StatusCode, String)> {
+    let e = |e: sqlx::Error| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+    let (event, set): (i64, i64) =
+        sqlx::query_as("SELECT event_id, bracket_set FROM ladder_sets WHERE event_id IS NOT NULL ORDER BY id DESC LIMIT 1")
+            .fetch_one(&idp.state.db)
+            .await
+            .map_err(e)?;
+    autobracket_server::lifecycle::award_set(&idp.state, event, u32::try_from(set).unwrap_or(0), 0)
+        .await
+        .map_err(|x| (StatusCode::INTERNAL_SERVER_ERROR, x.to_string()))?;
+    println!("bracket set {event}/{set} awarded");
+    Ok(Json(json!({ "event_id": event })))
+}
+
 async fn demo_state(State(idp): State<Idp>) -> Result<Json<Value>, (StatusCode, String)> {
     let e = |e: sqlx::Error| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
     let db = &idp.state.db;
@@ -212,6 +364,9 @@ async fn main() {
                 .route("/oauth/v2/token", post(token))
                 .route("/demo-game/opponent", get(opponent))
                 .route("/demo-game/state", get(demo_state))
+                .route("/demo-game/bracket", get(bracket))
+                .route("/demo-game/bracket-score", get(bracket_score))
+                .route("/demo-game/bracket-done", get(bracket_done))
                 .with_state(idp)
                 .merge(router)
         },
