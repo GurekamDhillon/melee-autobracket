@@ -1,10 +1,12 @@
 //! The live relay's routes (docs/design/live-relay.md): the host's signed ingest WebSocket, the
 //! public viewer WebSocket and the public listing. Display only; nothing here touches results.
 
+use std::net::SocketAddr;
 use std::time::Duration;
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{FromRequestParts, Path, Query, Request, State};
+use axum::extract::{ConnectInfo, FromRequestParts, Path, Query, Request, State};
+use axum::http::HeaderMap;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -15,7 +17,7 @@ use tokio::sync::broadcast::error::RecvError;
 
 use super::ApiError;
 use crate::db::now_unix;
-use crate::live::{Ingest, LiveInfo, MAX_MESSAGE_BYTES};
+use crate::live::{Ingest, LiveInfo, MAX_MESSAGE_BYTES, MAX_VIEWER_MESSAGE_BYTES};
 use crate::state::AppState;
 
 /// An ingest connection with nothing for this long is closed (keepalives come every 2 s).
@@ -90,10 +92,13 @@ async fn run_ingest(
 /// `GET /v1/live/{event}/{set}`: a viewer's WebSocket (public). The server sends the current
 /// game's head and recent messages, then every message as it arrives, as the ingest's JSON
 /// objects (`start_game`, `game_event` with base64 `payload`, `end_game`), each with `game_no`.
-/// It reads nothing from the viewer but close frames.
+/// It reads nothing from the viewer but close frames (messages over 1 KiB end the connection),
+/// and one client address gets at most [`crate::live::MAX_VIEWERS_PER_IP`] places per set.
 pub async fn watch(
     State(state): State<AppState>,
     Path((event, set)): Path<(i64, i64)>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
     if !state.cfg.live_relay {
@@ -103,10 +108,15 @@ pub async fn watch(
         .live
         .get(event, set)
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "this set is not live"))?;
+    let ip = crate::net::rate_key(crate::net::client_ip(peer.ip(), &headers, &state.trusted));
     let viewer = live
-        .watch()
+        .watch(ip)
         .ok_or_else(|| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "too many viewers"))?;
-    Ok(ws.on_upgrade(move |socket| run_viewer(socket, viewer)).into_response())
+    Ok(ws
+        .max_message_size(MAX_VIEWER_MESSAGE_BYTES)
+        .max_frame_size(MAX_VIEWER_MESSAGE_BYTES)
+        .on_upgrade(move |socket| run_viewer(socket, viewer))
+        .into_response())
 }
 
 async fn run_viewer(socket: WebSocket, mut viewer: crate::live::Viewer) {

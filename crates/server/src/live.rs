@@ -6,6 +6,7 @@
 //! gone on a restart, which costs viewers a few seconds of picture and nothing else.
 
 use std::collections::{HashMap, VecDeque};
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
@@ -23,6 +24,10 @@ const MAX_HEAD_BYTES: usize = 1024 * 1024;
 const VIEWER_BUFFER: usize = 1024;
 /// Most viewers of one set at once.
 pub const MAX_VIEWERS_PER_SET: usize = 64;
+/// Most viewers of one set from one client address (an IPv6 /64 counts as one).
+pub const MAX_VIEWERS_PER_IP: usize = 4;
+/// Largest message a viewer may send (it sends nothing but close frames).
+pub const MAX_VIEWER_MESSAGE_BYTES: usize = 1024;
 
 /// Slippi's Frame Start event: the first event of every frame, so the end of a game's head.
 const FRAME_START: u8 = 0x3A;
@@ -48,6 +53,8 @@ struct SetInner {
     /// Bumped by each ingest connection; an older connection that sees a newer value stops.
     generation: u64,
     viewers: usize,
+    /// Viewers per client address ([`crate::net::rate_key`]).
+    per_ip: HashMap<IpAddr, usize>,
 }
 
 struct Game {
@@ -259,13 +266,15 @@ impl LiveSet {
 
     /// A viewer joins: what to send first (the game's head and its recent messages), and the
     /// channel of everything after, subscribed under the same lock so nothing falls between.
-    /// `None` when the set already has [`MAX_VIEWERS_PER_SET`] viewers.
-    pub fn watch(self: &Arc<Self>) -> Option<Viewer> {
+    /// `None` when the set already has [`MAX_VIEWERS_PER_SET`] viewers, or `ip` (the client's
+    /// [`crate::net::rate_key`]) already has [`MAX_VIEWERS_PER_IP`].
+    pub fn watch(self: &Arc<Self>, ip: IpAddr) -> Option<Viewer> {
         let mut inner = self.lock();
-        if inner.viewers >= MAX_VIEWERS_PER_SET {
+        if inner.viewers >= MAX_VIEWERS_PER_SET || inner.per_ip.get(&ip).copied().unwrap_or(0) >= MAX_VIEWERS_PER_IP {
             return None;
         }
         inner.viewers += 1;
+        *inner.per_ip.entry(ip).or_default() += 1;
         let backlog = inner
             .game
             .as_ref()
@@ -275,6 +284,7 @@ impl LiveSet {
             backlog,
             rx: self.tx.subscribe(),
             set: self.clone(),
+            ip,
         })
     }
 }
@@ -284,11 +294,18 @@ pub struct Viewer {
     pub backlog: Vec<Arc<str>>,
     pub rx: broadcast::Receiver<Arc<str>>,
     set: Arc<LiveSet>,
+    ip: IpAddr,
 }
 
 impl Drop for Viewer {
     fn drop(&mut self) {
         let mut inner = self.set.lock();
         inner.viewers = inner.viewers.saturating_sub(1);
+        if let Some(n) = inner.per_ip.get_mut(&self.ip) {
+            *n -= 1;
+            if *n == 0 {
+                inner.per_ip.remove(&self.ip);
+            }
+        }
     }
 }

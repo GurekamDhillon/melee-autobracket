@@ -171,3 +171,45 @@ async fn relay_off() {
     let path = format!("/v1/sets/{event}/0/games/1/live");
     assert_eq!(ingest(&app, &host, &path).await.err(), Some(404));
 }
+
+/// Security audit L4: one client address gets at most four viewer places per set, a place is
+/// freed when its socket closes, and a viewer message over 1 KiB ends the connection.
+#[tokio::test]
+async fn viewers_are_capped_per_address_and_may_not_send_big_messages() {
+    let (app, host, _guest, event) = setup().await;
+    let path = format!("/v1/sets/{event}/0/games/1/live");
+    let mut a = ingest(&app, &host, &path).await.unwrap();
+    send(&mut a, json!({"type": "connect_request", "cursor": 0, "version": 1})).await;
+    assert_eq!(recv(&mut a).await, json!({"type": "connect_reply", "cursor": 0}));
+    send(&mut a, json!({"type": "start_game", "cursor": 0, "next_cursor": 1})).await;
+    wait_messages(&app, event, 1).await;
+    let url = ws_url(&app, &format!("/v1/live/{event}/0"));
+    let mut open = Vec::new();
+    for _ in 0..autobracket_server::live::MAX_VIEWERS_PER_IP {
+        open.push(tokio_tungstenite::connect_async(&url).await.unwrap().0);
+    }
+    let r = tokio_tungstenite::connect_async(&url).await;
+    assert!(matches!(r, Err(tokio_tungstenite::tungstenite::Error::Http(r)) if r.status() == 503));
+    // A viewer sending a big message is closed, and its place freed.
+    let mut big = open.pop().unwrap();
+    big.send(Message::Text("x".repeat(4096).into())).await.unwrap();
+    let ended = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match big.next().await {
+                None | Some(Err(_)) | Some(Ok(Message::Close(_))) => return,
+                Some(Ok(_)) => {}
+            }
+        }
+    })
+    .await;
+    assert!(ended.is_ok(), "the big message closed the viewer");
+    let mut again = None;
+    for _ in 0..100 {
+        if let Ok((ws, _)) = tokio_tungstenite::connect_async(&url).await {
+            again = Some(ws);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(again.is_some(), "the freed place can be taken again");
+}
