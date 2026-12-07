@@ -135,7 +135,9 @@ impl Jwks {
         }
         let header = jsonwebtoken::decode_header(jwt).map_err(|_| TokenError::Invalid)?;
         let kid = header.kid.ok_or(TokenError::Invalid)?;
-        let key = self.key(cfg, &kid).await?;
+        let key = self.key(cfg, &kid).await.inspect_err(|_| {
+            tracing::warn!(alg = ?header.alg, kid = %kid, "token key not found");
+        })?;
         check_token(&key, cfg, jwt, now, audience)
     }
 
@@ -348,7 +350,10 @@ fn check_token(
     // `exp` is checked below against `now`, not the library's own clock reading.
     validation.validate_exp = false;
     let data = jsonwebtoken::decode::<Claims>(jwt, &key.key, &validation)
-        .map_err(|_| TokenError::Invalid)?;
+        .map_err(|e| {
+            tracing::warn!(kind = ?e.kind(), audience, "token check failed");
+            TokenError::Invalid
+        })?;
     let claims = data.claims;
     if claims.exp.saturating_add(EXP_LEEWAY_SECS) < now {
         return Err(TokenError::Invalid);
