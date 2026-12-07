@@ -577,3 +577,231 @@ async fn a_tick_racing_a_move_makes_one_move() {
     let _ = mv.await.unwrap();
     assert_eq!(move_count(&app, id).await, before + 1);
 }
+
+// ---- S6: the checks after each game; Keep ----
+
+mod uploads {
+    use super::*;
+    use autobracket_server::ladder::upload::message;
+    use ed25519_dalek::{Signer, SigningKey};
+    use replay::testkit::SlpBuilder;
+    use replay::PlayerKind;
+    use sha2::{Digest, Sha256};
+
+    /// Game `n` between TEST#001 (port 1, side a, playing `ca`) and TEST#002 (port 2, side b,
+    /// playing `cb`) on `stage`, won by the player on port `winner`.
+    pub fn game(n: u32, winner: u8, stage: u16, ca: u8, cb: u8) -> Vec<u8> {
+        let (s1, s2) = if winner == 1 { (2, 0) } else { (0, 3) };
+        SlpBuilder::new()
+            .stage(stage)
+            .player(1, ca, PlayerKind::Human)
+            .player(2, cb, PlayerKind::Human)
+            .online(1, "Tester One", "TEST#001", "uid-1")
+            .online(2, "Tester Two", "TEST#002", "uid-2")
+            .match_id("mode.direct-7", n)
+            .seed(n)
+            .frame(-123, 1, 4, 0.0)
+            .frame(-123, 2, 4, 0.0)
+            .frame(4000, 1, s1, 40.0)
+            .frame(4000, 2, s2, 90.0)
+            .end(2, None)
+            .build()
+    }
+
+    pub async fn register(app: &TestApp, sub: &str, key: &SigningKey) -> i64 {
+        let r = call(
+            app,
+            sub,
+            Method::POST,
+            "/ladder/api/keys",
+            Some(json!({"public_key": hex::encode(key.verifying_key().to_bytes()), "label": "test"})),
+        )
+        .await;
+        assert_eq!(r.status(), 200);
+        r.json::<Value>().await.unwrap()["id"].as_i64().unwrap()
+    }
+
+    /// One signed upload, as the game's client sends it.
+    pub async fn upload(app: &TestApp, sub: &str, key: &SigningKey, key_id: i64, set: i64, game_no: i64, body: Vec<u8>, end: &str) -> (u16, Value) {
+        let (opp_uid, opp_code) = if sub == "sub-1" { ("uid-2", "TEST#002") } else { ("uid-1", "TEST#001") };
+        let time = now_unix();
+        let nonce = format!("n{:016x}{:08x}{}", rand::random::<u64>(), game_no, sub.len());
+        let sha = hex::encode(Sha256::digest(&body));
+        let m = message(&sha, set, game_no, time, &nonce, opp_uid, opp_code, end);
+        let sig = hex::encode(key.sign(m.as_bytes()).to_bytes());
+        let r = reqwest::Client::new()
+            .post(format!("{}/ladder/api/games", app.url))
+            .header("authorization", bearer(app, sub))
+            .header("x-ladder-key", key_id.to_string())
+            .header("x-ladder-set", set.to_string())
+            .header("x-ladder-game", game_no.to_string())
+            .header("x-ladder-time", time.to_string())
+            .header("x-ladder-nonce", nonce)
+            .header("x-ladder-opponent-uid", opp_uid)
+            .header("x-ladder-opponent-code", opp_code)
+            .header("x-ladder-end", end)
+            .header("x-ladder-signature", sig)
+            .body(body)
+            .send()
+            .await
+            .unwrap();
+        let status = r.status().as_u16();
+        (status, r.json().await.unwrap_or(Value::Null))
+    }
+
+    /// Both players' clients and keys.
+    pub struct Pair {
+        pub k1: SigningKey,
+        pub k2: SigningKey,
+        pub id1: i64,
+        pub id2: i64,
+    }
+
+    pub async fn pair(app: &TestApp) -> Pair {
+        let (k1, k2) = (SigningKey::from_bytes(&[1; 32]), SigningKey::from_bytes(&[2; 32]));
+        let (id1, id2) = (register(app, "sub-1", &k1).await, register(app, "sub-2", &k2).await);
+        Pair { k1, k2, id1, id2 }
+    }
+
+    impl Pair {
+        /// Both upload game `n` (`end` "game", or "desync"); answers the game's state.
+        pub async fn both(&self, app: &TestApp, set: i64, n: i64, body: Vec<u8>, end: &str) -> String {
+            let (c, _) = upload(app, "sub-1", &self.k1, self.id1, set, n, body.clone(), end).await;
+            assert_eq!(c, 200);
+            let (c, r) = upload(app, "sub-2", &self.k2, self.id2, set, n, body, end).await;
+            assert_eq!(c, 200, "{r}");
+            r["state"].as_str().unwrap_or_default().to_string()
+        }
+    }
+}
+
+/// Runs game `game`'s procedure to its end by hand: declares `chars` (side a, side b) when asked,
+/// strikes and bans the first open stage, picks the first open stage. Answers the chosen stage.
+async fn run_procedure(app: &TestApp, id: i64, chars: [i32; 2]) -> u16 {
+    use bracket::procedure::{CharCell, StageCell, StepKind};
+    loop {
+        let st = loaded(app, id).await.state().unwrap();
+        let Some(step) = st.step else {
+            return st.chosen_stage.unwrap();
+        };
+        let open = st.stages.iter().find(|s| s.cell == StageCell::Open).map(|s| i32::from(s.id));
+        match step.kind {
+            StepKind::Character => {
+                let slot = step.slot.unwrap_or_else(|| if st.chars[0] == CharCell::Waiting { 0 } else { 1 });
+                play(app, id, slot, MvKind::Character, chars[usize::from(slot)]).await;
+            }
+            StepKind::Strike => play(app, id, step.slot.unwrap(), MvKind::Strike, open.unwrap()).await,
+            StepKind::Ban => play(app, id, step.slot.unwrap(), MvKind::Ban, open.unwrap()).await,
+            StepKind::Pick => play(app, id, step.slot.unwrap(), MvKind::Pick, open.unwrap()).await,
+            k => panic!("unexpected step {k:?}"),
+        }
+    }
+}
+
+async fn games(app: &TestApp, id: i64) -> Vec<(String, Option<String>, Option<i64>)> {
+    sqlx::query_as("SELECT state, reason, proc_game FROM ladder_games WHERE set_id = ? ORDER BY id")
+        .bind(id)
+        .fetch_all(&app.state.db)
+        .await
+        .unwrap()
+}
+
+async fn review_items(app: &TestApp, event: i64) -> Vec<String> {
+    sqlx::query_scalar("SELECT reason FROM queue WHERE event_id = ? ORDER BY id")
+        .bind(event)
+        .fetch_all(&app.state.db)
+        .await
+        .unwrap()
+}
+
+/// The right stage counts and the next game's procedure begins; a game on another stage is
+/// excluded; a Keep by one side does nothing, by both counts it.
+#[tokio::test]
+async fn right_stage_counts_wrong_stage_needs_both_keeps() {
+    let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(ladder_cfg())).await;
+    let (event, id) = ready_set(&app).await;
+    let p = uploads::pair(&app).await;
+    let chosen = run_procedure(&app, id, [20, 2]).await;
+    let (_, v) = get_state(&app, "sub-1", id, "", None).await;
+    assert_eq!((&v["phase"], &v["chosen_stage"]), (&json!("ready"), &json!(chosen)));
+    let st = p.both(&app, id, 1, uploads::game(1, 1, chosen, 20, 2), "game").await;
+    assert_eq!(st, "counted");
+    assert_eq!(games(&app, id).await[0].2, Some(1));
+    let l = loaded(&app, id).await;
+    assert_eq!(l.row.game, 2);
+    assert_eq!(l.facts.won_on[0], vec![chosen]);
+    // Game 2: side a won, so side b... side a bans; then side b picks; play it on another stage.
+    let chosen2 = run_procedure(&app, id, [20, 2]).await;
+    let other = [31u16, 8, 28, 32, 2, 3].into_iter().find(|s| *s != chosen2).unwrap();
+    let st = p.both(&app, id, 2, uploads::game(2, 2, other, 20, 2), "game").await;
+    assert_eq!(st, "excluded");
+    let g = games(&app, id).await;
+    assert!(g[1].1.as_deref().unwrap().starts_with("wrong_stage"), "{g:?}");
+    let (_, v) = get_state(&app, "sub-1", id, "", None).await;
+    assert_eq!(v["keep"], json!({"game": 2, "me": false, "opponent": false}));
+    assert_eq!(v["game_no"], 2);
+    // One side keeps: still excluded.
+    let r = call(&app, "sub-1", Method::POST, &format!("/ladder/api/sets/{id}/games/2/keep"), None).await;
+    assert_eq!(r.status(), 204);
+    assert_eq!(games(&app, id).await[1].0, "excluded");
+    let (_, v) = get_state(&app, "sub-2", id, "", None).await;
+    assert_eq!(v["keep"], json!({"game": 2, "me": false, "opponent": true}));
+    // The wrong game number: nothing to keep.
+    let r = call(&app, "sub-2", Method::POST, &format!("/ladder/api/sets/{id}/games/1/keep"), None).await;
+    assert_eq!(r.status(), 404);
+    // Both: it counts, the set is 1-1 and game 3's procedure begins.
+    let r = call(&app, "sub-2", Method::POST, &format!("/ladder/api/sets/{id}/games/2/keep"), None).await;
+    assert_eq!(r.status(), 204);
+    assert_eq!(games(&app, id).await[1].0, "counted");
+    let l = loaded(&app, id).await;
+    assert_eq!((l.row.game, l.row.wins), (3, [1, 1]));
+    assert!(review_items(&app, event).await.is_empty());
+}
+
+/// A second wrong stage in the set goes to the organiser's review.
+#[tokio::test]
+async fn a_second_wrong_stage_is_reviewed() {
+    let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(ladder_cfg())).await;
+    let (event, id) = ready_set(&app).await;
+    let p = uploads::pair(&app).await;
+    let chosen = run_procedure(&app, id, [20, 2]).await;
+    let other = [31u16, 8, 28, 32, 2, 3].into_iter().find(|s| *s != chosen).unwrap();
+    assert_eq!(p.both(&app, id, 1, uploads::game(1, 1, other, 20, 2), "game").await, "excluded");
+    assert!(review_items(&app, event).await.is_empty());
+    // The second one's first copy sends the set to review (its second copy is then refused: the
+    // set is no longer in play).
+    let (c, r) = uploads::upload(&app, "sub-1", &p.k1, p.id1, id, 1, uploads::game(2, 1, other, 20, 2), "game").await;
+    assert_eq!((c, r["state"].as_str()), (200, Some("excluded")), "{r}");
+    assert_eq!(review_items(&app, event).await, vec!["Disputed".to_string()]);
+}
+
+/// A fighter other than the declared one: the game counts and the set goes to review.
+#[tokio::test]
+async fn a_character_mismatch_counts_and_is_reviewed() {
+    let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(ladder_cfg())).await;
+    let (event, id) = ready_set(&app).await;
+    let p = uploads::pair(&app).await;
+    let chosen = run_procedure(&app, id, [20, 9]).await;
+    let st = p.both(&app, id, 1, uploads::game(1, 1, chosen, 20, 2), "game").await;
+    assert_eq!(st, "counted");
+    assert_eq!(review_items(&app, event).await, vec!["Character".to_string()]);
+    let g = games(&app, id).await;
+    assert!(g[0].1.as_deref().unwrap().contains("side b declared 9, played 2"), "{g:?}");
+}
+
+/// A desync is replayed on the same stage and characters: no new procedure moves.
+#[tokio::test]
+async fn a_replay_after_a_desync_needs_no_moves() {
+    let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(ladder_cfg())).await;
+    let (_, id) = ready_set(&app).await;
+    let p = uploads::pair(&app).await;
+    let chosen = run_procedure(&app, id, [20, 2]).await;
+    let before = move_count(&app, id).await;
+    assert_eq!(p.both(&app, id, 1, uploads::game(1, 1, chosen, 20, 2), "desync").await, "excluded");
+    let l = loaded(&app, id).await;
+    assert_eq!(l.row.game, 1);
+    assert!(l.state().unwrap().done, "still ready to play");
+    assert_eq!(p.both(&app, id, 1, uploads::game(2, 1, chosen, 20, 2), "game").await, "counted");
+    assert_eq!(move_count(&app, id).await, before);
+    assert_eq!(loaded(&app, id).await.row.game, 2);
+}

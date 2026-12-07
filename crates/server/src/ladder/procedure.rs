@@ -677,3 +677,186 @@ pub async fn tick_set(
     run_due(conn, secret.0.as_bytes(), id, now).await?;
     Ok(set_row(conn, id).await?.map(|r| r.rev))
 }
+
+/// A game of a set with a procedure, checked against it ([`check_game`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GameCheck {
+    /// The procedure game it was played for; None: the set has no procedure (judged as before).
+    pub proc_game: Option<u8>,
+    /// Played on another stage than the procedure chose (P05): the excluded game's reason.
+    pub wrong_stage: Option<String>,
+    /// A fighter other than the declared one (P06): the review's detail. The game counts.
+    pub character: Option<String>,
+}
+
+/// The review queue reason of a fighter other than the declared one.
+pub const CHARACTER: &str = "Character";
+
+/// Checks a game of set `id` on `stage`, with side a's and side b's fighters (external ids),
+/// against the procedure of the game now running: the stage must be the chosen one (none chosen
+/// yet is a wrong stage too), each declared fighter the one played (a game-1 declaration that
+/// timed out is not checked). Nothing for a set without a procedure.
+pub async fn check_game(
+    conn: &mut SqliteConnection,
+    id: i64,
+    stage: u16,
+    chars: [i64; 2],
+) -> Result<GameCheck, sqlx::Error> {
+    let Some(l) = load(conn, id).await? else {
+        return Ok(GameCheck::default());
+    };
+    let Ok(st) = l.state() else {
+        return Ok(GameCheck::default());
+    };
+    let mut out = GameCheck {
+        proc_game: Some(l.row.game),
+        ..GameCheck::default()
+    };
+    if st.chosen_stage != Some(stage) {
+        out.wrong_stage = Some(format!(
+            "{WRONG_STAGE}: played {stage}, chosen {}",
+            st.chosen_stage.map_or_else(|| "none".to_string(), |s| s.to_string())
+        ));
+    }
+    let off: Vec<String> = (0..2usize)
+        .filter_map(|s| {
+            let declared = st.chars[s].fighter()?;
+            (i64::from(declared) != chars[s]).then(|| {
+                format!("side {} declared {declared}, played {}", if s == 0 { "a" } else { "b" }, chars[s])
+            })
+        })
+        .collect();
+    if !off.is_empty() {
+        out.character = Some(format!("character (P06): {}", off.join("; ")));
+    }
+    Ok(out)
+}
+
+/// After a new game of set `id` (`game`, a new row) is recorded, before it is settled: stores
+/// the procedure game it was for and flags a fighter other than the declared one (sent to review
+/// by [`review_counted`] once the game counts), and sends the set to the organiser's review for a
+/// second wrong stage in the set (`Disputed`).
+pub async fn after_game(conn: &mut SqliteConnection, id: i64, game: i64, check: &GameCheck) -> Result<(), sqlx::Error> {
+    let Some(proc_game) = check.proc_game else {
+        return Ok(());
+    };
+    let (state, reason): (String, Option<String>) =
+        sqlx::query_as("SELECT state, reason FROM ladder_games WHERE id = ?")
+            .bind(game)
+            .fetch_one(&mut *conn)
+            .await?;
+    let flag = check.character.as_ref().filter(|_| state != "excluded");
+    sqlx::query("UPDATE ladder_games SET proc_game = COALESCE(proc_game, ?), proc_flag = ? WHERE id = ?")
+        .bind(i64::from(proc_game))
+        .bind(flag)
+        .bind(game)
+        .execute(&mut *conn)
+        .await?;
+    bump(conn, id).await?;
+    let wrong_stage = check
+        .wrong_stage
+        .as_ref()
+        .filter(|_| reason.as_deref().is_some_and(|r| r.starts_with(WRONG_STAGE)));
+    if let Some(ws) = wrong_stage {
+        tracing::info!(set = id, game, %ws, "procedure: a game on another stage (P05)");
+        let earlier: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM ladder_games WHERE set_id = ? AND id <> ? AND reason LIKE 'wrong_stage%'",
+        )
+        .bind(id)
+        .bind(game)
+        .fetch_one(&mut *conn)
+        .await?;
+        if earlier >= 1 {
+            super::bracket::to_review(conn, id, super::bracket::DISPUTED, "a second game on another stage than the procedure chose").await?;
+        }
+    }
+    Ok(())
+}
+
+/// Counted games of set `id` flagged with a fighter other than the declared one (P06): each goes
+/// to the organiser's review (`Character`) once, its detail kept in the game's reason. Called by
+/// ingest.rs `settle` after counting.
+pub async fn review_counted(conn: &mut SqliteConnection, id: i64) -> Result<(), sqlx::Error> {
+    let flagged: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT id, proc_flag FROM ladder_games WHERE set_id = ? AND state = 'counted' AND proc_flag IS NOT NULL",
+    )
+    .bind(id)
+    .fetch_all(&mut *conn)
+    .await?;
+    for (game, detail) in flagged {
+        sqlx::query(
+            "UPDATE ladder_games SET proc_flag = NULL,
+                 reason = CASE WHEN reason IS NULL THEN ?1 ELSE reason || '; ' || ?1 END
+             WHERE id = ?2",
+        )
+        .bind(&detail)
+        .bind(game)
+        .execute(&mut *conn)
+        .await?;
+        tracing::info!(set = id, game, %detail, "procedure: a fighter other than the declared one");
+        super::bracket::to_review(conn, id, CHARACTER, &detail).await?;
+    }
+    Ok(())
+}
+
+/// After set `id`'s games are counted (ingest.rs `settle`): when a new game counted, the next
+/// game's procedure begins now. An excluded game (a desync, a tie, a wrong stage) changes nothing:
+/// it is replayed on the same stage and characters.
+pub async fn advance(conn: &mut SqliteConnection, id: i64, counted: usize, now: i64) -> Result<(), sqlx::Error> {
+    let Some(row) = set_row(conn, id).await? else {
+        return Ok(());
+    };
+    let next = u8::try_from(counted + 1).unwrap_or(u8::MAX);
+    if row.game == 0 || next <= row.game {
+        return Ok(());
+    }
+    sqlx::query("UPDATE ladder_sets SET proc_game = ?, proc_since = ? WHERE id = ?")
+        .bind(i64::from(next))
+        .bind(row.clock(now))
+        .bind(id)
+        .execute(&mut *conn)
+        .await?;
+    bump(conn, id).await?;
+    tracing::info!(set = id, game = next, "procedure: next game");
+    Ok(())
+}
+
+/// Player `slot` keeps the wrong-stage game of procedure game `game` of set `id`; once both have,
+/// it counts (`agree`). Answers false when there is no such game to keep.
+pub async fn keep(
+    conn: &mut SqliteConnection,
+    cfg: &super::LadderConfig,
+    id: i64,
+    game: u8,
+    slot: u8,
+    now: i64,
+) -> Result<bool, sqlx::Error> {
+    let Some(row) = set_row(conn, id).await? else {
+        return Ok(false);
+    };
+    if row.state != "active" || row.game != game {
+        return Ok(false);
+    }
+    let Some((gid, _, ka, kb)) = keep_offer(conn, id, game).await? else {
+        return Ok(false);
+    };
+    let col = if slot == 0 { "keep_a" } else { "keep_b" };
+    sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE ladder_games SET {col} = 1 WHERE id = ?")))
+        .bind(gid)
+        .execute(&mut *conn)
+        .await?;
+    bump(conn, id).await?;
+    let both = if slot == 0 { kb } else { ka };
+    if both {
+        sqlx::query(
+            "UPDATE ladder_games SET state = 'pending', reason = 'wrong_stage, kept by both players (agree)'
+             WHERE id = ? AND state = 'excluded'",
+        )
+        .bind(gid)
+        .execute(&mut *conn)
+        .await?;
+        tracing::info!(set = id, game = gid, "procedure: a wrong-stage game kept by both players (agree)");
+        super::ingest::settle(conn, cfg, id, now).await?;
+    }
+    Ok(true)
+}

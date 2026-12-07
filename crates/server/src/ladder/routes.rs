@@ -39,6 +39,7 @@ pub fn router() -> Router<AppState> {
         .route("/ladder/api/sets/{id}/back", post(back))
         .route("/ladder/api/sets/{id}/procedure", get(procedure_state))
         .route("/ladder/api/sets/{id}/procedure/moves", post(procedure_move))
+        .route("/ladder/api/sets/{id}/games/{n}/keep", post(keep_game))
         .route("/ladder/api/presence", post(presence))
         .route("/ladder/api/admin/sets/{id}/resolve", post(resolve))
         .route("/ladder/api/admin/seasons", post(new_season))
@@ -1062,6 +1063,33 @@ async fn procedure_move(
         .flatten()
         .ok_or_else(|| ApiError::coded(StatusCode::BAD_REQUEST, "bad_kind", "kind must be character, strike, ban or pick"))?;
     procedure_append(&state, id, user.account_id, &headers, req.rev, req.game_no, kind, req.value).await
+}
+
+/// `POST /ladder/api/sets/{id}/games/{n}/keep`: the player keeps procedure game `n`'s game that was
+/// played on another stage than the chosen one; once both have, it counts. 204; 404 `no_keep`
+/// when there is no such game to keep.
+async fn keep_game(
+    State(state): State<AppState>,
+    LadderUser(user): LadderUser,
+    Path((id, n)): Path<(i64, u8)>,
+) -> Result<StatusCode, ApiError> {
+    let cfg = cfg(&state)?;
+    let now = now_unix();
+    let mut tx = begin_write(&state.db).await?;
+    let slot = procedure_side(&mut tx, id, user.account_id).await?;
+    super::procedure::presence(&mut tx, id, slot, None, now).await?;
+    let kept = super::procedure::keep(&mut tx, cfg, id, n, slot, now).await?;
+    tx.commit().await?;
+    if !kept {
+        return Err(ApiError::coded(StatusCode::NOT_FOUND, "no_keep", "no game of this set to keep"));
+    }
+    if let Some(rev) = {
+        let mut conn = state.db.acquire().await?;
+        super::procedure::set_row(&mut conn, id).await?.map(|r| r.rev)
+    } {
+        state.ladder.procs.publish(id, rev);
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// `DELETE /ladder/api/queue`: leave.

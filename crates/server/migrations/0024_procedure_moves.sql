@@ -31,8 +31,10 @@ ALTER TABLE ladder_sets ADD COLUMN proc_paused_total INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE ladder_sets ADD COLUMN proc_org_pause INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE ladder_sets ADD COLUMN proc_caps TEXT NULL;
 
--- Per game: the procedure game it was played for (NULL: no procedure), and each side's Keep of
--- a game excluded for its stage.
+-- Per game: the procedure game it was played for (NULL: no procedure), a fighter other than the
+-- declared one (`proc_flag`, sent to the organiser's review once the game counts, then cleared),
+-- and each side's Keep of a game excluded for its stage.
 ALTER TABLE ladder_games ADD COLUMN proc_game INTEGER NULL;
+ALTER TABLE ladder_games ADD COLUMN proc_flag TEXT NULL;
 ALTER TABLE ladder_games ADD COLUMN keep_a INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE ladder_games ADD COLUMN keep_b INTEGER NOT NULL DEFAULT 0;

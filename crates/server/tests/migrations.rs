@@ -399,12 +399,12 @@ async fn migration_0024_applies_on_0023_db() {
     .await
     .unwrap();
     assert_eq!(row, (0, 0, 0, None, 0, 0, None));
-    let game: (Option<i64>, i64, i64) =
-        sqlx::query_as("SELECT proc_game, keep_a, keep_b FROM ladder_games WHERE set_id = 7")
+    let game: (Option<i64>, Option<String>, i64, i64) =
+        sqlx::query_as("SELECT proc_game, proc_flag, keep_a, keep_b FROM ladder_games WHERE set_id = 7")
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(game, (None, 0, 0));
+    assert_eq!(game, (None, None, 0, 0));
     let insert = |seq: i64, by: &'static str| {
         sqlx::query(
             "INSERT INTO procedure_moves (ladder_set, game_no, seq, slot, kind, value, by, at, clock)
