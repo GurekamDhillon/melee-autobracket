@@ -995,9 +995,11 @@ async fn procedure_state(
     let wait = std::time::Duration::from_secs(q.wait.unwrap_or(PROC_WAIT_MAX).min(PROC_WAIT_MAX));
     let until = tokio::time::Instant::now() + wait;
     loop {
+        // Marked seen before the read: a change committed after it wakes the wait below (marked
+        // after, a move landing between the read and the mark would be missed until `wait`).
+        rx.borrow_and_update();
         let (body, rev) = procedure_view(&state, id, slot).await?;
         state.ladder.procs.publish(id, rev);
-        rx.borrow_and_update();
         if q.rev != Some(rev) || tokio::time::Instant::now() >= until {
             return Ok(per_viewer(Json(body), true));
         }

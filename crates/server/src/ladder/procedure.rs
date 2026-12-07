@@ -425,13 +425,16 @@ impl Hub {
         map.entry(id).or_insert_with(|| watch::channel(-1).0).subscribe()
     }
 
-    /// Set `id` is at revision `rev`: wakes its waiters when that is new.
+    /// Set `id` is at revision `rev`: wakes its waiters when that is newer than the last one
+    /// published (revisions only grow; a reader that read an older one does not move it back).
     pub fn publish(&self, id: i64, rev: i64) {
         let map = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(tx) = map.get(&id) {
             tx.send_if_modified(|r| {
-                let new = *r != rev;
-                *r = rev;
+                let new = rev > *r;
+                if new {
+                    *r = rev;
+                }
                 new
             });
         }
