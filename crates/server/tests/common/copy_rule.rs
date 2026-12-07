@@ -110,6 +110,12 @@ pub const LABELS: &[&str] = &[
     "Changed by organiser",
     "Paused by organiser",
     "Offer this stage",
+    // the binder's move cards: their section and rarities (move-cards design, part 4; pending owner OK)
+    "Moves",
+    "Common",
+    "Rare",
+    "Ultra",
+    "Secret",
     // names
     "Mr. Game & Watch",
     "Fountain of Dreams",

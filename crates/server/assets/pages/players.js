@@ -6,8 +6,9 @@
 //
 // Signed in with cards of their own (opened from packs, `/packs`), the binder is the player's
 // collection first (Mine: each card's face as the server draws it, the copies held, the foil),
-// with Season beside it for the board as everyone sees it. It refreshes when a pack is opened
-// over the page (`ab:packs-opened`).
+// with Season beside it for the board as everyone sees it. Move and whiff cards follow their
+// player's cards (Moves), each with its rarity. It refreshes when a pack is opened over the page
+// (`ab:packs-opened`).
 (function () {
   const { el, getJson, setNotice, stat, errorLabel, art, charName, creditIfArt } = AB;
   const $ = (id) => document.getElementById(id);
@@ -132,21 +133,46 @@
     $("main").removeAttribute("aria-busy");
   }
 
-  // One owned card: its face (the server's picture of it), the copies held over one.
-  function ownedSlot(c, i) {
+  const RARITY = { common: "Common", rare: "Rare", ultra: "Ultra", secret: "Secret" };
+  const RAREST = { secret: 1, ultra: 2, rare: 3, common: 4 };
+  const isMove = (c) => !!c.kind && c.kind !== "player";
+
+  // One owned card: its face (the server's picture of it), the copies held over one; a move or
+  // whiff card its rarity too, and the first of a player's the Moves label.
+  function ownedSlot(c, i, first) {
     const slot = el("div", "pk-slot");
     slot.style.setProperty("--i", String(Math.min(i, 17)));
+    const move = isMove(c);
     const a = el("a", "pl-owned pk-r-" + c.rarity + (c.foil ? " pl-foil" : ""));
     a.href = "/ladder/players/" + encodeURIComponent(c.account);
+    const label = move && c.title ? c.name + " · " + c.title : c.name;
     const img = el("img");
     img.src = c.face;
-    img.alt = c.name + " · S" + c.season_no;
+    img.alt = label + " · S" + c.season_no;
     img.decoding = "async";
-    img.addEventListener("error", () => img.replaceWith(el("b", "pl-owned-name", c.name)));
+    img.addEventListener("error", () => img.replaceWith(el("b", "pl-owned-name", label)));
     a.append(img);
+    if (move) a.append(el("span", "pl-rarity", RARITY[c.rarity] || c.rarity));
+    if (move && first) a.append(el("span", "pl-moves", "Moves"));
     if (c.count > 1) a.append(el("span", "pl-count num", "×" + c.count));
     slot.append(a);
     return { slot, name: String(c.name).toLowerCase() };
+  }
+
+  // The collection by player (newest first): each player's cards, then their move and whiff
+  // cards, the rarest first.
+  function byPlayer(owned) {
+    const out = [];
+    const seen = new Set();
+    for (const c of owned) {
+      if (seen.has(c.account)) continue;
+      seen.add(c.account);
+      const theirs = owned.filter((o) => o.account === c.account);
+      for (const o of theirs.filter((o) => !isMove(o))) out.push([o, false]);
+      const moves = theirs.filter(isMove).sort((x, y) => (RAREST[x.rarity] || 5) - (RAREST[y.rarity] || 5));
+      moves.forEach((o, j) => out.push([o, j === 0]));
+    }
+    return out;
   }
 
   async function loadMine() {
@@ -157,7 +183,7 @@
       return;
     }
     const owned = Array.isArray(col.cards) ? col.cards : [];
-    mine = owned.map(ownedSlot);
+    mine = byPlayer(owned).map(([c, first], i) => ownedSlot(c, i, first));
     const had = !$("pl-views").hidden;
     $("pl-views").hidden = !owned.length;
     if (owned.length && !had) setView("mine");
