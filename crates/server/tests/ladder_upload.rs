@@ -633,6 +633,7 @@ async fn a_different_copy_under_a_stored_key_is_refused() {
     assert_eq!(Up::new("sub-1", &k1, id1, set, 1, a).send(&app).await.0, 200);
     let out = Up::new("sub-1", &k1, id1, set, 2, b).send(&app).await;
     assert_eq!((out.0, code(&out)), (409, "game_key_conflict"), "{out:?}");
+}
 
 /// The queue answer of `sub`.
 async fn queue_of(app: &TestApp, sub: &str) -> Value {
