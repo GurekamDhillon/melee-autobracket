@@ -721,3 +721,68 @@ async fn a_player_forfeits_the_set() {
     let r = call(&app, "sub-2", Method::POST, &format!("/ladder/api/sets/{set}/forfeit"), Some(json!({}))).await;
     assert_eq!(r.status(), 409);
 }
+
+fn stored(app: &TestApp, set: i64) -> Vec<String> {
+    let dir = app.state.cfg.replay_dir.join("ladder").join(set.to_string());
+    let mut out: Vec<String> = std::fs::read_dir(dir)
+        .map(|d| d.flatten().map(|f| f.file_name().to_string_lossy().into_owned()).collect())
+        .unwrap_or_default();
+    out.sort();
+    out
+}
+
+/// Security audit M1: a copy is written only once its game is recorded, so a refused upload
+/// leaves no file; and one side's uploads to a set are capped (409 `too_many_games`).
+#[tokio::test]
+async fn refused_uploads_leave_no_file_and_uploads_per_set_are_capped() {
+    let app = TestApp::spawn_identity(|cfg| {
+        cfg.ladder = Some(LadderConfig { best_of: 1, ..ladder_cfg() });
+    })
+    .await;
+    let set = paired(&app).await;
+    let k1 = SigningKey::from_bytes(&[1; 32]);
+    let id1 = register(&app, "sub-1", &k1).await;
+    let a = game(1, 1).build();
+    assert_eq!(Up::new("sub-1", &k1, id1, set, 1, a.clone()).send(&app).await.0, 200);
+    assert_eq!(stored(&app, set), vec![format!("{}.slp", hex::encode(Sha256::digest(&a)))]);
+    // a different copy under the stored key: refused, and nothing written
+    let b = game(1, 1).frame(4001, 1, 2, 41.0).build();
+    let out = Up::new("sub-1", &k1, id1, set, 1, b).send(&app).await;
+    assert_eq!(code(&out), "game_key_conflict", "{out:?}");
+    assert_eq!(stored(&app, set).len(), 1);
+    // a game other than this set's: nothing written
+    let out = Up::new("sub-1", &k1, id1, set, 1, b"not a replay".to_vec()).send(&app).await;
+    assert_eq!(code(&out), "bad_replay");
+    assert_eq!(stored(&app, set).len(), 1);
+    // the cap: 2 * best_of + 4 = 6 copies from one side (lone uploads stay pending)
+    let cap = autobracket_server::ladder::upload::max_uploads(1);
+    for n in 2..=cap {
+        let out = Up::new("sub-1", &k1, id1, set, 1, game(1, 1).seed(100 + n as u32).build()).send(&app).await;
+        assert_eq!(out.0, 200, "copy {n}: {out:?}");
+    }
+    let out = Up::new("sub-1", &k1, id1, set, 1, game(1, 1).seed(999).build()).send(&app).await;
+    assert_eq!((out.0, code(&out)), (409, "too_many_games"), "{out:?}");
+    assert_eq!(stored(&app, set).len() as i64, cap);
+    // a re-send of a stored copy is still answered at the cap
+    assert_eq!(Up::new("sub-1", &k1, id1, set, 1, a).send(&app).await.0, 200);
+}
+
+/// The sweep removes copies no game or upload names (left by refused uploads before M1).
+#[tokio::test]
+async fn the_sweep_removes_orphaned_copies_only() {
+    let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(ladder_cfg())).await;
+    let set = paired(&app).await;
+    let k1 = SigningKey::from_bytes(&[1; 32]);
+    let id1 = register(&app, "sub-1", &k1).await;
+    let a = game(1, 1).build();
+    assert_eq!(Up::new("sub-1", &k1, id1, set, 1, a.clone()).send(&app).await.0, 200);
+    let dir = app.state.cfg.replay_dir.join("ladder").join(set.to_string());
+    std::fs::write(dir.join(format!("{}.slp", "ab".repeat(32))), b"stray").unwrap();
+    assert_eq!(stored(&app, set).len(), 2);
+    // too young: kept
+    let n = ladder::ingest::sweep_orphans(&app.state, std::time::Duration::from_secs(3600)).await.unwrap();
+    assert_eq!(n, 0);
+    let n = ladder::ingest::sweep_orphans(&app.state, std::time::Duration::ZERO).await.unwrap();
+    assert_eq!(n, 1);
+    assert_eq!(stored(&app, set), vec![format!("{}.slp", hex::encode(Sha256::digest(&a)))]);
+}

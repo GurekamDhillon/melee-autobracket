@@ -199,6 +199,13 @@ pub fn start(state: &AppState) {
     let st = state.clone();
     let poster = tokio::spawn(async move { posts::run(st).await });
     state.tasks.add(poster.abort_handle());
+    let st = state.clone();
+    let sweep = tokio::spawn(async move {
+        if let Err(e) = ingest::sweep_orphans(&st, std::time::Duration::from_secs(3600)).await {
+            tracing::warn!(error = %e, "sweeping orphaned ladder copies failed");
+        }
+    });
+    state.tasks.add(sweep.abort_handle());
 }
 
 /// Applies one viewer event.

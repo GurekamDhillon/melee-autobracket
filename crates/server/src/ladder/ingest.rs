@@ -163,7 +163,6 @@ pub async fn ingest(
     let key = game_key(&facts, port_a, port_b);
     let sha = hex::encode(Sha256::digest(bytes));
     let client = client_hint(bytes, &facts);
-    store_replay(state, set_id, &sha, bytes);
 
     let existing: Option<(i64, String, Option<i64>, Option<i64>, Option<i64>, i64)> =
         sqlx::query_as(
@@ -276,6 +275,8 @@ pub async fn ingest(
         .fetch_one(&mut *tx)
         .await?;
     tx.commit().await?;
+    // Written once the game is recorded: a rolled-back ingest leaves no file.
+    store_replay(state, set_id, &sha, bytes);
     Ok(IngestOutcome::Recorded {
         set_id,
         game_id,
@@ -491,6 +492,67 @@ pub async fn forfeit(
             .await?;
     }
     super::upload::prove_vouched(conn, set_id, now).await
+}
+
+/// Removes stored ladder copies no game or upload names: files a refused upload left behind
+/// before copies were written only after the commit. Files younger than `min_age` are kept (a
+/// copy is written just after its row commits), and so is every file of a set that took a
+/// broadcast copy (the second broadcast copy of a game is kept without a row naming it).
+/// Answers how many files were removed.
+pub async fn sweep_orphans(state: &AppState, min_age: std::time::Duration) -> Result<usize, sqlx::Error> {
+    let root = state.cfg.replay_dir.join("ladder");
+    let Ok(dirs) = std::fs::read_dir(&root) else {
+        return Ok(0);
+    };
+    let mut removed = 0;
+    for dir in dirs.flatten() {
+        let Some(set_id) = dir.file_name().to_str().and_then(|n| n.parse::<i64>().ok()) else {
+            continue;
+        };
+        let broadcast: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM ladder_games WHERE set_id = ? AND seen_a + seen_b + seen_other > 0",
+        )
+        .bind(set_id)
+        .fetch_one(&state.db)
+        .await?;
+        if broadcast > 0 {
+            continue;
+        }
+        let named: Vec<String> = sqlx::query_scalar(
+            "SELECT replay_sha256 FROM ladder_games WHERE set_id = ?
+             UNION SELECT replay_sha256 FROM ladder_uploads WHERE set_id = ?",
+        )
+        .bind(set_id)
+        .bind(set_id)
+        .fetch_all(&state.db)
+        .await?;
+        let Ok(files) = std::fs::read_dir(dir.path()) else {
+            continue;
+        };
+        for f in files.flatten() {
+            let name = f.file_name();
+            let Some(sha) = name.to_str().and_then(|n| n.strip_suffix(".slp")) else {
+                continue;
+            };
+            let old = f
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age >= min_age);
+            if !old || named.iter().any(|n| n == sha) {
+                continue;
+            }
+            match std::fs::remove_file(f.path()) {
+                Ok(()) => removed += 1,
+                Err(e) => tracing::warn!(error = %e, set = set_id, "removing an orphaned ladder copy failed"),
+            }
+        }
+    }
+    if removed > 0 {
+        tracing::info!(removed, "orphaned ladder copies removed");
+    }
+    Ok(removed)
 }
 
 /// Counts pending games that may count and finishes the set when someone has enough wins.

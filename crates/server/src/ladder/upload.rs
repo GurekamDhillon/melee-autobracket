@@ -456,7 +456,8 @@ async fn record(
         _ => (winner(cfg, &facts).map(|p| i64::from(p != port_a)), None, rules(&facts)),
     };
     let excluded = rejected.as_ref().map(super::bracket::Rejected::reason);
-    store_replay(state, sg.set_id, sha, body);
+    // The copy is written only once the game is recorded (after the commit below): a refused or
+    // rolled-back upload leaves no file behind.
 
     let existing: Option<(i64, String, Option<i64>, Option<i64>, Option<i64>, i64, String)> = sqlx::query_as(
         "SELECT id, state, winner_side, stocks_a, stocks_b, stage, end_kind FROM ladder_games
@@ -497,8 +498,12 @@ async fn record(
                     .bind(id)
                     .fetch_one(&mut *tx)
                     .await?;
+                drop(tx);
+                // The stored copy itself: written again only if it went missing.
+                store_replay(state, sg.set_id, sha, body);
                 return Ok(Recorded { set_id: sg.set_id, game_id: id, state: st, held: false, verify: false });
             }
+            upload_cap(&mut tx, sg.set_id, side, best_of).await?;
             sqlx::query(
                 "UPDATE ladder_games SET uploaded_a = MAX(uploaded_a, ?), uploaded_b = MAX(uploaded_b, ?)
                  WHERE id = ?",
@@ -544,6 +549,7 @@ async fn record(
             id
         }
         None => {
+            upload_cap(&mut tx, sg.set_id, side, best_of).await?;
             let (st, reason) = match &excluded {
                 Some(r) => ("excluded", Some(r.clone())),
                 None => ("pending", None),
@@ -633,8 +639,28 @@ async fn record(
         .fetch_one(&mut *tx)
         .await?;
     tx.commit().await?;
+    store_replay(state, sg.set_id, sha, body);
     tracing::info!(set = sg.set_id, game = game_id, side, end, state = %st, held, "ladder upload");
     Ok(Recorded { set_id: sg.set_id, game_id, state: st, held: held == 1, verify })
+}
+
+/// The most copies one side may upload to one set: every game of a full set, with room for
+/// replays (excluded games) and retries. Past it: 409 `too_many_games`. A re-send of a stored
+/// copy is answered before this check.
+pub fn max_uploads(best_of: i64) -> i64 {
+    2 * best_of + 4
+}
+
+async fn upload_cap(conn: &mut SqliteConnection, set_id: i64, side: i64, best_of: i64) -> Result<(), ApiError> {
+    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ladder_uploads WHERE set_id = ? AND side = ?")
+        .bind(set_id)
+        .bind(side)
+        .fetch_one(&mut *conn)
+        .await?;
+    if n >= max_uploads(best_of) {
+        return Err(refuse(StatusCode::CONFLICT, "too_many_games", "this set holds no more uploads from you"));
+    }
+    Ok(())
 }
 
 /// Marks a game and its set disputed for an organiser, with a post.
