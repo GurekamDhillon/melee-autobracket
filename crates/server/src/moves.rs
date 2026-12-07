@@ -123,6 +123,8 @@ pub fn start(state: &AppState) {
                 Ok(n) => tracing::debug!(games = n, "move stats stored"),
                 Err(e) => tracing::warn!(error = %e, "move stats failed"),
             }
+            // the settled games' moment cards (design part 5)
+            crate::moments::after_tick(&st).await;
         }
     });
     state.tasks.add(job.abort_handle());

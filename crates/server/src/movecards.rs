@@ -1596,10 +1596,17 @@ async fn face_data(
 }
 
 /// A `card_moments` row with its player's season with the move (design part 5).
-// wired at merge: `card_moments` lands with part 5; until then no moment card exists.
+/// `None` for no such moment. A season without the move's stats (they are summed again each
+/// minute) shows the bare move.
 async fn moment_data(state: &AppState, id: i64) -> Option<(MoveFace, Moment)> {
-    let _ = (state, id);
-    None
+    let mut conn = state.db.acquire().await.ok()?;
+    let (account, season, character, mv, moment) = crate::moments::card(&mut conn, id).await.ok()??;
+    drop(conn);
+    let face = match face_data(state, account, season, &character, &mv).await {
+        Some(face) => face,
+        None => MoveFace { account, season, character, mv, ..MoveFace::default() },
+    };
+    Some((face, moment))
 }
 
 /// The player's name, the costume and stage they played `character` in most that season, the

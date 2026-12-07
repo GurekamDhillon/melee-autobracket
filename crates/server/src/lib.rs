@@ -34,6 +34,7 @@ pub mod link;
 pub mod live;
 pub mod logging;
 pub mod models;
+pub mod moments;
 pub mod movecards;
 pub mod moves;
 pub mod net;
