@@ -15,6 +15,7 @@
 .sp-act { cursor: pointer; border-color: var(--color-accent); }
 .sp-act:hover, .sp-act:focus-visible { background: var(--accent); }
 .sp-pic { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 6px; }
+.sp-icon { object-fit: contain; }
 .sp-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sp-by { min-height: 1em; }
 .sp-out { opacity: 0.4; }

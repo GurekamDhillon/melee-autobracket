@@ -22,6 +22,12 @@
 //!   stage. A bracket set runs the event's procedure from the start (the demo has a procedure secret); the game reads
 //!   and moves through `/ladder/api/sets/{id}/procedure`, or the set page at `/ladder/sets/{id}` does.
 //!
+//! - `GET /demo-game/web-headers`: the headers the auth proxy would add for the game's account on the web (made-up
+//!   identity, test signer), with the test origin, for a headless browser driving the set page.
+//!
+//! `ART_DIR=<art pack>` shows art from a private art pack (`[art] dir`), such as the procedure panel's stage icons;
+//! never one in the repo.
+//!
 //! Every account, token and code is made up; everything lives in a temporary directory that goes with the process.
 
 use std::collections::HashMap;
@@ -374,6 +380,14 @@ async fn opponent_move(State(idp): State<Idp>) -> Result<Json<Value>, (StatusCod
     Ok(Json(json!({ "set_id": set, "moves": made })))
 }
 
+/// The game account's web headers (`X-Auth-Request-User`, `X-Id-Token`, `X-Autobracket-Proxy`) and the test origin.
+async fn web_headers(State(idp): State<Idp>) -> Json<Value> {
+    let mut h: serde_json::Map<String, Value> =
+        idp.signer.headers(GAME_SUB).into_iter().map(|(k, v)| (k.to_owned(), Value::String(v))).collect();
+    h.insert("origin".into(), Value::String(autobracket_server::testkit::TEST_ORIGIN.into()));
+    Json(Value::Object(h))
+}
+
 async fn demo_state(State(idp): State<Idp>) -> Result<Json<Value>, (StatusCode, String)> {
     let e = |e: sqlx::Error| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
     let db = &idp.state.db;
@@ -413,6 +427,7 @@ async fn main() {
                 )),
                 ..LadderConfig::default()
             });
+            cfg.art = std::env::var_os("ART_DIR").map(|dir| autobracket_server::art::ArtConfig { dir: dir.into() });
         },
         move |router, state, signer| {
             let idp = Idp {
@@ -427,6 +442,7 @@ async fn main() {
                 .route("/oauth/v2/token", post(token))
                 .route("/demo-game/opponent", get(opponent))
                 .route("/demo-game/state", get(demo_state))
+                .route("/demo-game/web-headers", get(web_headers))
                 .route("/demo-game/bracket", get(bracket))
                 .route("/demo-game/bracket-score", get(bracket_score))
                 .route("/demo-game/bracket-done", get(bracket_done))

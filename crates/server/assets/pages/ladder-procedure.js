@@ -129,7 +129,8 @@ const SetProcedure = (function () {
       const b = el("button", cellClass(stage, state));
       b.type = "button";
       b.disabled = !canAct(stage, state);
-      const pic = stageArt(stage.id, "card", "sp-pic");
+      // the stage select screen's icon, else the card crop, else the name alone
+      const pic = stageArt(stage.id, "icon", "sp-pic sp-icon") || stageArt(stage.id, "card", "sp-pic");
       if (pic) b.append(pic);
       b.append(el("span", "sp-name", stageName(stage.id)));
       const by = cellBy(stage, opp);
