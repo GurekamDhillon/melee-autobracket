@@ -140,7 +140,8 @@ copy the old rows. `pack_pity (account_id PRIMARY KEY, since_ultra INTEGER NOT N
 - Server: `card_moments (id INTEGER PRIMARY KEY, game_id, side, account_id, season_id, frame, move, value, kill,
   created_at, svg_ready INTEGER NOT NULL DEFAULT 0, granted INTEGER NOT NULL DEFAULT 0)`. Selection, per counted game:
   each side's kill hit with a tracked move at the highest opponent % of that season for that account+move, if it is
-  their new best (so each is genuinely 1 of 1). Granted (once) as a secret slot in the account's next pack after
+  their new best (so each is genuinely 1 of 1): at 100% or more, and beating an earlier kill with that move (a
+  move's first kill is never a moment). Granted (once) as a secret slot in the account's next pack after
   `svg_ready`.
 - `admin_cli`: `moments export <out.json>` (pending moments with their replay path and port) and
   `moments import <dir>` (copies `<id>.svg` into the art pack's `moments/` and sets `svg_ready`).

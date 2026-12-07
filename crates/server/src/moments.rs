@@ -1,9 +1,10 @@
 //! Moment (dusk) cards, design part 5: 1-of-1 cards of single kill hits from ladder replays.
 //!
 //! [`select`] runs after each move-stats tick (`crate::moves::start`): each settled counted game
-//! is looked at once, and each side's kill with a tracked move at a higher opponent % than any
-//! kill that account made with that character's move earlier in the season (a new best) becomes
-//! a `card_moments` row; at most one per game and side, the highest.
+//! is looked at once, and each side's kill with a tracked move at [`MIN_PERCENT`] or more and at a
+//! higher opponent % than an earlier kill that account made with that character's move this
+//! season (a new best; a move's first kill is never one) becomes a `card_moments` row; at most
+//! one per game and side, the highest.
 //!
 //! The figure is drawn locally (`assets-private/silhouettes/moment_render.py`): the organiser
 //! fetches the moments still lacking art ([`export`], `autobracket admin moments export`), renders
@@ -32,6 +33,8 @@ pub const BATCH: i64 = 50;
 pub const UNTRACKED: [&str; 2] = ["ledgedash", "tech"];
 /// How many frames after a move starts its hit is looked for in the replay ([`hit_at`]).
 pub const HIT_WINDOW: usize = 120;
+/// The lowest opponent % a moment's kill can be at.
+pub const MIN_PERCENT: f32 = 100.0;
 
 /// A stored event: `[frame, hit, kill, value, angle]` (`game_moves.events_json`).
 type Event = (i32, u8, u8, f32, Option<f32>);
@@ -46,8 +49,9 @@ fn kills(events: &[Event]) -> impl Iterator<Item = (f32, i32)> + '_ {
 }
 
 /// One side's candidate in one game: of `moves` (`(move, events)` of the game's side) and each
-/// move's best kill value before this game (`None`: no kill yet), the kill that beats its move's
-/// best by the most opponent %: `(move, frame, value)`. Ties: the earlier frame.
+/// move's best kill value before this game (absent: no kill yet, so no best to beat), the highest
+/// kill at [`MIN_PERCENT`] or more that beats its move's best: `(move, frame, value)`. Ties: the
+/// earlier frame.
 pub fn candidate<'a>(
     moves: &'a [(String, Vec<Event>)],
     best_before: &BTreeMap<&str, f32>,
@@ -58,7 +62,7 @@ pub fn candidate<'a>(
             continue;
         }
         for (value, frame) in kills(evs) {
-            if best_before.get(mv.as_str()).is_some_and(|b| value <= *b) {
+            if value < MIN_PERCENT || !best_before.get(mv.as_str()).is_some_and(|b| value > *b) {
                 continue;
             }
             let better = match out {
@@ -348,20 +352,27 @@ mod tests {
     #[test]
     fn the_candidate_is_the_highest_kill_that_beats_its_moves_best() {
         let moves = vec![
-            ("bair".to_owned(), vec![ev(10, 1, 1, 90.0), ev(400, 1, 0, 140.0)]),
+            ("bair".to_owned(), vec![ev(10, 1, 1, 105.0), ev(400, 1, 0, 140.0)]),
             ("fsmash".to_owned(), vec![ev(200, 1, 1, 110.0), ev(300, 1, 1, 120.0)]),
             ("ledgedash".to_owned(), vec![ev(500, 1, 1, 999.0)]),
         ];
-        // No kills before: the highest kill of any tracked move; a non-kill hit never counts.
-        assert_eq!(candidate(&moves, &BTreeMap::new()), Some(("fsmash", 300, 120.0)));
-        // fsmash had killed at 130 before: bair's 90 is still its first.
-        let best = BTreeMap::from([("fsmash", 130.0)]);
-        assert_eq!(candidate(&moves, &best), Some(("bair", 10, 90.0)));
+        // A move's first kill is never a moment: there is no best to beat.
+        assert_eq!(candidate(&moves, &BTreeMap::new()), None);
+        // Both beat their best: the highest; a non-kill hit never counts.
+        let best = BTreeMap::from([("fsmash", 100.0), ("bair", 100.0), ("ledgedash", 0.0)]);
+        assert_eq!(candidate(&moves, &best), Some(("fsmash", 300, 120.0)));
+        // fsmash's best is 130: bair's 105 beats its own.
+        let best = BTreeMap::from([("fsmash", 130.0), ("bair", 100.0)]);
+        assert_eq!(candidate(&moves, &best), Some(("bair", 10, 105.0)));
         // Equal to the best is not a new best.
-        let best = BTreeMap::from([("fsmash", 130.0), ("bair", 90.0)]);
+        let best = BTreeMap::from([("fsmash", 130.0), ("bair", 105.0)]);
         assert_eq!(candidate(&moves, &best), None);
+        // Under MIN_PERCENT never counts, even as a new best.
+        let low = vec![("nair".to_owned(), vec![ev(50, 1, 1, 99.0)])];
+        assert_eq!(candidate(&low, &BTreeMap::from([("nair", 40.0)])), None);
         // Ties go to the earlier frame.
-        let tie = vec![("nair".to_owned(), vec![ev(50, 1, 1, 80.0)]), ("uair".to_owned(), vec![ev(20, 1, 1, 80.0)])];
-        assert_eq!(candidate(&tie, &BTreeMap::new()), Some(("uair", 20, 80.0)));
+        let tie = vec![("nair".to_owned(), vec![ev(50, 1, 1, 120.0)]), ("uair".to_owned(), vec![ev(20, 1, 1, 120.0)])];
+        let best = BTreeMap::from([("nair", 100.0), ("uair", 100.0)]);
+        assert_eq!(candidate(&tie, &best), Some(("uair", 20, 120.0)));
     }
 }

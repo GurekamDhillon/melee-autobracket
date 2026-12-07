@@ -143,13 +143,14 @@ async fn a_kill_is_a_moment_only_at_a_new_season_best() {
     let art = tempfile::tempdir().unwrap();
     let app = app(art.path()).await;
     let db = &app.state.db;
-    let (_s, _a, g) = fixture(&app, &[50.0, 40.0, 50.0, 60.0]).await;
+    let (_s, _a, g) = fixture(&app, &[110.0, 90.0, 110.0, 120.0, 105.0, 130.0]).await;
 
     assert_eq!(moments::select(db, 20).await.unwrap(), 2);
     let rows = moment_rows(db).await;
-    // The first kill (nothing to beat), then 60 over 50; 40 and the equal 50 are not new bests.
+    // 120 over 110, then 130 over 120. The first kill has nothing to beat, 90 is under
+    // MIN_PERCENT, the equal 110 and the 105 are not new bests.
     // The frame is the knee's first; Fox (side b) killed nothing.
-    assert_eq!(rows, [(g[0], 0, 5, "knee".to_owned(), 50.0, 1, 0), (g[3], 0, 5, "knee".to_owned(), 60.0, 1, 0)]);
+    assert_eq!(rows, [(g[3], 0, 5, "knee".to_owned(), 120.0, 1, 0), (g[5], 0, 5, "knee".to_owned(), 130.0, 1, 0)]);
     // Each game is looked at once.
     assert_eq!(moments::select(db, 21).await.unwrap(), 0);
     assert_eq!(moment_rows(db).await.len(), 2);
@@ -163,8 +164,8 @@ async fn a_game_waits_for_the_seasons_earlier_games() {
     let s = season(db).await;
     let (a, b) = (account(db, "a").await, account(db, "b").await);
     let set = done_set(db, s, a, b).await;
-    let first = game(&app, set, 1, 1, &kill_replay(90.0)).await;
-    game(&app, set, 2, 1, &kill_replay(50.0)).await;
+    let first = game(&app, set, 1, 1, &kill_replay(120.0)).await;
+    let second = game(&app, set, 2, 1, &kill_replay(130.0)).await;
     moves::tick(&app.state, 10).await.unwrap();
     // As if the first game had not been settled yet: the second waits for it.
     sqlx::query("DELETE FROM game_moves WHERE game_id = ?").bind(first).execute(db).await.unwrap();
@@ -172,8 +173,8 @@ async fn a_game_waits_for_the_seasons_earlier_games() {
     assert_eq!(moments::select(db, 20).await.unwrap(), 0);
     assert!(moment_rows(db).await.is_empty());
     moves::tick(&app.state, 11).await.unwrap();
-    assert_eq!(moments::select(db, 21).await.unwrap(), 1, "the 90% kill; the 50% one is no new best");
-    assert_eq!(moment_rows(db).await[0].0, first);
+    assert_eq!(moments::select(db, 21).await.unwrap(), 1, "the 130% kill over the 120% one");
+    assert_eq!(moment_rows(db).await[0].0, second);
 }
 
 async fn to_get(app: &TestApp, path: &str) -> reqwest::Response {
@@ -195,11 +196,11 @@ async fn export_import_and_the_card() {
     let art = tempfile::tempdir().unwrap();
     let app = app(art.path()).await;
     let db = &app.state.db;
-    let (_s, _a, g) = fixture(&app, &[70.0]).await;
+    let (_s, _a, g) = fixture(&app, &[110.0, 120.0]).await;
     moments::select(db, 20).await.unwrap();
     let id: i64 = sqlx::query_scalar("SELECT id FROM card_moments").fetch_one(db).await.unwrap();
     let set: i64 =
-        sqlx::query_scalar("SELECT set_id FROM ladder_games WHERE id = ?").bind(g[0]).fetch_one(db).await.unwrap();
+        sqlx::query_scalar("SELECT set_id FROM ladder_games WHERE id = ?").bind(g[1]).fetch_one(db).await.unwrap();
 
     // The organiser only.
     let anon = reqwest::get(format!("{}/v1/admin/moments/export", app.url)).await.unwrap();
@@ -215,7 +216,8 @@ async fn export_import_and_the_card() {
     keys.sort_unstable();
     assert_eq!(keys, ["character", "facing", "frame", "id", "move", "port", "replay"]);
     assert_eq!(m["id"], id);
-    assert_eq!(m["replay"], format!("{set}/{:064x}.slp", 1));
+    // The moment is the second game's 120% kill (over the first's 110%).
+    assert_eq!(m["replay"], format!("{set}/{:064x}.slp", 2));
     // Falcon on port 1, facing left; the knee started on frame 5 and hit on frame 8.
     assert_eq!((m["port"].as_i64(), m["frame"].as_i64(), m["facing"].as_i64()), (Some(1), Some(8), Some(-1)));
     assert_eq!((m["character"].as_str(), m["move"].as_str()), (Some("falcon"), Some("knee")));
