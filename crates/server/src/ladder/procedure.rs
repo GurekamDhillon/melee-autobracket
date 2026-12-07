@@ -36,6 +36,7 @@ pub struct SetRow {
     pub paused_total: i64,
     pub org_pause: bool,
     pub caps: [Vec<String>; 2],
+    /// The rejoin wait: until when, and the side it waits for.
     pub rejoin: Option<(i64, u8, bool)>,
 }
 
@@ -129,7 +130,7 @@ pub async fn set_row(conn: &mut SqliteConnection, id: i64) -> Result<Option<SetR
         org_pause: org != 0,
         caps,
         rejoin: match (rb, rs) {
-            (Some(by), Some(side)) => Some((by, u8::from(side == 1), rg.is_none())),
+            (Some(by), Some(side)) => Some((by, u8::from(side == 1), rg.is_some())),
             _ => None,
         },
     }))
@@ -288,16 +289,22 @@ pub async fn append(
     Ok(Ok((l, st)))
 }
 
-/// Arms the set's rejoin wait for `slot` (a procedure wait: `rejoin_game` NULL) and pauses the
-/// procedure's timers.
+/// Arms the set's rejoin wait (ingest.rs `settle`: past `rejoin_by` the set is forfeited by
+/// `rejoin_side`) for `slot` and pauses the procedure's timers. `rejoin_game` is set to the set's
+/// latest game, so `settle` neither re-arms a dropped game's wait over it nor clears it.
 async fn arm_rejoin(conn: &mut SqliteConnection, l: &mut Loaded, slot: u8, now: i64) -> Result<(), sqlx::Error> {
     let by = now + i64::from(l.def.timers.rejoin_s);
-    sqlx::query("UPDATE ladder_sets SET rejoin_by = ?, rejoin_side = ?, rejoin_game = NULL WHERE id = ?")
-        .bind(by)
-        .bind(i64::from(slot))
-        .bind(l.row.id)
-        .execute(&mut *conn)
-        .await?;
+    sqlx::query(
+        "UPDATE ladder_sets SET rejoin_by = ?, rejoin_side = ?, rejoin_game = (
+             SELECT id FROM ladder_games WHERE set_id = ?3 AND state IN ('counted', 'pending')
+             ORDER BY first_seen_at DESC, id DESC LIMIT 1)
+         WHERE id = ?3",
+    )
+    .bind(by)
+    .bind(i64::from(slot))
+    .bind(l.row.id)
+    .execute(&mut *conn)
+    .await?;
     l.row.rejoin = Some((by, slot, true));
     sync_pause(conn, l.row.id, now).await?;
     tracing::info!(set = l.row.id, slot, "procedure: two missed turns; the set waits for the player");

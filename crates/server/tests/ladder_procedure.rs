@@ -105,9 +105,14 @@ fn player(slot: u8, kind: MvKind, value: i32) -> Mv {
 
 /// Appends a player's move at the current revision; panics on a refusal.
 async fn play(app: &TestApp, id: i64, slot: u8, kind: MvKind, value: i32) {
+    play_at(app, id, slot, kind, value, now_unix()).await
+}
+
+/// [`play`] at wall time `now`.
+async fn play_at(app: &TestApp, id: i64, slot: u8, kind: MvKind, value: i32, now: i64) {
     let l = loaded(app, id).await;
     let mut tx = begin_write(&app.state.db).await.unwrap();
-    procedure::append(&mut tx, id, l.row.rev, l.row.game, player(slot, kind, value), now_unix(), None)
+    procedure::append(&mut tx, id, l.row.rev, l.row.game, player(slot, kind, value), now, None)
         .await
         .unwrap()
         .unwrap_or_else(|e| panic!("{kind:?} by {slot}: {e}"));
@@ -406,4 +411,169 @@ async fn caps_header_flips_front() {
     // A client that cannot draw characters hands the step to the web.
     let (_, s) = get_state(&app, "sub-2", id, "", Some("strike,ban,pick")).await;
     assert_eq!(s["front"], "web");
+}
+
+// ---- S5: timeouts, missed turns and the return window ----
+
+/// The current step's deadline (wall) and slot.
+async fn deadline(app: &TestApp, id: i64, now: i64) -> (i64, Option<u8>) {
+    let l = loaded(app, id).await;
+    let st = l.state().unwrap();
+    let step = st.step.expect("a step");
+    (l.row.wall(step.deadline(), now), step.slot)
+}
+
+async fn tick_at(app: &TestApp, now: i64) {
+    ladder::queue::tick(&app.state, now).await.unwrap();
+}
+
+/// Game 1 after both declared: `(first mover's slot, wall time of the declarations)`.
+async fn at_strikes(app: &TestApp, id: i64) -> (u8, i64) {
+    let t = now_unix();
+    play_at(app, id, 0, MvKind::Character, 2, t).await;
+    play_at(app, id, 1, MvKind::Character, 20, t).await;
+    let first = loaded(app, id).await.state().unwrap().first_mover.unwrap();
+    (first, t)
+}
+
+#[tokio::test]
+async fn a_missed_turn_is_a_random_move_and_a_real_move_resets_the_count() {
+    let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(ladder_cfg())).await;
+    let (_, id) = ready_set(&app).await;
+    let (first, t) = at_strikes(&app, id).await;
+    let (due, slot) = deadline(&app, id, t).await;
+    assert_eq!((due, slot), (t + 20, Some(first)));
+    // Not before the deadline.
+    tick_at(&app, due).await;
+    assert_eq!(loaded(&app, id).await.moves.len(), 3);
+    tick_at(&app, due + 1).await;
+    let l = loaded(&app, id).await;
+    assert_eq!(l.moves.len(), 4, "one auto strike");
+    let m = l.moves[3];
+    assert_eq!((m.kind, m.by, m.slot), (MvKind::Strike, By::Auto, first));
+    let note: Option<String> = sqlx::query_scalar("SELECT note FROM procedure_moves WHERE ladder_set = ? AND seq = 3")
+        .bind(id)
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(note.as_deref(), Some("P04"));
+    let st = l.state().unwrap();
+    assert_eq!(st.missed[usize::from(first)], 1);
+    // The player's view says a time's-up strike was theirs.
+    let sub = if first == 0 { "sub-1" } else { "sub-2" };
+    let (_, v) = get_state(&app, sub, id, "", None).await;
+    assert_eq!(v["last_auto"], json!({"kind": "strike", "who": "me"}));
+    assert_eq!(v["missed"]["me"], 1);
+    // The other strikes 2 by hand; the first mover's last strike by hand resets its count.
+    let other = 1 - first;
+    for _ in 0..2 {
+        let open = loaded(&app, id).await.state().unwrap();
+        let s = open.stages.iter().find(|s| s.cell == bracket::procedure::StageCell::Open).unwrap().id;
+        play_at(&app, id, other, MvKind::Strike, i32::from(s), due + 2).await;
+    }
+    let open = loaded(&app, id).await.state().unwrap();
+    let s = open.stages.iter().find(|s| s.cell == bracket::procedure::StageCell::Open).unwrap().id;
+    play_at(&app, id, first, MvKind::Strike, i32::from(s), due + 3).await;
+    let st = loaded(&app, id).await.state().unwrap();
+    assert_eq!(st.missed, [0, 0]);
+    assert!(st.done);
+}
+
+/// Two missed turns in a row: the set waits for the player (timers frozen); a request from them
+/// brings the procedure back; not back in 2:00 forfeits the set.
+#[tokio::test]
+async fn two_missed_turns_wait_then_return_or_forfeit() {
+    for comes_back in [true, false] {
+        let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(ladder_cfg())).await;
+        let (event, id) = ready_set(&app).await;
+        let (first, t) = at_strikes(&app, id).await;
+        let other = 1 - first;
+        let open = loaded(&app, id).await.state().unwrap();
+        let s = open.stages.iter().find(|s| s.cell == bracket::procedure::StageCell::Open).unwrap().id;
+        play_at(&app, id, first, MvKind::Strike, i32::from(s), t).await;
+        // The other's two strikes both time out.
+        tick_at(&app, t + 21).await;
+        tick_at(&app, t + 42).await;
+        let l = loaded(&app, id).await;
+        let st = l.state().unwrap();
+        assert_eq!(st.missed[usize::from(other)], 2);
+        let armed = t + 42;
+        assert_eq!(l.row.rejoin.map(|r| (r.0, r.1)), Some((armed + 120, other)));
+        assert_eq!(l.row.paused_at, Some(armed));
+        let sub_other = if other == 0 { "sub-1" } else { "sub-2" };
+        let sub_first = if first == 0 { "sub-1" } else { "sub-2" };
+        // The first mover's strike is next, frozen: its deadline moves with the pause.
+        let (d1, slot) = deadline(&app, id, armed + 10).await;
+        let (d2, _) = deadline(&app, id, armed + 40).await;
+        assert_eq!(slot, Some(first));
+        assert_eq!(d2 - d1, 30);
+        // No timeout move while paused.
+        tick_at(&app, armed + 60).await;
+        assert_eq!(loaded(&app, id).await.moves.len(), l.moves.len());
+        if comes_back {
+            // The view says the set waits for that player.
+            let (_, v) = get_state(&app, sub_first, id, "", None).await;
+            assert_eq!(v["phase"], "rejoin_wait", "{v}");
+            assert_eq!(v["rejoin"]["side"], "opponent");
+            assert_eq!(v["paused"]["by"], "rejoin");
+            // A request from the player (presence) at armed + 70.
+            let mut tx = begin_write(&app.state.db).await.unwrap();
+            procedure::presence(&mut tx, id, other, None, armed + 70).await.unwrap();
+            tx.commit().await.unwrap();
+            let l = loaded(&app, id).await;
+            assert!(l.row.rejoin.is_none());
+            assert_eq!((l.row.paused_at, l.row.paused_total), (None, 70));
+            // The first mover's turn got the paused 70 s back.
+            let (d3, _) = deadline(&app, id, armed + 70).await;
+            assert_eq!(d3, t + 42 + 20 + 70);
+            // A later tick still finds the player back, and only the next deadline moves.
+            tick_at(&app, armed + 80).await;
+            assert!(loaded(&app, id).await.row.rejoin.is_none());
+            let _ = sub_other;
+        } else {
+            tick_at(&app, armed + 121).await;
+            let (st, winner, reason): (String, Option<i64>, Option<String>) =
+                sqlx::query_as("SELECT state, winner, reason FROM ladder_sets WHERE id = ?")
+                    .bind(id)
+                    .fetch_one(&app.state.db)
+                    .await
+                    .unwrap();
+            let first_acc: i64 = sqlx::query_scalar("SELECT id FROM accounts WHERE sub = ?")
+                .bind(sub_first)
+                .fetch_one(&app.state.db)
+                .await
+                .unwrap();
+            assert_eq!((st.as_str(), winner), ("done", Some(first_acc)), "{reason:?}");
+            let bracket: String = sqlx::query_scalar("SELECT state FROM sets WHERE event_id = ? AND set_id = 0")
+                .bind(event)
+                .fetch_one(&app.state.db)
+                .await
+                .unwrap();
+            assert_eq!(bracket, "done");
+        }
+    }
+}
+
+/// A tick and a player's move on the same due step: one move, never two.
+#[tokio::test]
+async fn a_tick_racing_a_move_makes_one_move() {
+    let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(ladder_cfg())).await;
+    let (_, id) = ready_set(&app).await;
+    let (first, t) = at_strikes(&app, id).await;
+    let before = move_count(&app, id).await;
+    let late = t + 30;
+    let l = loaded(&app, id).await;
+    let state = app.state.clone();
+    let tick = tokio::spawn(async move { ladder::queue::tick(&state, late).await.unwrap() });
+    let db = app.state.db.clone();
+    let (rev, game) = (l.row.rev, l.row.game);
+    let mv = tokio::spawn(async move {
+        let mut tx = begin_write(&db).await.unwrap();
+        let r = procedure::append(&mut tx, id, rev, game, player(first, MvKind::Strike, 31), late, None).await.unwrap();
+        tx.commit().await.unwrap();
+        r.is_ok()
+    });
+    tick.await.unwrap();
+    let _ = mv.await.unwrap();
+    assert_eq!(move_count(&app, id).await, before + 1);
 }

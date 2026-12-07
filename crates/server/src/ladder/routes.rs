@@ -913,6 +913,8 @@ async fn back(
         .bind(id)
         .execute(&mut *tx)
         .await?;
+    // A bracket set's procedure timers run again (procedure.rs).
+    super::procedure::sync_pause(&mut tx, id, now_unix()).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
