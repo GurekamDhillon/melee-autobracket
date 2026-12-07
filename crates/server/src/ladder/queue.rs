@@ -556,6 +556,7 @@ pub async fn tick(state: &AppState, now: i64) -> Result<(), sqlx::Error> {
     )
     .fetch_all(&state.db)
     .await?;
+    let live: Vec<i64> = active.iter().map(|r| r.0).collect();
     for (id, a, b, code_a, code_b, created, last, bracket_set) in active {
         let mut tx = begin_write(&state.db).await?;
         super::ingest::settle(&mut tx, cfg, id, now).await?;
@@ -625,6 +626,8 @@ pub async fn tick(state: &AppState, now: i64) -> Result<(), sqlx::Error> {
         }
         tx.commit().await?;
     }
+    // The procedure long-polls' watches of sets no longer active, with no one waiting.
+    state.ladder.procs.prune(&live);
     Ok(())
 }
 
