@@ -138,8 +138,8 @@ pub(crate) async fn finish_set(
             sqlx::query("RELEASE recaps").execute(&mut *conn).await?;
         }
     }
-    let wname = super::display_name(conn, winner).await?;
-    let lname = super::display_name(conn, loser).await?;
+    let wname = super::posts::escape_name(&super::display_name(conn, winner).await?);
+    let lname = super::posts::escape_name(&super::display_name(conn, loser).await?);
     let (ws, ls) = if a_won { (wa, wb) } else { (wb, wa) };
     // Copy-rule exception, allow-listed on purpose: this Discord result post is a sentence and
     // awaits the owner's approval (open question in the site-copy ledger). It is outside the

@@ -13,6 +13,21 @@ const MAX_BODY: usize = 300;
 /// A post is retried this many times, then left unsent.
 const MAX_ATTEMPTS: i64 = 5;
 
+/// A player- or organiser-chosen name made inert for a post: Discord markdown characters
+/// backslash-escaped (no masked links, headings, spoilers or formatting) and `://` broken so a
+/// name cannot become a link. Applied to each name part, never to the finished line, so the
+/// site's own link in the post stays a link.
+pub fn escape_name(name: &str) -> String {
+    let mut out = String::with_capacity(name.len() + 8);
+    for c in name.chars() {
+        if matches!(c, '\\' | '*' | '_' | '~' | '`' | '|' | '>' | '<' | '#' | '-' | '[' | ']' | '(' | ')' | ':') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// Queues a post (inside the caller's transaction).
 pub async fn queue(conn: &mut SqliteConnection, body: &str, now: i64) -> Result<(), sqlx::Error> {
     let mut text: String = body
@@ -108,5 +123,22 @@ pub async fn run(state: AppState) {
         if let Err(e) = send_pending(&state, &client).await {
             tracing::warn!(error = %e, "ladder poster failed");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::escape_name;
+
+    /// Security audit L8: a name cannot carry a masked link, a bare link or formatting.
+    #[test]
+    fn names_are_inert_in_posts() {
+        assert_eq!(
+            escape_name("[Claim reward](https://evil.example)"),
+            r"\[Claim reward\]\(https\://evil.example\)"
+        );
+        assert_eq!(escape_name("# big ||spoiler|| *b* _i_ ~s~ `c` > q"), r"\# big \|\|spoiler\|\| \*b\* \_i\_ \~s\~ \`c\` \> q");
+        assert_eq!(escape_name(r"a\b"), r"a\b");
+        assert_eq!(escape_name("Peace"), "Peace");
     }
 }

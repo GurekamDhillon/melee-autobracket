@@ -173,6 +173,7 @@ async fn announce(
         return Ok(());
     }
     let site = cfg.site.trim_end_matches('/');
+    let name = crate::ladder::posts::escape_name(name);
     crate::ladder::posts::queue(conn, &format!("{name} · {what} · {site}/events/{id}"), now).await
 }
 
