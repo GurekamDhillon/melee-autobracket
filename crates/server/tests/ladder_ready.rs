@@ -112,6 +112,22 @@ async fn a_busy_poll_is_not_presence() {
     assert_eq!(set_row(&app, id).await.unwrap().0, "active");
 }
 
+/// The game client's presence as a POST (security audit L9): a bearer needs no CSRF header,
+/// honours busy, and answers the queue status.
+#[tokio::test]
+async fn presence_is_a_post_for_the_game_client() {
+    let app = TestApp::spawn_identity(app_cfg).await;
+    let (id, _, _) = pending_pair(&app).await;
+    let r = call(&app, "sub-1", Method::POST, "/ladder/api/presence?busy=1", None).await;
+    assert_eq!(r.status(), 200);
+    assert_eq!(r.json::<Value>().await.unwrap()["seen"], json!([false, false]));
+    for sub in ["sub-1", "sub-2"] {
+        let st: Value = call(&app, sub, Method::POST, "/ladder/api/presence", None).await.json().await.unwrap();
+        assert!(st["state"] == "waiting" || st["state"] == "matched", "{st}");
+    }
+    assert_eq!(set_row(&app, id).await.unwrap().0, "active");
+}
+
 #[tokio::test]
 async fn an_expired_pairing_requeues_both_and_the_unseen_one_is_away() {
     let app = TestApp::spawn_identity(app_cfg).await;

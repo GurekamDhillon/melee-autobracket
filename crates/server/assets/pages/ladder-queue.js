@@ -122,7 +122,12 @@
   // Signed out, /me answers `{"account_id": null}` (older servers: 401).
   async function refresh() {
     try {
-      const m = await getJson("/ladder/api/me");
+      let m = await getJson("/ladder/api/me");
+      if (m.account_id !== null) {
+        // This page open is presence for a pending pairing (a POST, so another site cannot fake it).
+        const q = await send("POST", "/ladder/api/presence").catch(() => null);
+        if (q) m = Object.assign({}, m, { queue: q });
+      }
       if (m.account_id === null) signedOut();
       else { render(m); setNotice("status", ""); }
       $("main").removeAttribute("aria-busy");

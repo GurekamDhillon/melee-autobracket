@@ -37,6 +37,7 @@ pub fn router() -> Router<AppState> {
         .route("/ladder/api/queue", get(queue_status).post(join).delete(leave))
         .route("/ladder/api/sets/{id}/forfeit", post(forfeit))
         .route("/ladder/api/sets/{id}/back", post(back))
+        .route("/ladder/api/presence", post(presence))
         .route("/ladder/api/admin/sets/{id}/resolve", post(resolve))
         .route("/ladder/api/admin/seasons", post(new_season))
         .route("/ladder/api/admin/reports", get(open_reports))
@@ -612,6 +613,7 @@ async fn set(
 async fn me(
     State(state): State<AppState>,
     Query(presence): Query<Presence>,
+    headers: HeaderMap,
     user: Result<LadderUser, ApiError>,
 ) -> Result<Response, ApiError> {
     let cfg = cfg(&state)?;
@@ -641,7 +643,7 @@ async fn me(
         .map(|u| format!("{u}?size=64"));
     drop(conn);
     let now = now_unix();
-    queue::touch(&state, user.account_id, now, presence.busy()).await?;
+    legacy_presence(&state, &headers, user.account_id, now, &presence).await?;
     let status = queue::status(&state, user.account_id, now).await?;
     let body = Json(json!({
         "account_id": user.account_id,
@@ -729,8 +731,9 @@ async fn link(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// `?busy=1` on `GET queue` / `GET me`: the game client is still in another game, so this poll is
-/// no sign that it is ready for a pending pairing ([`queue::touch`]).
+/// `?busy=1` on `POST presence` (and a bearer's `GET queue` / `GET me`): the game client is still
+/// in another game, so this poll is no sign that it is ready for a pending pairing
+/// ([`queue::touch`]).
 #[derive(Deserialize, Default)]
 struct Presence {
     #[serde(default)]
@@ -743,7 +746,39 @@ impl Presence {
     }
 }
 
+/// A GET is never presence for a web session (security audit L9: a cross-site top-level
+/// navigation carries the cookie and would start the victim's set). A bearer's GET (the game
+/// client, which a hostile page cannot make) still is, until the client moves to `POST presence`.
+async fn legacy_presence(
+    state: &AppState,
+    headers: &HeaderMap,
+    account: i64,
+    now: i64,
+    presence: &Presence,
+) -> Result<(), ApiError> {
+    if headers.contains_key(header::AUTHORIZATION) {
+        queue::touch(state, account, now, presence.busy()).await?;
+    }
+    Ok(())
+}
+
 async fn queue_status(
+    State(state): State<AppState>,
+    Query(presence): Query<Presence>,
+    headers: HeaderMap,
+    LadderUser(user): LadderUser,
+) -> Result<Response, ApiError> {
+    cfg(&state)?;
+    let now = now_unix();
+    legacy_presence(&state, &headers, user.account_id, now, &presence).await?;
+    Ok(per_viewer(Json(queue::status(&state, user.account_id, now).await?), true))
+}
+
+/// `POST /ladder/api/presence` (`?busy=1` allowed): the player's client or queue page is here,
+/// so their side of a pending pairing is ready and they are no longer `away`
+/// ([`queue::touch`]). A web session needs the CSRF header and Origin, as every write does; a
+/// bearer does not. Answers the queue status, as `GET /ladder/api/queue`.
+async fn presence(
     State(state): State<AppState>,
     Query(presence): Query<Presence>,
     LadderUser(user): LadderUser,

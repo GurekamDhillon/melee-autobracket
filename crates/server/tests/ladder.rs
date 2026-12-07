@@ -603,9 +603,19 @@ async fn pairing_waits_for_the_window_to_cover_the_gap() {
     let sets = ladder::queue::pair(&app.state, now + 1000 + 25).await.unwrap();
     assert_eq!(sets.len(), 1, "window 350 covers 300");
     // The ready check: sub-1's poll alone leaves the pairing waiting; sub-2's starts the set.
+    let status: Value = app.web(&TestWeb::player("sub-1")).post_json("/ladder/api/presence", &json!({})).await.json().await.unwrap();
+    assert_eq!(status["state"], "waiting", "{status}");
+    // A web GET is not presence (security audit L9); the queue page's POST is.
+    app.web(&TestWeb::player("sub-2")).get("/ladder/api/queue").await;
+    app.web(&TestWeb::player("sub-2")).get("/ladder/api/me").await;
     let status: Value = app.web(&TestWeb::player("sub-1")).get("/ladder/api/queue").await.json().await.unwrap();
     assert_eq!(status["state"], "waiting", "{status}");
-    app.web(&TestWeb::player("sub-2")).get("/ladder/api/queue").await;
+    // Without the CSRF header and Origin a web POST is refused, and nothing changes.
+    let r = app.web(&TestWeb::player("sub-2")).request(reqwest::Method::POST, "/ladder/api/presence", &["x-ab-csrf"]).send().await.unwrap();
+    assert_eq!(r.status(), 403);
+    let status: Value = app.web(&TestWeb::player("sub-1")).get("/ladder/api/queue").await.json().await.unwrap();
+    assert_eq!(status["state"], "waiting", "{status}");
+    app.web(&TestWeb::player("sub-2")).post_json("/ladder/api/presence", &json!({})).await;
     let status: Value = app.web(&TestWeb::player("sub-1")).get("/ladder/api/queue").await.json().await.unwrap();
     assert_eq!(status["state"], "matched");
     assert_eq!(status["opponent_code"], "TEST#002");

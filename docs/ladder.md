@@ -166,13 +166,16 @@ account's Spectator ID. Its **Spectate Remote Control** feature (Launcher settin
   games, and does not poll the site during an online fight, so a pairing does not start at once.
   A new pairing is `pending` (no games, no broadcast, not on any page) with a deadline
   `ready_by = now + ready_secs` (default 180) until **both** players' clients have been seen
-  again. Being seen is reading the status: `GET /ladder/api/queue` or `GET /ladder/api/me` (the
-  web queue page and stock-Slippi players poll these, so they are seen at once). A player's
-  poll marks their side seen; when both are, the set becomes `active`, `created_at` is reset to
+  again. Being seen is `POST /ladder/api/presence` (the web queue page posts it on every poll,
+  so stock-Slippi players on that page are seen at once; a web session sends the CSRF header and
+  Origin, a bearer does not). A web `GET` is never presence: a hostile page could navigate a
+  signed-in player there and start their set. For the game client a bearer `GET /ladder/api/queue`
+  or `GET /ladder/api/me` still counts as presence (deprecated; a hostile page cannot send a
+  bearer) until the client moves to the POST. A player's presence marks their side seen; when both are, the set becomes `active`, `created_at` is reset to
   that moment and `no_show_secs` counts from there. Meanwhile the status is
   `{"state":"waiting","set_id":N,"opponent":"..","opponent_code":"..","until":<ready_by>,"seen":[me,opponent]}`.
-  A client that is still in another game polls with `?busy=1`: the answer is the same but the
-  poll is not presence (it neither marks the side seen nor clears `away`). At the deadline the
+  A client that is still in another game sends `?busy=1`: the answer is the same but the
+  request is not presence (it neither marks the side seen nor clears `away`). At the deadline the
   pending set is deleted (no post, no cooldown, no strike) and both players go back in the queue
   with their original join times; the one who was not seen is `away` and is not paired until
   their client polls again (or they join again), the other is not. Leaving the queue during a
@@ -189,9 +192,11 @@ account's Spectator ID. Its **Spectate Remote Control** feature (Launcher settin
 
 Our Rust client signs in from the game (game repo, docs/rust-port/notes/ladder-client.md): authorization code +
 PKCE with a loopback redirect, against Zitadel as a **native app** (no secret, `offline_access` for a refresh
-token). It calls `/ladder/api/me`, `/ladder/api/link` and `/ladder/api/queue` with `Authorization: Bearer <JWT>`.
+token). It calls `/ladder/api/me`, `/ladder/api/link`, `/ladder/api/queue` and `POST /ladder/api/presence` with
+`Authorization: Bearer <JWT>`. Presence (the ready check) is the `POST /ladder/api/presence` (`?busy=1` while
+in another game); its answer is the queue status. The older bearer `GET` presence still works but is deprecated.
 
-- `identity.native_client_id` names that app. A bearer token is accepted on those three routes only
+- `identity.native_client_id` names that app. A bearer token is accepted on those routes only
   (`identity::LadderUser`): signature against the issuer's JWKS, `iss`, `aud` containing the native client id,
   `exp`, `sub`. The same `sub` as the web sign-in, so the same account. No proxy header and no CSRF header are
   needed (no cookie is involved); groups are never taken from it (never an organiser). A bad bearer token is 401
@@ -354,6 +359,7 @@ Sign-up and check-in stay on the website.
 | GET/POST/DELETE | `/ladder/api/queue` | signed in | status / join (204; refusals carry `code`: 403 `not_member`, 409 `no_code`, `in_set` (+`set_id`), `cooldown` (+`until`)) / leave |
 | POST | `/ladder/api/sets/{id}/forfeit` | the set's two players | 200 `{"set": {"id", "state", "wins": [me, opponent]}}`; the caller forfeits the set in play; 404 not theirs, 409 `not_active` |
 | POST | `/ladder/api/sets/{id}/back` | the set's two players | 204; the between-games wait ends; 404 not theirs, 409 `not_active` |
+| POST | `/ladder/api/presence` (`?busy=1`) | signed in (web: CSRF header and Origin) | the ready check's presence; answers the queue status |
 | GET | `/r/{share_id}`, `/r/{share_id}/{panel}.png`, `/ladder/api/recaps/{share_id}` | anyone with the link | a recap (see [Recaps](#recaps)) |
 | POST | `/ladder/api/recap/{share_id}/report` `{"game_id"}` | the set's two players | 204 |
 | GET | `/overlay/{key}/scorebug`, `/overlay/{key}/swing`, `/overlay/{key}/recap`, `/ladder/api/overlay/{key}`, `/ladder/api/overlay/{key}/recap` | anyone with the key | stream overlays (see [Stream overlays](#stream-overlays)) |
