@@ -1467,10 +1467,10 @@ open" go to the ladder's Discord webhook when one is configured.
 | DELETE | `/admin/api/ruleset` | organiser | none | 204: back to the config file's | 401, 403 |
 | DELETE | `/admin/api/series/{id}` | organiser | none | 200 `{events_removed}`: the series and its upcoming events nobody entered go; past, live and entered events stay as one-off events | 404 |
 | DELETE | `/admin/api/events/{id}` | organiser | none | 204: a one-off event nobody entered, open or cancelled | 404, 409 entrants, started or a series event |
-| GET | `/admin/api/test-data` | organiser | none | 200 `{present}` | 401, 403 |
-| POST | `/admin/api/test-data/seed` | organiser | none | 201 `{accounts, players, events, series, ladder_sets}`: the staging test data (`src/testdata.rs`) | 409 already seeded |
+| GET | `/admin/api/test-data` | organiser | none | 200 `{present, allowed}` (`allowed`: the server sets `allow_test_data`) | 401, 403 |
+| POST | `/admin/api/test-data/seed` | organiser | `{confirm: "seed"}` | 201 `{accounts, players, events, series, ladder_sets}`: the staging test data (`src/testdata.rs`) | 400 without the confirm, 403 `test_data_off` without `allow_test_data`, 409 already seeded |
 | POST | `/admin/api/test-data/remove` | organiser | `{confirm: "remove"}` | 200 the counts removed: exactly the test rows | 400 without the confirm |
-| POST | `/v1/admin/test-data/seed` | organiser key | none | as `POST /admin/api/test-data/seed` (`autobracket admin test-data seed`) | 401, 409 |
+| POST | `/v1/admin/test-data/seed` | organiser key | none | as `POST /admin/api/test-data/seed` (`autobracket admin test-data seed`) | 401, 403 `test_data_off`, 409 |
 | POST | `/v1/admin/test-data/remove` | organiser key | none | as `POST /admin/api/test-data/remove` (`autobracket admin test-data remove`) | 401 |
 | GET | `/v1/events/{id}/signup` | anyone | none | 200 `{signed_in, entered, player, checkin ({opens_at, closes_at} or null), checked_in}` | |
 | POST | `/v1/events/{id}/checkin` | signed in | none | 204 (again: 204) | 409 `code`: `no_player`, `not_entered`, `no_checkin`, `not_open` |

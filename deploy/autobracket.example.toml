@@ -21,6 +21,9 @@ to_keys = []
 # !!! parses as-is; it switches off the check that refuses a server nobody can administer.
 # !!! `autobracket init` writes a config with a real key and without this line.
 allow_no_organiser = true
+# Lets organisers seed the marked test data (admin page, `autobracket admin test-data seed`).
+# Staging only; leave it false on a production server.
+allow_test_data = false
 # Public keys of external verifier workers, lowercase hex (for verifier mode "external").
 verifier_keys = []
 # Engine builds clients may sign up with, and the verifier must run (it refuses to start, or

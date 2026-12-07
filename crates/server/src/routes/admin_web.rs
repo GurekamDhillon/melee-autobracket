@@ -983,18 +983,27 @@ async fn delete_event(
 
 // ---- staging test data --------------------------------------------------------------------
 
-/// `GET /admin/api/test-data`: `{present}`: whether seeded test data is on the site.
+/// `GET /admin/api/test-data`: `{present, allowed}`: whether seeded test data is on the site,
+/// and whether this server may seed it (`allow_test_data`).
 async fn test_data(State(state): State<AppState>, _admin: AdminUser) -> Result<Json<Value>, ApiError> {
     let mut conn = state.db.acquire().await?;
-    Ok(Json(json!({ "present": crate::testdata::present(&mut conn).await? })))
+    Ok(Json(json!({
+        "present": crate::testdata::present(&mut conn).await?,
+        "allowed": state.cfg.allow_test_data,
+    })))
 }
 
-/// `POST /admin/api/test-data/seed`: seeds the staging test data (`crate::testdata`). → `201`
-/// with the counts made; 409 when it is already there.
+/// `POST /admin/api/test-data/seed {"confirm": "seed"}`: seeds the staging test data
+/// (`crate::testdata`). → `201` with the counts made; 409 when it is already there; 403
+/// `test_data_off` unless the server sets `allow_test_data`.
 async fn seed_test_data(
     State(state): State<AppState>,
     admin: AdminUser,
+    Json(req): Json<RemoveReq>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
+    if !req.confirm.trim().eq_ignore_ascii_case("seed") {
+        return Err(bad("confirm must be \"seed\""));
+    }
     let made = crate::testdata::seed(&state, &actor(&admin), now_unix()).await?;
     Ok((StatusCode::CREATED, Json(made)))
 }

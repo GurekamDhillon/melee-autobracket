@@ -406,6 +406,7 @@ async fn signups_and_check_in_are_announced_when_a_channel_is_configured() {
     // Nothing listens there: the posts stay queued, which is what is checked.
     std::fs::write(&hook, "http://127.0.0.1:9/api/webhooks/1/x").unwrap();
     let app = TestApp::spawn_identity(|cfg| {
+        cfg.allow_test_data = true;
         cfg.ladder = Some(LadderConfig {
             site: "https://melee.test".into(),
             webhook_url_file: Some(hook),
@@ -903,18 +904,23 @@ async fn test_data_seeds_and_removes_exactly_its_rows() {
     let posts_before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ladder_posts").fetch_one(db).await.unwrap();
 
     for who in [TestWeb::player("sub-owner"), admin_no_mfa(), admin_stale()] {
-        assert_eq!(send(&app, &who, Method::POST, "/admin/api/test-data/seed", None).await.0, 403);
+        assert_eq!(send(&app, &who, Method::POST, "/admin/api/test-data/seed", Some(&json!({"confirm": "seed"}))).await.0, 403);
         assert_eq!(send(&app, &who, Method::POST, "/admin/api/test-data/remove", Some(&json!({"confirm": "remove"}))).await.0, 403);
         assert_eq!(send(&app, &who, Method::GET, "/admin/api/test-data", None).await.0, 403);
     }
     assert_eq!(get(&app, "/admin/api/test-data").await["present"], false);
+    assert_eq!(get(&app, "/admin/api/test-data").await["allowed"], true);
     // (After the refusals above: they made the refused organisers' accounts.)
     let before = table_counts(&app).await;
-    let (status, made) = post(&app, "/admin/api/test-data/seed", &json!({})).await;
+    // Seed takes a typed confirm, as Remove does.
+    for body in [json!({}), json!({"confirm": "yes"})] {
+        assert_eq!(post(&app, "/admin/api/test-data/seed", &body).await.0, 400);
+    }
+    let (status, made) = post(&app, "/admin/api/test-data/seed", &json!({"confirm": "seed"})).await;
     assert_eq!(status, 201, "{made}");
     assert_eq!(made, json!({"accounts": 12, "players": 2, "events": 8, "series": 4, "ladder_sets": 5}));
     assert_eq!(get(&app, "/admin/api/test-data").await["present"], true);
-    assert_eq!(post(&app, "/admin/api/test-data/seed", &json!({})).await.0, 409);
+    assert_eq!(post(&app, "/admin/api/test-data/seed", &json!({"confirm": "seed"})).await.0, 409);
 
     // Events: every state, both formats, Bo3 and Bo5, with and without check-in.
     let evs: Vec<(String, String, String, Option<i64>, i64)> = sqlx::query_as(
@@ -1004,13 +1010,17 @@ async fn test_data_seeds_and_removes_exactly_its_rows() {
     let actions: Vec<String> = audit_actions(&app).await.into_iter().map(|(a, _, _)| a).collect();
     assert!(actions.contains(&"testdata.seed".to_owned()) && actions.contains(&"testdata.remove".to_owned()));
     // And it can be seeded again.
-    assert_eq!(post(&app, "/admin/api/test-data/seed", &json!({})).await.0, 201);
+    assert_eq!(post(&app, "/admin/api/test-data/seed", &json!({"confirm": "seed"})).await.0, 201);
 }
 
 /// The signed routes behind `autobracket admin test-data seed|remove`.
 #[tokio::test]
 async fn test_data_over_the_signed_api() {
-    let app = TestApp::spawn(|cfg| cfg.ladder = Some(ladder_cfg())).await;
+    let app = TestApp::spawn(|cfg| {
+        cfg.allow_test_data = true;
+        cfg.ladder = Some(ladder_cfg());
+    })
+    .await;
     let to = app.as_to();
     let res = to.post_json("/v1/admin/test-data/seed", &json!({})).await;
     assert_eq!(res.status(), 201);
@@ -1021,4 +1031,19 @@ async fn test_data_over_the_signed_api() {
     assert_eq!(left, 0);
     let unsigned = reqwest::Client::new().post(format!("{}/v1/admin/test-data/seed", app.url)).send().await.unwrap();
     assert_eq!(unsigned.status(), 401);
+}
+
+/// Security audit M2: a server without `allow_test_data` (the default, production) refuses Seed
+/// on both paths, and the organiser page is told so.
+#[tokio::test]
+async fn test_data_is_refused_unless_the_server_allows_it() {
+    let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(ladder_cfg())).await;
+    assert!(!app.state.cfg.allow_test_data);
+    assert_eq!(get(&app, "/admin/api/test-data").await["allowed"], false);
+    let (status, body) = post(&app, "/admin/api/test-data/seed", &json!({"confirm": "seed"})).await;
+    assert_eq!((status, &body["code"]), (403, &json!("test_data_off")), "{body}");
+    let res = app.as_to().post_json("/v1/admin/test-data/seed", &json!({})).await;
+    assert_eq!(res.status(), 403);
+    let made: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM test_data").fetch_one(&app.state.db).await.unwrap();
+    assert_eq!(made, 0);
 }

@@ -717,7 +717,13 @@
     const p = panel("Test data", null, el("span", "ld-chip" + (d.present ? " ok" : ""), d.present ? "Seeded" : "None"));
     const acts = el("div", "adm-acts");
     if (!d.present) {
-      acts.append(armed("Seed", async (b) => { if (await act(b, () => api("POST", "/admin/api/test-data/seed"))) refresh(); }));
+      if (d.allowed) {
+        acts.append(typed("Seed", () => "seed", async (b, confirm) => {
+          const ok = await act(b, () => api("POST", "/admin/api/test-data/seed", { confirm }));
+          if (ok) refresh();
+          return ok;
+        }));
+      }
     } else {
       acts.append(typed("Remove", () => "remove", async (b, confirm) => {
         const ok = await act(b, () => api("POST", "/admin/api/test-data/remove", { confirm }));

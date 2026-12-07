@@ -99,6 +99,9 @@ fn with_best_of(mut r: Ruleset, best_of: u8) -> Ruleset {
 /// Seeds the test data (module docs). 409 when some is already there (remove it first).
 /// Returns the counts made.
 pub async fn seed(state: &AppState, actor: &Actor, now: i64) -> Result<Value, ApiError> {
+    if !state.cfg.allow_test_data {
+        return Err(ApiError::coded(axum::http::StatusCode::FORBIDDEN, "test_data_off", "test data is off on this server"));
+    }
     let mut tx = begin_write(&state.db).await?;
     if present(&mut tx).await? {
         return Err(ApiError::new(axum::http::StatusCode::CONFLICT, "test data is already seeded"));

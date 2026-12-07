@@ -533,7 +533,7 @@ pub(super) fn parse_stored<T: serde::de::DeserializeOwned>(
 
 /// `POST /v1/admin/test-data/seed` (`autobracket admin test-data seed`): the staging test data
 /// (`crate::testdata`), as the organiser page's Seed. → `201` with the counts made; 409 when it
-/// is already there.
+/// is already there; 403 `test_data_off` unless the server sets `allow_test_data`.
 pub async fn seed_test_data(
     State(state): State<AppState>,
     to: To,

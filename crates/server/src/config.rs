@@ -26,6 +26,10 @@ pub struct Config {
     /// for trying the server out.
     #[serde(default)]
     pub allow_no_organiser: bool,
+    /// Lets organisers seed the marked test data (`crate::testdata`). Off by default: only a
+    /// staging server sets it; a production server refuses Seed (403 `test_data_off`).
+    #[serde(default)]
+    pub allow_test_data: bool,
     #[serde(default)]
     pub verifier_keys: Vec<String>,
     /// Accepted engine builds, for clients at sign-up and for the verifier; empty accepts any.
@@ -389,6 +393,7 @@ impl Config {
             require_invite: false,
             to_keys,
             allow_no_organiser: false,
+            allow_test_data: false,
             verifier_keys: Vec::new(),
             accepted_builds: Vec::new(),
             upload_timeout_secs: default_upload_timeout_secs(),
