@@ -32,6 +32,11 @@ pub struct Ruleset {
     /// absent, as `starter_stages` when empty.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stage_bans: Option<u8>,
+    /// The set procedure (stage strikes, bans, picks, character order) for sets played from
+    /// the site; absent means `melee-standard` built from the stages above
+    /// ([`Ruleset::procedure`]). Left out of the JSON when absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub procedure: Option<crate::procedure::Procedure>,
 }
 
 impl Default for Ruleset {
@@ -47,6 +52,7 @@ impl Default for Ruleset {
             any_client: false,
             starter_stages: vec![],
             stage_bans: None,
+            procedure: None,
         }
     }
 }
@@ -62,18 +68,31 @@ impl Ruleset {
         }
     }
 
-    /// How many stages the winner of a game bans: `stage_bans`, or 2 when unset, but never
-    /// more than one fewer than the legal stages, so a stage is always left to pick.
-    pub fn effective_stage_bans(&self) -> u8 {
+    /// How many stages the winner of a game bans in a set of `best_of` games: `stage_bans`,
+    /// or when unset 1 in a best of 3 (or less) and 0 in a best of 5 (or more), as Melee
+    /// rulesets do; never more than one fewer than the legal stages, so a stage is always
+    /// left to pick.
+    pub fn effective_stage_bans(&self, best_of: u8) -> u8 {
         let fit = u8::try_from(self.legal_stages.len().saturating_sub(1)).unwrap_or(u8::MAX);
-        self.stage_bans.unwrap_or(2).min(fit)
+        let default = if best_of >= 5 { 0 } else { 1 };
+        self.stage_bans.unwrap_or(default).min(fit)
+    }
+
+    /// The set procedure: `procedure`, or the `melee-standard` preset built from these rules.
+    pub fn procedure(&self) -> crate::procedure::Procedure {
+        match &self.procedure {
+            Some(p) => p.clone(),
+            None => crate::procedure::preset("melee-standard", self)
+                .expect("melee-standard is a preset"),
+        }
     }
 
     /// Checks that games can be played and judged under these rules: `best_of` and
     /// `best_of_finals` odd (so not 0), `stocks` at least 1, at least one legal stage, and
     /// every `allowed_gecko` entry shaped like a SHA-256 ([`is_gecko_hash`]), every
     /// `starter_stages` entry legal, and an explicit `stage_bans` fewer than the legal stages
-    /// when there is more than one (so a stage is left to pick). The error names
+    /// when there is more than one (so a stage is left to pick), and an explicit `procedure`
+    /// inside `legal_stages` ([`crate::procedure::validate`]). The error names
     /// the field first (e.g. `best_of must be ...`).
     pub fn validate(&self) -> Result<(), String> {
         for (field, n) in [
@@ -106,6 +125,9 @@ impl Ruleset {
                     "stage_bans must be fewer than the {legal} legal stages, not {bans}"
                 ));
             }
+        }
+        if let Some(p) = &self.procedure {
+            crate::procedure::validate(p, self, false)?;
         }
         if let Some(bad) = self.allowed_gecko.iter().find(|h| !is_gecko_hash(h)) {
             return Err(format!(
