@@ -17,6 +17,8 @@ use crate::db::now_unix;
 use crate::routes::ApiError;
 use crate::state::AppState;
 
+/// Largest body of an organiser's file upload ([`ToFile`]): an art pack file.
+pub const MAX_ART_FILE_BYTES: usize = 2 << 20;
 /// How long a nonce is remembered; longer than any request time can be accepted.
 const NONCE_TTL_SECS: i64 = 300;
 /// Largest body of every route except replay upload (which takes `cfg.max_replay_bytes`).
@@ -56,6 +58,13 @@ pub struct PlayerUpload(pub Player);
 
 /// A tournament organiser: 403 unless the key is in `cfg.to_keys`.
 pub struct To {
+    pub key: String,
+    pub body: Bytes,
+}
+
+/// A tournament organiser sending a file (a moment's silhouette): as [`To`], with a body of up
+/// to [`MAX_ART_FILE_BYTES`] and [`UPLOAD_BODY_TIMEOUT`] to send it.
+pub struct ToFile {
     pub key: String,
     pub body: Bytes,
 }
@@ -283,6 +292,22 @@ impl FromRequestParts<AppState> for PlayerHead {
             key: p.key,
             signer: head.key,
             tag: p.tag,
+        })
+    }
+}
+
+impl FromRequest<AppState> for ToFile {
+    type Rejection = Rejection;
+
+    async fn from_request(req: Request, state: &AppState) -> Result<Self, Rejection> {
+        let limit = BodyLimit {
+            bytes: MAX_ART_FILE_BYTES,
+            timeout: UPLOAD_BODY_TIMEOUT,
+        };
+        let s = authenticate(req, state, Role::To, limit).await?;
+        Ok(ToFile {
+            key: s.key,
+            body: s.body,
         })
     }
 }

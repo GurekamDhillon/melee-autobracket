@@ -90,6 +90,8 @@ pub fn router() -> Router<AppState> {
         .route("/v1/admin/players/{old_key}/rekey", post(admin::rekey))
         .route("/v1/admin/test-data/seed", post(admin::seed_test_data))
         .route("/v1/admin/test-data/remove", post(admin::remove_test_data))
+        .route("/v1/admin/moments/export", get(crate::moments::export_route))
+        .route("/v1/admin/moments/{id}/svg", post(crate::moments::import_route))
         .route("/v1/quarantine", get(quarantine::list))
         .route("/v1/quarantine/{id}/replay/{slot}", get(quarantine::replay))
         .route("/v1/verify/claim", post(verify_jobs::claim))
