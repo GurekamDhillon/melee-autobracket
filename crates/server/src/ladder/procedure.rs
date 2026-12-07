@@ -443,3 +443,230 @@ pub async fn run_due(conn: &mut SqliteConnection, secret: &[u8], id: i64, now: i
     }
     Ok(made)
 }
+
+/// The step kinds a client can show, from its `X-Procedure-Steps` header (`character,strike,...`).
+pub fn parse_caps(header: &str) -> Vec<String> {
+    let mut out: Vec<String> = header
+        .split(',')
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty() && s.len() <= 32 && s.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))
+        .take(16)
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Records `slot`'s capabilities (`caps`, when the request carried the header) and its presence:
+/// a player the set waits for (two missed turns, or a dropped game) is back. Bumps the revision
+/// on a change.
+pub async fn presence(
+    conn: &mut SqliteConnection,
+    id: i64,
+    slot: u8,
+    caps: Option<Vec<String>>,
+    now: i64,
+) -> Result<(), sqlx::Error> {
+    let Some(row) = set_row(conn, id).await? else {
+        return Ok(());
+    };
+    if let Some(caps) = caps {
+        if row.caps[usize::from(slot)] != caps {
+            let mut all = row.caps.clone();
+            all[usize::from(slot)] = caps;
+            sqlx::query("UPDATE ladder_sets SET proc_caps = ? WHERE id = ?")
+                .bind(serde_json::to_string(&all).unwrap_or_default())
+                .bind(id)
+                .execute(&mut *conn)
+                .await?;
+            bump(conn, id).await?;
+        }
+    }
+    if row.state == "active" && row.rejoin.is_some_and(|(_, side, _)| side == slot) {
+        sqlx::query("UPDATE ladder_sets SET rejoin_by = NULL WHERE id = ?")
+            .bind(id)
+            .execute(&mut *conn)
+            .await?;
+        sync_pause(conn, id, now).await?;
+        tracing::info!(set = id, slot, "procedure: the player is back");
+    }
+    Ok(())
+}
+
+fn who(slot: u8, me: u8) -> &'static str {
+    if slot == me {
+        "me"
+    } else {
+        "opponent"
+    }
+}
+
+/// Whether both sides' clients can show `kind` (immediate steps need nothing).
+fn covered(caps: &[Vec<String>; 2], kind: Option<engine::StepKind>) -> bool {
+    match kind {
+        Some(k) if k.immediate() => caps.iter().all(|c| !c.is_empty()),
+        Some(k) => caps.iter().all(|c| c.iter().any(|s| s == k.as_str())),
+        None => caps.iter().all(|c| !c.is_empty()),
+    }
+}
+
+/// A game excluded for its stage that the players may still keep (S6): `(game id, proc game,
+/// keep_a, keep_b)`.
+pub type KeepOffer = (i64, u8, bool, bool);
+
+/// `ProcedureState` (docs/set-procedure.md) as player `me` (0 = side a) sees it at `now`.
+/// `playing`: a live game of the set is being followed.
+pub fn view_json(
+    l: &Loaded,
+    st: &State,
+    me: u8,
+    now: i64,
+    playing: bool,
+    keep: Option<KeepOffer>,
+    site: &str,
+) -> serde_json::Value {
+    use engine::{CharCell, StageCell};
+    use serde_json::json;
+    let v = engine::view(st, me);
+    let row = &l.row;
+    let phase = match row.state.as_str() {
+        "done" | "void" => "done",
+        "disputed" => "review",
+        _ if row.rejoin.is_some() => "rejoin_wait",
+        _ if v.done && playing => "playing",
+        _ if v.done => "ready",
+        _ => "procedure",
+    };
+    let step = v.step.map(|s| {
+        json!({
+            "kind": s.kind.as_str(),
+            "who": match s.slot {
+                _ if s.kind.immediate() => "site",
+                Some(slot) => who(slot, me),
+                // Both declare: once one has, the step is the other's.
+                None => match (v.chars[0], v.chars[1]) {
+                    (CharCell::Waiting, CharCell::Waiting) => "both",
+                    (CharCell::Waiting, _) => who(0, me),
+                    _ => who(1, me),
+                },
+            },
+            "left": s.left,
+            "deadline": row.wall(s.deadline(), now),
+            "timer_s": s.timer_s,
+        })
+    });
+    let stages: Vec<serde_json::Value> = v
+        .stages
+        .iter()
+        .map(|s| {
+            let (state, by) = match s.cell {
+                StageCell::Open => ("open", None),
+                StageCell::OutOfPool => ("out_of_pool", None),
+                StageCell::Struck { by } => ("struck", Some(who(by, me))),
+                StageCell::Banned { by } => ("banned", Some(who(by, me))),
+                StageCell::WonHere { slot } => ("won_here", Some(who(slot, me))),
+                StageCell::Chosen => ("chosen", None),
+            };
+            let by = if s.by_organiser { Some("organiser") } else { by };
+            let mut o = json!({"id": s.id, "state": state});
+            if let Some(by) = by {
+                o["by"] = json!(by);
+            }
+            o
+        })
+        .collect();
+    let ch = |c: CharCell| match c {
+        CharCell::Waiting => json!(null),
+        CharCell::Declared(f) | CharCell::Open(f) => json!(f),
+        CharCell::TimedOut => json!("timed_out"),
+        CharCell::Hidden => json!("hidden"),
+    };
+    let (m, o) = (usize::from(me), usize::from(1 - me));
+    let paused = if row.org_pause {
+        json!({"by": "organiser", "since": row.paused_at})
+    } else if row.rejoin.is_some() {
+        json!({"by": "rejoin", "since": row.paused_at})
+    } else {
+        json!(null)
+    };
+    let rejoin = row
+        .rejoin
+        .map(|(until, side, _)| json!({"until": until, "side": who(side, me)}));
+    let offers: Vec<serde_json::Value> = v
+        .offers
+        .iter()
+        .map(|x| json!({"n": x.seq, "by": who(x.by, me), "stage": x.stage, "waive": x.stage.is_none()}))
+        .collect();
+    let keep = keep.map(|(_, game, ka, kb)| {
+        let k = [ka, kb];
+        json!({"game": game, "me": k[m], "opponent": k[o]})
+    });
+    json!({
+        "set_id": row.id,
+        "rev": row.rev,
+        "game_no": l.facts.game_no,
+        "best_of": row.best_of,
+        "score": [row.wins[m], row.wins[o]],
+        "phase": phase,
+        "front": if covered(&row.caps, v.step.map(|s| s.kind)) { "game" } else { "web" },
+        "step": step,
+        "first_mover": v.first_mover.map(|f| who(f, me)),
+        "missed": {"me": v.missed[m], "opponent": v.missed[o]},
+        "stages": stages,
+        "characters": {"me": ch(v.chars[m]), "opponent": ch(v.chars[o])},
+        "chosen_stage": v.chosen_stage,
+        "last_auto": v.last_auto.map(|a| json!({"kind": a.kind.as_str(), "who": who(a.slot, me)})),
+        "by_organiser": v.by_organiser,
+        "clause_dropped": v.clause_dropped,
+        "offers": offers,
+        "keep": keep,
+        "paused": paused,
+        "rejoin": rejoin,
+        "procedure": {"preset": l.def.preset, "version": l.def.version},
+        "web_url": format!("{}/ladder/sets/{}", site.trim_end_matches('/'), row.id),
+    })
+}
+
+/// The wrong-stage game of set `id` its players may still keep: the latest game excluded as
+/// `wrong_stage` for the procedure game now running, with no later game in.
+pub async fn keep_offer(conn: &mut SqliteConnection, id: i64, game: u8) -> Result<Option<KeepOffer>, sqlx::Error> {
+    let row: Option<(i64, i64, i64, String, Option<String>)> = sqlx::query_as(
+        "SELECT id, keep_a, keep_b, state, reason FROM ladder_games
+         WHERE set_id = ? AND proc_game = ? ORDER BY first_seen_at DESC, id DESC LIMIT 1",
+    )
+    .bind(id)
+    .bind(i64::from(game))
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(row.and_then(|(gid, ka, kb, st, reason)| {
+        (st == "excluded" && reason.as_deref().is_some_and(|r| r.starts_with(WRONG_STAGE)))
+            .then_some((gid, game, ka != 0, kb != 0))
+    }))
+}
+
+/// The reason an excluded game's row starts with when it was played on another stage than the
+/// procedure chose (P05).
+pub const WRONG_STAGE: &str = "wrong_stage";
+
+/// One tick of bracket set `id`'s procedure (from the queue's tick, in its transaction): the
+/// pause follows the organiser pause and the rejoin wait, then the due moves are made. Answers
+/// the set's revision for the long-polls (None without a procedure).
+pub async fn tick_set(
+    conn: &mut SqliteConnection,
+    cfg: &super::LadderConfig,
+    id: i64,
+    now: i64,
+) -> Result<Option<i64>, sqlx::Error> {
+    let Some(secret) = cfg.procedure_secret.as_ref() else {
+        return Ok(None);
+    };
+    let Some(row) = set_row(conn, id).await? else {
+        return Ok(None);
+    };
+    if row.game == 0 {
+        return Ok(None);
+    }
+    sync_pause(conn, id, now).await?;
+    run_due(conn, secret.0.as_bytes(), id, now).await?;
+    Ok(set_row(conn, id).await?.map(|r| r.rev))
+}

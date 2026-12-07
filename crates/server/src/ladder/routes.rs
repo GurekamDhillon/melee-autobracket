@@ -37,6 +37,8 @@ pub fn router() -> Router<AppState> {
         .route("/ladder/api/queue", get(queue_status).post(join).delete(leave))
         .route("/ladder/api/sets/{id}/forfeit", post(forfeit))
         .route("/ladder/api/sets/{id}/back", post(back))
+        .route("/ladder/api/sets/{id}/procedure", get(procedure_state))
+        .route("/ladder/api/sets/{id}/procedure/moves", post(procedure_move))
         .route("/ladder/api/presence", post(presence))
         .route("/ladder/api/admin/sets/{id}/resolve", post(resolve))
         .route("/ladder/api/admin/seasons", post(new_season))
@@ -913,6 +915,151 @@ async fn back(
         .await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// The longest a procedure long-poll holds (`wait`, seconds).
+const PROC_WAIT_MAX: u64 = 25;
+
+/// The player's slot (0 = side a) in set `id`: 404 for no such set, 403 for an account not
+/// playing it.
+async fn procedure_side(conn: &mut sqlx::SqliteConnection, id: i64, account: i64) -> Result<u8, ApiError> {
+    let row: Option<(i64, i64)> = sqlx::query_as("SELECT a, b FROM ladder_sets WHERE id = ?")
+        .bind(id)
+        .fetch_optional(&mut *conn)
+        .await?;
+    match row {
+        None => Err(ApiError::new(StatusCode::NOT_FOUND, "no such set")),
+        Some((a, _)) if a == account => Ok(0),
+        Some((_, b)) if b == account => Ok(1),
+        Some(_) => Err(ApiError::coded(StatusCode::FORBIDDEN, "not_your_set", "only the set's players see its procedure")),
+    }
+}
+
+/// `ProcedureState` of set `id` for `slot` (404 `no_procedure` for a set without one).
+async fn procedure_view(state: &AppState, id: i64, slot: u8) -> Result<(Value, i64), ApiError> {
+    let site = cfg(state)?.site.clone();
+    let mut conn = state.db.acquire().await?;
+    let Some(l) = super::procedure::load(&mut conn, id).await? else {
+        return Err(ApiError::coded(StatusCode::NOT_FOUND, "no_procedure", "this set has no procedure"));
+    };
+    let st = l
+        .state()
+        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, format!("procedure log: {e}")))?;
+    let keep = super::procedure::keep_offer(&mut conn, id, l.row.game).await?;
+    let playing = state.ladder.relay.following(id);
+    let rev = l.row.rev;
+    Ok((super::procedure::view_json(&l, &st, slot, now_unix(), playing, keep, &site), rev))
+}
+
+/// The capabilities a request announces (`X-Procedure-Steps`).
+fn procedure_caps(headers: &HeaderMap) -> Option<Vec<String>> {
+    headers
+        .get("x-procedure-steps")
+        .and_then(|v| v.to_str().ok())
+        .map(super::procedure::parse_caps)
+}
+
+#[derive(Deserialize)]
+struct ProcedureQuery {
+    rev: Option<i64>,
+    wait: Option<u64>,
+}
+
+/// `GET /ladder/api/sets/{id}/procedure?rev=N&wait=25`: the set's `ProcedureState` for one of its
+/// players, at once when its `rev` is not `N`, else after the next change or `wait` seconds (at
+/// most 25). The request counts as the player's presence (the return window) and records the
+/// `X-Procedure-Steps` it carries.
+async fn procedure_state(
+    State(state): State<AppState>,
+    Query(q): Query<ProcedureQuery>,
+    headers: HeaderMap,
+    LadderUser(user): LadderUser,
+    Path(id): Path<i64>,
+) -> Result<Response, ApiError> {
+    cfg(&state)?;
+    let now = now_unix();
+    let slot = {
+        let mut tx = begin_write(&state.db).await?;
+        let slot = procedure_side(&mut tx, id, user.account_id).await?;
+        super::procedure::presence(&mut tx, id, slot, procedure_caps(&headers), now).await?;
+        tx.commit().await?;
+        slot
+    };
+    let mut rx = state.ladder.procs.subscribe(id);
+    let wait = std::time::Duration::from_secs(q.wait.unwrap_or(PROC_WAIT_MAX).min(PROC_WAIT_MAX));
+    let until = tokio::time::Instant::now() + wait;
+    loop {
+        let (body, rev) = procedure_view(&state, id, slot).await?;
+        state.ladder.procs.publish(id, rev);
+        rx.borrow_and_update();
+        if q.rev != Some(rev) || tokio::time::Instant::now() >= until {
+            return Ok(per_viewer(Json(body), true));
+        }
+        match tokio::time::timeout_at(until, rx.changed()).await {
+            Ok(Ok(())) | Err(_) => continue,
+            Ok(Err(_)) => return Ok(per_viewer(Json(body), true)),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct MoveReq {
+    rev: i64,
+    game_no: u8,
+    kind: String,
+    value: i32,
+}
+
+/// The kinds a player sends to `/procedure/moves`.
+const PLAYER_MOVES: [&str; 4] = ["character", "strike", "ban", "pick"];
+
+/// Appends player `slot`'s move to set `id` and answers its new state, or 409 `{code, state}`
+/// with the fresh state (`stale`, `not_your_turn`, `not_in_pool`, `stage_clause`, `done`,
+/// `wrong_kind`).
+async fn procedure_append(
+    state: &AppState,
+    id: i64,
+    account: i64,
+    headers: &HeaderMap,
+    rev: i64,
+    game_no: u8,
+    kind: bracket::procedure::MvKind,
+    value: i32,
+) -> Result<Response, ApiError> {
+    let now = now_unix();
+    let mut tx = begin_write(&state.db).await?;
+    let slot = procedure_side(&mut tx, id, account).await?;
+    super::procedure::presence(&mut tx, id, slot, procedure_caps(headers), now).await?;
+    let mv = bracket::procedure::Mv { seq: 0, slot, kind, value, by: bracket::procedure::By::Player, at: 0 };
+    let r = super::procedure::append(&mut tx, id, rev, game_no, mv, now, None).await?;
+    tx.commit().await?;
+    let (body, new_rev) = procedure_view(state, id, slot).await?;
+    state.ladder.procs.publish(id, new_rev);
+    match r {
+        Ok(_) => Ok(per_viewer(Json(body), true)),
+        Err(e) => {
+            tracing::info!(set = id, slot, code = e.code(), "procedure move refused (P01)");
+            Err(ApiError::coded(StatusCode::CONFLICT, e.code(), e.to_string()).with("state", body))
+        }
+    }
+}
+
+/// `POST /ladder/api/sets/{id}/procedure/moves` `{rev, game_no, kind, value}`: a strike, ban, pick
+/// (a stage id) or character declaration (an external character id).
+async fn procedure_move(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    LadderUser(user): LadderUser,
+    Path(id): Path<i64>,
+    Json(req): Json<MoveReq>,
+) -> Result<Response, ApiError> {
+    cfg(&state)?;
+    let kind = PLAYER_MOVES
+        .contains(&req.kind.as_str())
+        .then(|| bracket::procedure::MvKind::parse(&req.kind))
+        .flatten()
+        .ok_or_else(|| ApiError::coded(StatusCode::BAD_REQUEST, "bad_kind", "kind must be character, strike, ban or pick"))?;
+    procedure_append(&state, id, user.account_id, &headers, req.rev, req.game_no, kind, req.value).await
 }
 
 /// `DELETE /ladder/api/queue`: leave.

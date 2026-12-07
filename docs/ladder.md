@@ -330,6 +330,10 @@ Sign-up and check-in stay on the website.
   queue item (reasons `Disputed`, `Illegal`; detail names the ladder set row) on the organiser page's Disputes tab,
   Review panel, not the ladder Disputes list; `POST /ladder/api/admin/sets/{id}/resolve` refuses these rows
   (`bracket_set`). No ladder no-show or abandoned-set voiding applies to them.
+- With `[ladder] procedure_secret` set (at least 32 characters), each bracket set runs its event's set procedure
+  (`ladder/procedure.rs`, [set-procedure.md](set-procedure.md)): game 1's coin is tossed when the row is made, the
+  queue status' `matched` carries `procedure {preset, version}`, and both players (the game, or the set page) read
+  and move through `/ladder/api/sets/{id}/procedure`. Without the secret, bracket sets play as before.
 - A ladder match never uses an event's ruleset, and a bracket set never the ladder's. Do not mix the older bracket
   client's room-code flow and the game's uploads within one set: the game's counted games set the score.
 
@@ -359,6 +363,8 @@ Sign-up and check-in stay on the website.
 | GET/POST/DELETE | `/ladder/api/queue` | signed in | status / join (204; refusals carry `code`: 403 `not_member`, 409 `no_code`, `in_set` (+`set_id`), `cooldown` (+`until`)) / leave |
 | POST | `/ladder/api/sets/{id}/forfeit` | the set's two players | 200 `{"set": {"id", "state", "wins": [me, opponent]}}`; the caller forfeits the set in play; 404 not theirs, 409 `not_active` |
 | POST | `/ladder/api/sets/{id}/back` | the set's two players | 204; the between-games wait ends; 404 not theirs, 409 `not_active` |
+| GET | `/ladder/api/sets/{id}/procedure?rev=N&wait=25` | the set's two players (bearer, or the web session) | a bracket set's `ProcedureState` ([set-procedure.md](set-procedure.md)): at once when its `rev` is not `N`, else after the next change or `wait` seconds (at most 25); counts as the player's presence and records `X-Procedure-Steps`; 403 `not_your_set`, 404 `no_procedure` |
+| POST | `/ladder/api/sets/{id}/procedure/moves` `{rev, game_no, kind, value}` | the set's two players (web: CSRF header and Origin) | 200 the new state; 409 `{code, state}` with code `stale`, `not_your_turn`, `not_in_pool`, `stage_clause`, `done` or `wrong_kind` and the fresh state; 400 `bad_kind` |
 | POST | `/ladder/api/presence` (`?busy=1`) | signed in (web: CSRF header and Origin) | the ready check's presence; answers the queue status |
 | GET | `/r/{share_id}`, `/r/{share_id}/{panel}.png`, `/ladder/api/recaps/{share_id}` | anyone with the link | a recap (see [Recaps](#recaps)) |
 | POST | `/ladder/api/recap/{share_id}/report` `{"game_id"}` | the set's two players | 204 |

@@ -436,11 +436,12 @@ request: an omitted or null field clears it, as does an empty or all-whitespace 
 | `allowed_gecko` | [string] | permitted Gecko code lists, lowercase hex SHA-256 |
 | `any_client` | boolean | any-client mode (default false; README, "Any client mode"): uploads agree on their derived outcome instead of identical `raw` bytes, and a diverging re-simulation is `UnverifiedForeign`; left out of responses when false |
 | `starter_stages` | [integer], optional | the stages game 1's strikes are over, each one of `legal_stages`; absent or `[]` (the default) means all of `legal_stages` |
-| `stage_bans` | integer, optional | stages the winner of a game bans before the loser picks the next game's stage; absent means 2; a value given must be fewer than `legal_stages` has (unless there is only one); either way at most one fewer than `legal_stages` has are banned, so a stage is left to pick |
+| `stage_bans` | integer, optional | stages the winner of a game bans before the loser picks the next game's stage; absent means 1 in a best of 3 (or less) and 0 in a best of 5 (or more), as Melee rulesets do; a value given must be fewer than `legal_stages` has (unless there is only one); either way at most one fewer than `legal_stages` has are banned, so a stage is left to pick |
+| `procedure` | object, optional | the set procedure for bracket sets played from the site (stage strikes, bans, picks under the stage clause, character order; [set-procedure.md](set-procedure.md)); absent means the `melee-standard` preset built from `legal_stages`, `starter_stages` and `stage_bans`; one given must keep its stages inside `legal_stages` |
 
 In a request every field is optional (missing ones take the defaults shown here).
 
-`starter_stages` and `stage_bans` are the exception to "struct fields are always present": a
+`starter_stages`, `stage_bans` and `procedure` are the exception to "struct fields are always present": a
 response leaves them out while they are at their defaults (empty, absent), so a ruleset
 without stage selection reads exactly as it did before they existed, including to older
 clients, which refuse unknown `Ruleset` fields. An event that sets either needs a client from

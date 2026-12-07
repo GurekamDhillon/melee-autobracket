@@ -65,6 +65,10 @@ impl Followers {
     fn release(&self, set: i64) {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(&set);
     }
+    /// Whether a game of `set` is being followed now (it is being played).
+    pub fn following(&self, set: i64) -> bool {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).contains(&set)
+    }
 }
 
 pub fn router() -> Router<AppState> {
