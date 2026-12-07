@@ -516,8 +516,9 @@ async fn disputes(State(state): State<AppState>, _admin: AdminUser) -> Result<Js
         "SELECT s.id, s.a, s.b, s.code_a, s.code_b, s.best_of, s.state, s.wins_a, s.wins_b, s.reason,
                 s.created_at, s.last_activity_at
          FROM ladder_sets s
-         WHERE s.state = 'disputed' OR (s.state = 'active' AND EXISTS
-             (SELECT 1 FROM ladder_games g WHERE g.set_id = s.id AND (g.held = 1 OR g.state = 'disputed')))
+         WHERE s.event_id IS NULL AND (s.state = 'disputed' OR (s.state = 'active' AND EXISTS
+             (SELECT 1 FROM ladder_games g WHERE g.set_id = s.id AND (g.held = 1 OR g.state = 'disputed'))))
+
          ORDER BY s.id",
     )
     .fetch_all(&mut *conn)

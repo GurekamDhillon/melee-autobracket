@@ -375,7 +375,7 @@ async fn player(
     }
     let sets: Vec<(i64, i64, i64, String, i64, i64, Option<i64>, Option<String>, Option<i64>)> = sqlx::query_as(
         "SELECT id, a, b, state, wins_a, wins_b, winner, reason, ended_at FROM ladder_sets
-         WHERE a = ? OR b = ? ORDER BY id DESC LIMIT 20",
+         WHERE (a = ? OR b = ?) AND event_id IS NULL ORDER BY id DESC LIMIT 20",
     )
     .bind(id)
     .bind(id)
@@ -549,6 +549,9 @@ async fn set(
     let Some((a, b, st, best_of, wa, wb, winner, reason, created, ended)) = row else {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "no such set"));
     };
+    let event = super::bracket::link_of(&mut conn, id)
+        .await?
+        .map(|l| json!({"id": l.event_id, "name": l.event, "set": l.set}));
     type GameRow = (Option<i64>, String, Option<String>, i64, i64, i64, i64, i64, Option<i64>, Option<i64>, Option<i64>, String, String, Option<i64>, Option<i64>);
     let games: Vec<GameRow> = sqlx::query_as(
         "SELECT game_no, state, reason, seen_a, seen_b, stage, char_a, char_b, winner_side,
@@ -572,7 +575,9 @@ async fn set(
     let recap_link = public_recap_link(&mut conn, id, me).await?;
     let body = Json(json!({
         "id": id,
+        "event": event,
         "recap": recap_link,
+
         "a": side_a,
         "b": side_b,
         "state": st,
@@ -722,7 +727,8 @@ async fn queue_status(State(state): State<AppState>, LadderUser(user): LadderUse
 }
 
 /// `POST /ladder/api/queue`: join. Refusals carry a `code`: `not_member`, `no_code`, `in_set` (with
-/// `set_id`) or `cooldown` (with `until`).
+/// `set_id`), `in_bracket` (a bracket set in play, with `event_id` and `bracket_set`) or
+/// `cooldown` (with `until`).
 async fn join(State(state): State<AppState>, LadderUser(user): LadderUser) -> Result<StatusCode, ApiError> {
     cfg(&state)?;
     match queue::join(&state, user.account_id, now_unix()).await? {
@@ -735,6 +741,7 @@ async fn join(State(state): State<AppState>, LadderUser(user): LadderUser) -> Re
             let err = ApiError::coded(status, r.code(), r.message());
             Err(match r {
                 queue::Refusal::InSet(set) => err.with("set_id", set),
+                queue::Refusal::InBracket(event, set) => err.with("event_id", event).with("bracket_set", set),
                 queue::Refusal::Cooldown { until } => err.with("until", until),
                 _ => err,
             })
@@ -778,11 +785,18 @@ pub(crate) async fn resolve_set(
     let cfg = cfg(state)?;
     let now = now_unix();
     let mut tx = begin_write(&state.db).await?;
-    let st: Option<String> = sqlx::query_scalar("SELECT state FROM ladder_sets WHERE id = ?")
+    let st: Option<(String, Option<i64>)> = sqlx::query_as("SELECT state, event_id FROM ladder_sets WHERE id = ?")
         .bind(id)
         .fetch_optional(&mut *tx)
         .await?;
-    match st.as_deref() {
+    if st.as_ref().is_some_and(|s| s.1.is_some()) {
+        return Err(ApiError::coded(
+            StatusCode::CONFLICT,
+            "bracket_set",
+            "a bracket set is decided in the event's review queue",
+        ));
+    }
+    match st.map(|s| s.0).as_deref() {
         None => return Err(ApiError::new(StatusCode::NOT_FOUND, "no such set")),
         Some("done") | Some("void") => return Err(ApiError::new(StatusCode::CONFLICT, "the set is over")),
         _ => {}

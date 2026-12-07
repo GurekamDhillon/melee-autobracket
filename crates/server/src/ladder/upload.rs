@@ -36,7 +36,8 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::SqliteConnection;
 
-use super::ingest::{game_codes, game_key, rule_check, store_replay, winner};
+use super::ingest::{game_codes, game_key, store_replay, winner};
+
 use super::LadderConfig;
 use crate::db::{begin_write, now_unix};
 use crate::identity::LadderUser;
@@ -427,23 +428,23 @@ async fn record(
     let char_of = |port: u8| facts.players.iter().find(|p| p.port == port).map_or(0, |p| i64::from(p.character));
     let costume_of = |port: u8| facts.players.iter().find(|p| p.port == port).map(|p| i64::from(p.costume));
     let damage_of = |port: u8| facts.finals.iter().find(|f| f.port == port).map(|f| f64::from(f.percent));
+    // The ladder's rules, or a bracket set's event's (bracket.rs).
+    let link = super::bracket::link_of(&mut tx, sg.set_id).await?;
+    let rules = |f: &replay::ReplayFacts| super::bracket::check(cfg, link.as_ref(), f).err();
     // How it ended: a disconnect is the leaver's loss; a desync has no winner.
-    let (winner_side, left_side, excluded) = match end {
+    let (winner_side, left_side, rejected) = match end {
         "left" => {
-            let mut why = rule_check(cfg, &facts).err();
+            let mut why = rules(&facts);
             // The finish checks do not apply to a game cut short.
-            if why.as_deref().is_some_and(|w| w.contains("replay it")) {
+            if matches!(&why, Some(super::bracket::Rejected::Replay(w)) if w.contains("replay it")) {
                 why = None;
             }
             (Some(side), Some(1 - side), why)
         }
-        "desync" => (None, None, Some("hard desync; replay it".to_string())),
-        _ => (
-            winner(cfg, &facts).map(|p| i64::from(p != port_a)),
-            None,
-            rule_check(cfg, &facts).err(),
-        ),
+        "desync" => (None, None, Some(super::bracket::Rejected::Replay("hard desync; replay it".to_string()))),
+        _ => (winner(cfg, &facts).map(|p| i64::from(p != port_a)), None, rules(&facts)),
     };
+    let excluded = rejected.as_ref().map(super::bracket::Rejected::reason);
     store_replay(state, sg.set_id, sha, body);
 
     let existing: Option<(i64, String, Option<i64>, Option<i64>, Option<i64>, i64, String)> = sqlx::query_as(
@@ -583,6 +584,16 @@ async fn record(
             .execute(&mut *tx)
             .await?;
     }
+    if let Some(r @ super::bracket::Rejected::Illegal(_)) = &rejected {
+        let first: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ladder_uploads WHERE game_id = ?")
+            .bind(game_id)
+            .fetch_one(&mut *tx)
+            .await?;
+        if first == 1 {
+            super::bracket::to_review(&mut tx, sg.set_id, super::bracket::ILLEGAL, &r.reason()).await?;
+        }
+    }
+    super::bracket::touch(&mut tx, sg.set_id, now).await?;
     sqlx::query("UPDATE ladder_sets SET last_activity_at = ? WHERE id = ?")
         .bind(now)
         .bind(sg.set_id)
@@ -618,7 +629,8 @@ async fn disputed(
     .bind(set_id)
     .execute(&mut *conn)
     .await?;
-    super::posts::queue_for_set(conn, set_id, &format!("Ladder set {set_id}: a game is disputed, held for an organiser."), now).await
+    super::posts::queue_for_set(conn, set_id, &format!("Ladder set {set_id}: a game is disputed, held for an organiser."), now).await?;
+    super::bracket::to_review(conn, set_id, super::bracket::DISPUTED, reason).await
 }
 
 // ---- vouching and proof -----------------------------------------------------------------

@@ -157,7 +157,9 @@ pub async fn ingest(
     let final_of = |port| facts.finals.iter().find(|f| f.port == port).map(|f| i64::from(f.stocks));
     let damage_of = |port| facts.finals.iter().find(|f| f.port == port).map(|f| f64::from(f.percent));
     let winner_side = winner(cfg, &facts).map(|p| i64::from(p != port_a));
-    let excluded = rule_check(cfg, &facts).err();
+    let link = super::bracket::link_of(&mut tx, set_id).await?;
+    let rejected = super::bracket::check(cfg, link.as_ref(), &facts).err();
+    let excluded = rejected.as_ref().map(super::bracket::Rejected::reason);
     let key = game_key(&facts, port_a, port_b);
     let sha = hex::encode(Sha256::digest(bytes));
     let client = client_hint(bytes, &facts);
@@ -214,6 +216,7 @@ pub async fn ingest(
                 .execute(&mut *tx)
                 .await?;
                 super::posts::queue_for_set(&mut tx, set_id, &format!("Ladder set {set_id}: broadcasts disagree, held for an organiser."), now).await?;
+                super::bracket::to_review(&mut tx, set_id, super::bracket::DISPUTED, "the two players' copies disagree").await?;
             }
             id
         }
@@ -258,11 +261,15 @@ pub async fn ingest(
             .await?
         }
     };
+    if let Some(r @ super::bracket::Rejected::Illegal(_)) = &rejected {
+        super::bracket::to_review(&mut tx, set_id, super::bracket::ILLEGAL, &r.reason()).await?;
+    }
     sqlx::query("UPDATE ladder_sets SET last_activity_at = ? WHERE id = ?")
         .bind(now)
         .bind(set_id)
         .execute(&mut *tx)
         .await?;
+    super::bracket::touch(&mut tx, set_id, now).await?;
     settle(&mut tx, cfg, set_id, now).await?;
     let game_state: String = sqlx::query_scalar("SELECT state FROM ladder_games WHERE id = ?")
         .bind(game_id)
@@ -394,6 +401,12 @@ pub(super) fn rule_check(cfg: &LadderConfig, f: &ReplayFacts) -> Result<(), Stri
     if f.timer_secs != cfg.timer_secs {
         return Err(format!("timer is not {} seconds", cfg.timer_secs));
     }
+    finish_check(cfg, f)
+}
+
+/// The finish checks of [`rule_check`], for a bracket set's games too (bracket.rs): a Game End
+/// (none means a disconnect: replay it), no No Contest but a counted LRAS, a winner.
+pub(super) fn finish_check(cfg: &LadderConfig, f: &ReplayFacts) -> Result<(), String> {
     let Some(end) = &f.end else {
         return Err("the game did not finish (disconnect?); replay it".into());
     };
@@ -555,6 +568,16 @@ pub async fn settle(
         .bind(set_id)
         .execute(&mut *conn)
         .await?;
+    // A bracket set's (bracket.rs): its score, best of and end are the bracket's.
+    let (bracket_set, best_of): (Option<i64>, i64) =
+        sqlx::query_as("SELECT event_id, best_of FROM ladder_sets WHERE id = ?")
+            .bind(set_id)
+            .fetch_one(&mut *conn)
+            .await?;
+    let bracket_set = bracket_set.is_some();
+    if bracket_set {
+        super::bracket::score(conn, set_id, [wa, wb], now).await?;
+    }
     // Disconnects follow Slippi: the leaver lost that game (counted above); two in one set
     // forfeit the set.
     let left: Vec<(i64, i64)> = sqlx::query_as(
@@ -566,6 +589,10 @@ pub async fn settle(
     .fetch_all(&mut *conn)
     .await?;
     if let Some((quitter, _)) = left.iter().find(|(_, n)| *n >= 2) {
+        if bracket_set {
+            super::bracket::finish(conn, set_id, *quitter == 1, "forfeit: two disconnects", now).await?;
+            return super::upload::prove_vouched(conn, set_id, now).await;
+        }
         super::rating::finish_set(conn, cfg, set_id, *quitter == 1, now).await?;
         sqlx::query("UPDATE ladder_sets SET reason = 'forfeit: two disconnects' WHERE id = ?")
             .bind(set_id)
@@ -573,9 +600,14 @@ pub async fn settle(
             .await?;
         return super::upload::prove_vouched(conn, set_id, now).await;
     }
-    let need = cfg.wins_needed();
+    let need = if bracket_set { best_of / 2 + 1 } else { cfg.wins_needed() };
     if wa >= need || wb >= need {
+        if bracket_set {
+            super::bracket::finish(conn, set_id, wa >= need, "played", now).await?;
+            return super::upload::prove_vouched(conn, set_id, now).await;
+        }
         super::rating::finish_set(conn, cfg, set_id, wa >= need, now).await?;
+
         super::upload::prove_vouched(conn, set_id, now).await?;
     }
     Ok(())

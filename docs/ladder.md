@@ -269,7 +269,42 @@ the ladder.
   setting the rules on one side only desyncs). Until then, keep `stocks = 4` and
   `timer_secs = 480`.
 
+## Bracket sets in the game (`ladder/bracket.rs`)
+
+Players play their bracket sets from the game's LADDER tab the way they play ladder sets.
+Sign-up and check-in stay on the website.
+
+- A bracket set in play (`sets.state` `ready` or `review`, event `running`) between two entrants whose players belong
+  to accounts with linked connect codes gets a `ladder_sets` row standing for it: `event_id` and `bracket_set` name
+  it, `season_id` is 0 (never rated, never on a board, not in a player's ladder history), side a is the bracket's
+  slot 0. The queue tick (`bracket::sync`, once a second) makes these rows and keeps their state in line with the
+  bracket: `disputed` while the set is in review, `active` again after Replay, `void` once the set is decided
+  otherwise (Award, DQ) or the event stops running.
+- The queue status (`GET /ladder/api/queue`, `me.queue`) shows a bracket set before any ladder set, as `matched`
+  with `event {id, name, set, direct}` and the event's `ruleset` (its best of, stocks, timer, legal stages). The game
+  connects over Slippi Direct with the opponent's code as for a ladder pairing. `direct` is false when the event's
+  ruleset is not 4 stocks / 8:00: the game then shows `Ruleset` and does not connect, and the event page shows
+  `Slippi Direct: No`.
+- While a player has a bracket set in play, joining the ladder queue is refused (`in_set` with `set_id`, or
+  `in_bracket` with `event_id` and `bracket_set` when a code is still missing), and the tick drops them from the
+  queue.
+- Games: the same signed uploads (`POST /ladder/api/games` with the row's id), broadcasts, both players' copies, the
+  lone-upload wait and confirm/dispute, held uploads, the verifier and the disconnect rules as on the ladder.
+  The rules are the event's: `judge::legality` (any two ports), Gecko codes not checked (stock Slippi's netplay
+  codes are fixed), then the finish checks (a Game End, a winner). An illegal game is excluded and the set goes to
+  the bracket's review queue (reason `Illegal`); a game cut short or tied is replayed.
+- Each counted game sets the bracket set's score (`sets.wins0/wins1`, which also counts as activity for the
+  stalled-set check); the deciding game (or a forfeit by two disconnects) awards the set as played and advances the
+  bracket. No rating, ladder post or recap.
+- Disputes (copies that disagree, an opponent's dispute, a verifier divergence) and illegal games open a review
+  queue item (reasons `Disputed`, `Illegal`; detail names the ladder set row) on the organiser page's Disputes tab,
+  Review panel, not the ladder Disputes list; `POST /ladder/api/admin/sets/{id}/resolve` refuses these rows
+  (`bracket_set`). No ladder no-show or abandoned-set voiding applies to them.
+- A ladder match never uses an event's ruleset, and a bracket set never the ladder's. Do not mix the older bracket
+  client's room-code flow and the game's uploads within one set: the game's counted games set the score.
+
 ## Ratings
+
 
 - Glicko-2 (`crates/bracket/src/glicko.rs`), one outcome per set, per season. Deviation grows
   for every `period_days` without a set. A rating stays provisional until `provisional_sets`.

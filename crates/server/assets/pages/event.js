@@ -668,6 +668,9 @@
     if (r) {
       stats.push(stat("Best of", format === "DoubleElim" && r.best_of_finals !== r.best_of ? r.best_of + "/" + r.best_of_finals : String(r.best_of)));
       stats.push(stat("Stocks", String(r.stocks)), stat("Timer", clockText(r.timer_secs)));
+      // The game plays bracket sets over Slippi Direct, which is fixed at 4 stocks / 8:00: any
+      // other ruleset is played without the game's auto-connect (src/ladder/bracket.rs).
+      if (r.stocks !== 4 || r.timer_secs !== 480) stats.push(stat("Slippi Direct", "No"));
     }
     const champ = view.bracket ? champion(view.bracket) : null;
     if (champ !== null) {

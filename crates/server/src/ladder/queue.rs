@@ -13,6 +13,9 @@ pub enum Refusal {
     NotMember,
     NoCode,
     InSet(i64),
+    /// A bracket set in play (bracket.rs) that the game cannot connect (a player has no linked
+    /// code yet): `(event, set)`.
+    InBracket(i64, u32),
     Cooldown { until: i64 },
 }
 
@@ -23,6 +26,7 @@ impl Refusal {
             Refusal::NotMember => "not_member",
             Refusal::NoCode => "no_code",
             Refusal::InSet(_) => "in_set",
+            Refusal::InBracket(..) => "in_bracket",
             Refusal::Cooldown { .. } => "cooldown",
         }
     }
@@ -32,6 +36,7 @@ impl Refusal {
             Refusal::NotMember => "the ladder is for members of its Discord server".into(),
             Refusal::NoCode => "link your Slippi connect code first".into(),
             Refusal::InSet(id) => format!("you are in set {id}"),
+            Refusal::InBracket(event, set) => format!("you are in set {set} of event {event}"),
             Refusal::Cooldown { until } => {
                 format!("you cannot queue until {until} (missed set)")
             }
@@ -61,6 +66,9 @@ pub enum Status {
         opponent_main: Option<[i64; 2]>,
         /// The rules a game must follow to count: what a client sets up on its own.
         ruleset: Ruleset,
+        /// A bracket set's event (bracket.rs); absent for a ladder set. Its ruleset is the event's.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        event: Option<super::bracket::EventRef>,
     },
     Cooldown {
         until: i64,
@@ -108,6 +116,10 @@ pub async fn join(state: &AppState, account: i64, now: i64) -> Result<Result<(),
     if let Some(id) = active_set(&mut tx, account).await? {
         return Ok(Err(Refusal::InSet(id)));
     }
+    // A bracket set in play comes first (bracket.rs), even one the game cannot connect yet.
+    if let Some((event, set)) = super::bracket::pending_for(&mut tx, account).await? {
+        return Ok(Err(Refusal::InBracket(event, set)));
+    }
     let until: Option<i64> = sqlx::query_scalar(
         "SELECT until FROM ladder_cooldowns WHERE account_id = ? AND until > ?",
     )
@@ -149,9 +161,11 @@ async fn active_set(conn: &mut sqlx::SqliteConnection, account: i64) -> Result<O
 pub async fn status(state: &AppState, account: i64, now: i64) -> Result<Status, sqlx::Error> {
     let cfg = state.cfg.ladder.as_ref().expect("ladder on");
     let mut conn = state.db.acquire().await?;
+    // A bracket set first (bracket.rs), then the newest ladder set.
     let set: Option<(i64, i64, i64, String, String, i64, i64, i64)> = sqlx::query_as(
         "SELECT id, a, b, code_a, code_b, best_of, wins_a, wins_b FROM ladder_sets
-         WHERE state IN ('active', 'disputed') AND (a = ? OR b = ?) ORDER BY id DESC LIMIT 1",
+         WHERE state IN ('active', 'disputed') AND (a = ? OR b = ?)
+         ORDER BY event_id IS NULL, id DESC LIMIT 1",
     )
     .bind(account)
     .bind(account)
@@ -167,11 +181,35 @@ pub async fn status(state: &AppState, account: i64, now: i64) -> Result<Status, 
             .bind(id)
             .fetch_one(&mut *conn)
             .await?;
+        if let Some(link) = super::bracket::link_of(&mut conn, id).await? {
+            let r = &link.ruleset;
+            return Ok(Status::Matched {
+                opponent_main: None,
+                set_id: id,
+                opponent: super::display_name(&mut conn, opp).await?,
+                opponent_code: opp_code,
+                best_of: u8::try_from(best_of).unwrap_or(r.best_of),
+                wins,
+                ruleset: Ruleset {
+                    best_of: u8::try_from(best_of).unwrap_or(r.best_of),
+                    stocks: r.stocks,
+                    timer_secs: r.timer_secs,
+                    legal_stages: r.legal_stages.clone(),
+                },
+                event: Some(super::bracket::EventRef {
+                    id: link.event_id,
+                    name: link.event.clone(),
+                    set: link.set,
+                    direct: super::bracket::direct_ok(r),
+                }),
+            });
+        }
         let opponent_main = super::mains(&mut conn, super::MainsOf::Season(season))
             .await?
             .get(&(0, opp))
             .map(|m| [m.0, m.1]);
         return Ok(Status::Matched {
+            event: None,
             opponent_main,
             set_id: id,
             opponent: super::display_name(&mut conn, opp).await?,
@@ -292,17 +330,29 @@ pub async fn tick(state: &AppState, now: i64) -> Result<(), sqlx::Error> {
     super::relay::prune(state, &sets);
     *state.ladder.sets.lock().unwrap_or_else(|e| e.into_inner()) = sets;
 
+    // Bracket sets in play first: their players leave the queue before pairing (bracket.rs).
+    {
+        let mut tx = begin_write(&state.db).await?;
+        super::bracket::sync(&mut tx, now).await?;
+        tx.commit().await?;
+    }
     pair(state, now).await?;
 
-    let active: Vec<(i64, i64, i64, String, String, i64, i64)> = sqlx::query_as(
-        "SELECT id, a, b, code_a, code_b, created_at, last_activity_at FROM ladder_sets
+    let active: Vec<(i64, i64, i64, String, String, i64, i64, bool)> = sqlx::query_as(
+        "SELECT id, a, b, code_a, code_b, created_at, last_activity_at, event_id IS NOT NULL FROM ladder_sets
          WHERE state = 'active' AND id NOT IN (SELECT id FROM test_data WHERE kind = 'ladder_set')",
     )
     .fetch_all(&state.db)
     .await?;
-    for (id, a, b, code_a, code_b, created, last) in active {
+    for (id, a, b, code_a, code_b, created, last, bracket_set) in active {
         let mut tx = begin_write(&state.db).await?;
         super::ingest::settle(&mut tx, cfg, id, now).await?;
+        if bracket_set {
+            // No ladder no-show or abandoned voiding: the bracket's stalled-set check decides.
+            tx.commit().await?;
+            continue;
+        }
+
         let games: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ladder_games WHERE set_id = ?")
             .bind(id)
             .fetch_one(&mut *tx)

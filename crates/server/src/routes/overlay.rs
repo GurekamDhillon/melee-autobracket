@@ -233,7 +233,8 @@ pub async fn state_json(State(state): State<AppState>, Path(key): Path<String>) 
     type SetRow = (i64, i64, i64, i64, String, i64, i64, i64);
     let row: Option<SetRow> = sqlx::query_as(
         "SELECT id, season_id, a, b, state, best_of, wins_a, wins_b FROM ladder_sets
-         WHERE (a = ? OR b = ?) AND state <> 'void' ORDER BY id DESC LIMIT 1",
+         WHERE (a = ? OR b = ?) AND state <> 'void' AND event_id IS NULL ORDER BY id DESC LIMIT 1",
+
     )
     .bind(account)
     .bind(account)

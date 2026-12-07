@@ -23,6 +23,7 @@ macro_rules! name_sql {
 }
 
 pub mod board;
+pub mod bracket;
 pub mod config;
 pub mod finish;
 pub mod ingest;
