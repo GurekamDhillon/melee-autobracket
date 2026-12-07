@@ -543,12 +543,14 @@ const MoonwalkCards = (function () {
     setTimeout(() => URL.revokeObjectURL(a.href), 10000);
   }
 
-  // The system's share sheet with the PNG where the browser has one for files; else a download.
+  // On phones and tablets (a coarse pointer): the system's share sheet with the PNG where the
+  // browser has one for files. On a computer, or without one: a plain download (owner, Dec 6).
   async function share(cv, vm, style) {
     const blob = await blobOf(cv);
     if (!blob) return;
     const file = new File([blob], fileName(vm, style), { type: "image/png" });
-    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    const touch = typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
+    if (touch && navigator.canShare && navigator.canShare({ files: [file] })) {
       try {
         await navigator.share({ files: [file] });
         return;
