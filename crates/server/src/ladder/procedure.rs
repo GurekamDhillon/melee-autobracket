@@ -447,15 +447,20 @@ impl Hub {
     }
 }
 
-/// Starts the procedure of every active bracket set that has none yet (`proc_game` 0): game 1
+/// Starts the procedure of every active bracket set that has none yet (`proc_game` 0) and no
+/// game recorded: game 1
 /// begins now, and its first immediate move (the coin) is made at once, so both players' first
 /// read already shows it. Nothing without `[ladder] procedure_secret`.
 pub async fn start_new(conn: &mut SqliteConnection, cfg: &super::LadderConfig, now: i64) -> Result<Vec<i64>, sqlx::Error> {
     let Some(secret) = cfg.procedure_secret.as_ref() else {
         return Ok(vec![]);
     };
+    // Only a set with no game in yet: one already under way when the secret was configured (or
+    // the site updated) would start at game 1's coin and strikes over its real score, and its
+    // next game would be excluded as played on another stage. It finishes as before.
     let ids: Vec<i64> = sqlx::query_scalar(
-        "SELECT id FROM ladder_sets WHERE event_id IS NOT NULL AND state = 'active' AND proc_game = 0",
+        "SELECT id FROM ladder_sets s WHERE event_id IS NOT NULL AND state = 'active' AND proc_game = 0
+             AND NOT EXISTS (SELECT 1 FROM ladder_games g WHERE g.set_id = s.id)",
     )
     .fetch_all(&mut *conn)
     .await?;

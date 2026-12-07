@@ -160,6 +160,30 @@ async fn no_secret_no_procedure() {
     assert!(procedure::load(&mut conn, id).await.unwrap().is_none());
 }
 
+/// A set already under way when the secret is configured finishes without a procedure (it would
+/// otherwise restart at game 1's coin over its real score); a set with no game yet starts one.
+#[tokio::test]
+async fn a_set_under_way_gets_no_procedure() {
+    let app = TestApp::spawn_identity(|cfg| {
+        cfg.ladder = Some(LadderConfig { procedure_secret: None, ..ladder_cfg() })
+    })
+    .await;
+    let (_, id) = ready_set(&app).await;
+    counted_game(&app, id, 1, 31, (2, 9), 0).await;
+    let mut tx = begin_write(&app.state.db).await.unwrap();
+    let started = procedure::start_new(&mut tx, &ladder_cfg(), now_unix()).await.unwrap();
+    tx.commit().await.unwrap();
+    assert!(started.is_empty(), "{started:?}");
+    let mut conn = app.state.db.acquire().await.unwrap();
+    assert!(procedure::load(&mut conn, id).await.unwrap().is_none());
+    sqlx::query("DELETE FROM ladder_games WHERE set_id = ?").bind(id).execute(&mut *conn).await.unwrap();
+    drop(conn);
+    let mut tx = begin_write(&app.state.db).await.unwrap();
+    let started = procedure::start_new(&mut tx, &ladder_cfg(), now_unix()).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(started, vec![id]);
+}
+
 /// A stale revision is refused and writes nothing.
 #[tokio::test]
 async fn append_with_a_stale_rev_writes_nothing() {
