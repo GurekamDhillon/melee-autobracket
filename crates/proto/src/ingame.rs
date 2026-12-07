@@ -189,8 +189,8 @@ pub struct ReadyReq {
     pub engine_build: String,
 }
 
-/// A stage-selection move, as the wire carries it. `bracket::stages` has its own `StageKind`;
-/// code using both should name this one `proto::StageKind`.
+/// A stage-selection move, as the wire carries it (spec §6.3; the set procedure's moves are
+/// `bracket::procedure::MvKind`).
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum StageKind {
