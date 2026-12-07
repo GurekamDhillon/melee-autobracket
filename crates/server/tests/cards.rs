@@ -253,6 +253,14 @@ async fn packs_are_granted_once_with_the_right_cards() {
 
     // The job runs them all again: nothing new.
     assert_eq!(packs::tick(&app.state, now).await.unwrap(), 0);
+
+    // Pity is counted at the grant: 5's season pack is its own silver card alone (after an event
+    // pack with a secret card: one pack without an ultra), 1's holds its gold card. No move stats: no move cards anywhere.
+    let pity = |a: i64| {
+        sqlx::query_scalar::<_, i64>("SELECT since_ultra FROM pack_pity WHERE account_id = ?").bind(a).fetch_one(db)
+    };
+    assert_eq!((pity(5).await.unwrap(), pity(1).await.unwrap()), (1, 0));
+    assert!(grants(db).await.iter().all(|g| !g.4.contains("\"move\"") && !g.4.contains("\"whiff\"")));
 }
 
 /// Opening a pack marks it opened and adds its cards to the collection once; another account's
@@ -379,6 +387,148 @@ async fn pack_routes_prompt_open_and_collect() {
     assert_eq!(mine.iter().map(|c| c["count"].as_i64().unwrap()).sum::<i64>(), 4);
     assert_eq!(col["unopened"], 0);
     assert_eq!(other.get("/ladder/api/collection").await.json::<serde_json::Value>().await.unwrap()["cards"], serde_json::json!([]));
+}
+
+/// Move cards in packs: a collection pack adds move slots after its player cards, drawn from the
+/// moves of the players in it and of the receiver (held moves; a whiff run of 3 for a whiff card;
+/// the effect-only silhouette when the art pack has one), with rarity from the badge's tier
+/// (the season's #1 holder: ultra). Opening the pack puts them in the collection by kind, and
+/// both answers name each card's kind and face.
+#[tokio::test]
+async fn move_cards_join_packs_and_the_collection() {
+    use autobracket_server::testkit::TestWeb;
+    let dir = tempfile::tempdir().unwrap();
+    test_pack(dir.path());
+    std::fs::create_dir_all(dir.path().join("badges/fox")).unwrap();
+    std::fs::write(
+        dir.path().join("badges/fox/shine-fx.svg"),
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024"><path d="M300 960 L500 300 L780 420 Z"/></svg>"##,
+    )
+    .unwrap();
+    let art = dir.path().to_owned();
+    let app = TestApp::spawn_identity(move |cfg| {
+        cfg.ladder = Some(LadderConfig { members_only: false, ..LadderConfig::default() });
+        cfg.art = Some(ArtConfig { dir: art });
+    })
+    .await;
+    let db = &app.state.db;
+    seed(db).await;
+    let now = autobracket_server::db::now_unix();
+    sqlx::query("UPDATE ladder_sets SET ended_at = ? WHERE id = 1").bind(now - 60).execute(db).await.unwrap();
+    // Set 1 is 1 (side 0) against 12 (side 1), both Fox: 1 lands ten shines, 12 whiffs four.
+    let games: Vec<i64> =
+        sqlx::query_scalar("SELECT id FROM ladder_games ORDER BY game_no").fetch_all(db).await.unwrap();
+    let hits =
+        serde_json::to_string(&(0..10).map(|i| (i * 60, 1, 0, 10.0 * i as f32, None::<f32>)).collect::<Vec<_>>())
+            .unwrap();
+    let whiffs = serde_json::to_string(&(0..4).map(|i| (i * 60, 0, 0, 5.0, None::<f32>)).collect::<Vec<_>>()).unwrap();
+    for (side, events, h, w) in [(0, &hits, 10, 0), (1, &whiffs, 0, 4)] {
+        sqlx::query(
+            "INSERT INTO game_moves (game_id, side, character, move, hits, whiffs, kills, events_json)
+             VALUES (?, ?, 'fox', 'shine', ?, ?, 0, ?)",
+        )
+        .bind(games[0])
+        .bind(side)
+        .bind(h)
+        .bind(w)
+        .bind(events)
+        .execute(db)
+        .await
+        .unwrap();
+    }
+
+    let week = autobracket_server::packs::week_start(now);
+    assert_eq!(autobracket_server::packs::grant_week(&app.state, week, now).await.unwrap(), 2);
+    let g = grants(db).await;
+    let contents = |a: i64| -> Vec<(String, i64, String, String)> {
+        let row = g.iter().find(|g| g.0 == a).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&row.4).unwrap();
+        let mut out: Vec<_> = v
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| {
+                let s = |k: &str| c[k].as_str().unwrap().to_owned();
+                (s("kind"), c["account"].as_i64().unwrap(), s("card_ref"), s("rarity"))
+            })
+            .collect();
+        out[1..].sort();
+        out
+    };
+    // 1's pack: 12's card, then the pool's three cards (a pool of three for three slots): 1's
+    // shine (the season's #1: ultra), its effect-only silhouette (a step rarer), 12's whiff card.
+    let moves = |player: i64| {
+        vec![
+            ("player".to_owned(), player, String::new(), "common".to_owned()),
+            ("move".to_owned(), 1, "fox/shine".to_owned(), "ultra".to_owned()),
+            ("move".to_owned(), 1, "fox/shine/fx".to_owned(), "secret".to_owned()),
+            ("whiff".to_owned(), 12, "fox/shine".to_owned(), "common".to_owned()),
+        ]
+    };
+    let mut want = moves(12);
+    let mine = contents(1);
+    want[0].3.clone_from(&mine[0].3);
+    assert_eq!(mine, want);
+    let theirs = contents(12);
+    let mut want = moves(1);
+    want[0].3.clone_from(&theirs[0].3);
+    assert_eq!(theirs, want);
+
+    // Opening: each card's kind, ref and face; the collection keeps them apart by kind.
+    let id: i64 = sqlx::query_scalar("SELECT id FROM pack_grants WHERE account_id = 1").fetch_one(db).await.unwrap();
+    let me = app.web(&TestWeb::player("s1"));
+    let opened: serde_json::Value = me
+        .request(reqwest::Method::POST, &format!("/ladder/api/packs/{id}/open"), &[])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let cards = opened["cards"].as_array().unwrap();
+    assert_eq!(cards.len(), 4);
+    assert_eq!(
+        (&cards[0]["kind"], &cards[0]["face"]),
+        (&serde_json::json!("player"), &serde_json::json!("/cards/12/1.png"))
+    );
+    let faces: Vec<(&str, &str, &str)> = cards[1..]
+        .iter()
+        .map(|c| (c["kind"].as_str().unwrap(), c["face"].as_str().unwrap(), c["rarity"].as_str().unwrap()))
+        .collect();
+    for want in [
+        ("move", "/cards/move/1/1/fox/shine.png", "ultra"),
+        ("move", "/cards/move/1/1/fox/shine.png?variant=fx", "secret"),
+        ("whiff", "/cards/whiff/12/1/fox/shine.png", "common"),
+    ] {
+        assert!(faces.contains(&want), "{want:?} in {faces:?}");
+    }
+    let shine = cards.iter().find(|c| c["ref"] == "fox/shine" && c["kind"] == "move").unwrap();
+    assert_eq!(
+        (&shine["character"], &shine["move"], &shine["title"]),
+        (&serde_json::json!("fox"), &serde_json::json!("shine"), &serde_json::json!("Shine Squire"))
+    );
+    // The faces are drawn.
+    for (_, face, _) in &faces {
+        let res = reqwest::get(format!("{}{face}", app.url)).await.unwrap();
+        assert_eq!(res.status(), 200, "{face}");
+    }
+    let col: serde_json::Value = me.get("/ladder/api/collection").await.json().await.unwrap();
+    let mut kinds: Vec<(String, String)> = col["cards"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| (c["kind"].as_str().unwrap().to_owned(), c["ref"].as_str().unwrap().to_owned()))
+        .collect();
+    kinds.sort();
+    assert_eq!(
+        kinds,
+        [("move", "fox/shine"), ("move", "fox/shine/fx"), ("player", ""), ("whiff", "fox/shine")]
+            .map(|(k, r)| (k.to_owned(), r.to_owned()))
+    );
+    // A pack with an ultra resets pity.
+    let pity: i64 =
+        sqlx::query_scalar("SELECT since_ultra FROM pack_pity WHERE account_id = 1").fetch_one(db).await.unwrap();
+    assert_eq!(pity, 0);
 }
 
 /// The players binder: signed in with a collection it shows the player's own cards (Mine) beside

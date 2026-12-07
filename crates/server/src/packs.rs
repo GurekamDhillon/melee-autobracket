@@ -14,10 +14,17 @@
 //! A pack's contents are a snapshot taken at the grant (each card's account, season, rarity and
 //! foil); the face is drawn when it is asked for (`/cards/{account}/{season}.png`). Opening a pack
 //! marks it opened and adds its cards to the collection, once.
+//!
+//! Move cards (docs/superpowers/specs/2026-12-07-move-cards-design.md, part 4) are added slots
+//! after the player cards (event +2, collection +3, season +5, never past [`MAX_CARDS`]): drawn
+//! from the pack's pool ([`pool`]) with [`ODDS`], a rare-or-better floor and pity at
+//! [`PITY_AT`] packs, by an RNG seeded with the grant's account, kind and source ([`Rng`]), so a
+//! grant is reproducible. They are rolled at the grant and stored with the player cards.
 
 use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use sqlx::SqliteConnection;
 
 use crate::cards::{Deck, Rarity};
@@ -61,13 +68,63 @@ impl Kind {
     }
 }
 
-/// One card in a pack's snapshot.
+/// What a card is: a player's card of a season, one of their move cards (the hit card), whiff
+/// cards, or a moment (1 of 1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CardKind {
+    #[default]
+    Player,
+    Move,
+    Whiff,
+    Moment,
+}
+
+impl CardKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CardKind::Player => "player",
+            CardKind::Move => "move",
+            CardKind::Whiff => "whiff",
+            CardKind::Moment => "moment",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<CardKind> {
+        [CardKind::Player, CardKind::Move, CardKind::Whiff, CardKind::Moment].into_iter().find(|k| k.as_str() == s)
+    }
+}
+
+/// One card in a pack's snapshot. `account` and `season` are the card's player and season (a
+/// move card's too); `card_ref` names a move or whiff card (`<character>/<move>`, or
+/// `<character>/<move>/<variant>` for the `bare` or `fx` silhouette) or a moment (its id).
+/// Snapshots stored before move cards read as player cards.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Slot {
     pub account: i64,
     pub season: i64,
     pub rarity: Rarity,
     pub foil: bool,
+    #[serde(default)]
+    pub kind: CardKind,
+    #[serde(default)]
+    pub card_ref: String,
+}
+
+impl Slot {
+    /// A player card.
+    pub fn player(account: i64, season: i64, rarity: Rarity, foil: bool) -> Slot {
+        Slot { account, season, rarity, foil, kind: CardKind::Player, card_ref: String::new() }
+    }
+}
+
+/// A move or whiff card's reference split: `(character, move, variant)`; `variant` is `full`,
+/// `bare` or `fx`.
+pub fn split_ref(card_ref: &str) -> Option<(&str, &str, &str)> {
+    let mut it = card_ref.split('/');
+    let (c, m) = (it.next()?, it.next()?);
+    let v = it.next().unwrap_or("full");
+    (it.next().is_none() && !c.is_empty() && !m.is_empty() && matches!(v, "full" | "bare" | "fx")).then_some((c, m, v))
 }
 
 /// The Monday 00:00 UTC that starts the ISO week holding `t`.
@@ -99,14 +156,246 @@ pub async fn snapshot(
             break;
         }
         if let Some(c) = deck.card(conn, cfg, a).await? {
-            out.push(Slot { account: a, season: deck.season, rarity: c.rarity(), foil: c.foil });
+            out.push(Slot::player(a, deck.season, c.rarity(), c.foil));
         }
     }
     Ok(out)
 }
 
+// ---- move cards ------------------------------------------------------------------------------
+
+/// The odds of each added slot's rarity, in parts per thousand: common 70 %, rare 22 %, ultra
+/// 6.5 %, secret 1.5 %.
+pub const ODDS: [(Rarity, u32); 4] =
+    [(Rarity::Common, 700), (Rarity::Rare, 220), (Rarity::Ultra, 65), (Rarity::Secret, 15)];
+/// After this many packs in a row without an ultra-or-better card, the next one has one (if its
+/// pool does).
+pub const PITY_AT: i64 = 10;
+/// The longest run of whiffs that earns a whiff card.
+pub const WHIFF_STREAK: u32 = 3;
+
+/// The move slots a pack of `kind` adds after its player cards.
+pub fn added_slots(kind: Kind) -> usize {
+    match kind {
+        Kind::Event => 2,
+        Kind::Collection => 3,
+        Kind::Season => 5,
+    }
+}
+
+/// A grant's random numbers: SplitMix64 seeded with `sha256(account, kind, source)`, so the same
+/// grant always rolls the same cards.
+#[derive(Clone, Debug)]
+pub struct Rng(u64);
+
+impl Rng {
+    pub fn seeded(account: i64, kind: Kind, source: i64) -> Rng {
+        let h = Sha256::digest(format!("{account}|{}|{source}", kind.as_str()).as_bytes());
+        Rng(u64::from_le_bytes(h[..8].try_into().unwrap_or_default()))
+    }
+
+    pub fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    /// Uniform in `0..n` (`n` > 0).
+    pub fn below(&mut self, n: usize) -> usize {
+        (self.next_u64() % n as u64) as usize
+    }
+
+    /// A rarity by [`ODDS`].
+    pub fn rarity(&mut self) -> Rarity {
+        let mut r = (self.next_u64() % 1000) as u32;
+        for (rarity, p) in ODDS {
+            if r < p {
+                return rarity;
+            }
+            r -= p;
+        }
+        Rarity::Secret
+    }
+}
+
+const RARITIES: [Rarity; 4] = [Rarity::Common, Rarity::Rare, Rarity::Ultra, Rarity::Secret];
+
+fn step(r: Rarity, by: i32) -> Rarity {
+    RARITIES[(r as i32 + by).clamp(0, 3) as usize]
+}
+
+/// A move card's rarity from its badge's tier: I–II common, III rare, IV ultra, V secret; the
+/// season's #1 holder's (`shine`) at least ultra.
+pub fn move_rarity(tier: u8, shine: bool) -> Rarity {
+    let r = match tier {
+        0..=2 => Rarity::Common,
+        3 => Rarity::Rare,
+        4 => Rarity::Ultra,
+        _ => Rarity::Secret,
+    };
+    if shine {
+        r.max(Rarity::Ultra)
+    } else {
+        r
+    }
+}
+
+/// One card a pack may draw.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PoolCard {
+    pub account: i64,
+    pub season: i64,
+    pub kind: CardKind,
+    pub card_ref: String,
+    pub rarity: Rarity,
+}
+
+impl PoolCard {
+    fn slot(&self) -> Slot {
+        Slot {
+            account: self.account,
+            season: self.season,
+            rarity: self.rarity,
+            foil: false,
+            kind: self.kind,
+            card_ref: self.card_ref.clone(),
+        }
+    }
+}
+
+/// The move and whiff cards of `moves` (one player's season, or several): for each badge held
+/// (`holds`) its move card at [`move_rarity`], the same for each projectile or tether card of
+/// that move (`laser`, `hookshot`), the bare silhouette at the same rarity and the effect-only
+/// one (`fx`) a step higher when the art pack has them (`has_art(path)`); for a longest whiff
+/// run of [`WHIFF_STREAK`] or more, its whiff card a step lower than the move card. Sorted.
+pub fn pool(moves: &[crate::moves::PlayerMove], has_art: &dyn Fn(&str) -> bool) -> Vec<PoolCard> {
+    let mut out = Vec::new();
+    for m in moves {
+        let (ch, rarity) = (m.character.as_str(), move_rarity(m.tier, m.shine));
+        let card =
+            |kind, card_ref: String, rarity| PoolCard { account: m.account, season: m.season, kind, card_ref, rarity };
+        if m.holds {
+            let mut names = vec![m.mv.as_str()];
+            names.extend(crate::movecards::projectiles_of(ch, &m.mv));
+            names.dedup();
+            for name in names.into_iter().filter(|n| crate::movecards::can_earn(ch, n)) {
+                out.push(card(CardKind::Move, format!("{ch}/{name}"), rarity));
+                let art = |v: &str| {
+                    has_art(&format!("badges/{ch}/{name}-{v}.svg")) || has_art(&format!("badges/any/{name}-{v}.svg"))
+                };
+                if art("bare") {
+                    out.push(card(CardKind::Move, format!("{ch}/{name}/bare"), rarity));
+                }
+                if art("fx") {
+                    out.push(card(CardKind::Move, format!("{ch}/{name}/fx"), step(rarity, 1)));
+                }
+            }
+        }
+        if m.whiff_streak >= WHIFF_STREAK && m.whiffs > 0 && crate::movecards::can_earn(ch, &m.mv) {
+            out.push(card(CardKind::Whiff, format!("{ch}/{}", m.mv), step(rarity, -1)));
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// The `n` added slots of a pack whose player cards are `players`, drawn from `pool`: each a
+/// rarity by [`ODDS`] and an unused card of it (none: the nearest lower rarity, then higher).
+/// Pity (`pity`): when the pack has no ultra-or-better card the last slot takes one from the pool,
+/// if it has any. The floor: when the pack has no rare-or-better card the last slot takes the
+/// pool's best. Fewer than `n` when the pool runs out.
+pub fn roll(rng: &mut Rng, pool: &[PoolCard], players: &[Slot], n: usize, pity: bool) -> Vec<Slot> {
+    let mut used = vec![false; pool.len()];
+    let mut picked: Vec<usize> = Vec::new();
+    let pick_of = |rng: &mut Rng, used: &[bool], f: &dyn Fn(Rarity) -> bool| {
+        let free: Vec<usize> = (0..pool.len()).filter(|&i| !used[i] && f(pool[i].rarity)).collect();
+        (!free.is_empty()).then(|| free[rng.below(free.len())])
+    };
+    for _ in 0..n {
+        let want = rng.rarity();
+        let mut order: Vec<Rarity> = RARITIES.iter().copied().filter(|r| *r <= want).rev().collect();
+        order.extend(RARITIES.iter().copied().filter(|r| *r > want));
+        let Some(i) = order.into_iter().find_map(|r| pick_of(rng, &used, &|x| x == r)) else { break };
+        used[i] = true;
+        picked.push(i);
+    }
+    let best = |picked: &[usize]| {
+        players.iter().map(|s| s.rarity).chain(picked.iter().map(|&i| pool[i].rarity)).max().unwrap_or(Rarity::Common)
+    };
+    if let Some(&last) = picked.last() {
+        // The last slot is put back while it is chosen again.
+        let others = &picked[..picked.len() - 1];
+        used[last] = false;
+        let mut take = last;
+        if pity && best(&picked) < Rarity::Ultra {
+            take = pick_of(rng, &used, &|r| r >= Rarity::Ultra).unwrap_or(last);
+        }
+        let with = |t: usize| others.iter().copied().chain([t]).collect::<Vec<_>>();
+        if best(&with(take)) < Rarity::Rare {
+            let top = (0..pool.len()).filter(|&i| !used[i]).map(|i| pool[i].rarity).max();
+            if let Some(top) = top.filter(|r| *r >= Rarity::Rare) {
+                take = pick_of(rng, &used, &|r| r == top).unwrap_or(take);
+            }
+        }
+        let n = picked.len();
+        picked[n - 1] = take;
+    }
+    picked.into_iter().map(|i| pool[i].slot()).collect()
+}
+
+/// Whether the art pack has `path` (`badges/fox/shine-fx.svg`).
+fn art_has(state: &AppState) -> impl Fn(&str) -> bool {
+    let root = state.cfg.art.as_ref().map(crate::art::ArtConfig::root);
+    move |path: &str| root.as_ref().is_some_and(|r| r.join(path).is_file())
+}
+
+/// The pool of a pack for `account` holding `players`: the move and whiff cards of the players
+/// whose cards are in it and of `account` themself, of those cards' seasons. Anonymised accounts,
+/// and others' accounts whose recaps are private, add none.
+async fn pack_pool(
+    conn: &mut SqliteConnection,
+    state: &AppState,
+    account: i64,
+    players: &[Slot],
+) -> Result<Vec<PoolCard>, ApiError> {
+    let mut subjects: Vec<(i64, i64)> = Vec::new();
+    for s in players {
+        for who in [s.account, account] {
+            if !subjects.contains(&(who, s.season)) {
+                subjects.push((who, s.season));
+            }
+        }
+    }
+    let has_art = art_has(state);
+    let mut out = Vec::new();
+    for (who, season) in subjects {
+        if crate::anonymise::is_anonymised(conn, who).await? {
+            continue;
+        }
+        if who != account {
+            let public: Option<bool> = sqlx::query_scalar("SELECT recaps_public FROM accounts WHERE id = ?")
+                .bind(who)
+                .fetch_optional(&mut *conn)
+                .await?;
+            if public == Some(false) {
+                continue;
+            }
+        }
+        let all = crate::moves::season(conn, season).await?;
+        let mine: Vec<_> = all.iter().filter(|m| m.account == who).cloned().collect();
+        out.extend(pool(&mine, &has_art));
+    }
+    out.sort();
+    out.dedup();
+    Ok(out)
+}
+
 /// Stores one grant unless the account already has that pack. Returns whether it was new. A
-/// pack with no cards is not stored.
+/// pack with no cards is not stored. The move slots are rolled here ([`roll`]) after `cards`
+/// (the player cards), and the account's pity is counted.
 pub async fn grant(
     state: &AppState,
     account: i64,
@@ -118,19 +407,50 @@ pub async fn grant(
     if cards.is_empty() {
         return Ok(false);
     }
-    let json = serde_json::to_string(cards).map_err(ApiError::internal)?;
-    let done = sqlx::query(
-        "INSERT INTO pack_grants (account_id, kind, source_id, granted_at, contents_json)
-         VALUES (?, ?, ?, ?, ?) ON CONFLICT (account_id, kind, source_id) DO NOTHING",
+    let mut tx = begin_write(&state.db).await?;
+    let have: Option<i64> =
+        sqlx::query_scalar("SELECT id FROM pack_grants WHERE account_id = ? AND kind = ? AND source_id = ?")
+            .bind(account)
+            .bind(kind.as_str())
+            .bind(source)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if have.is_some() {
+        return Ok(false);
+    }
+    let since: i64 = sqlx::query_scalar("SELECT since_ultra FROM pack_pity WHERE account_id = ?")
+        .bind(account)
+        .fetch_optional(&mut *tx)
+        .await?
+        .unwrap_or(0);
+    let mut all = cards.to_vec();
+    let n = added_slots(kind).min(MAX_CARDS.saturating_sub(all.len()));
+    if n > 0 {
+        let pool = pack_pool(&mut tx, state, account, cards).await?;
+        all.extend(roll(&mut Rng::seeded(account, kind, source), &pool, cards, n, since >= PITY_AT));
+    }
+    let json = serde_json::to_string(&all).map_err(ApiError::internal)?;
+    sqlx::query(
+        "INSERT INTO pack_grants (account_id, kind, source_id, granted_at, contents_json) VALUES (?, ?, ?, ?, ?)",
     )
     .bind(account)
     .bind(kind.as_str())
     .bind(source)
     .bind(now)
     .bind(json)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
-    Ok(done.rows_affected() == 1)
+    let since = if all.iter().any(|c| c.rarity >= Rarity::Ultra) { 0 } else { since + 1 };
+    sqlx::query(
+        "INSERT INTO pack_pity (account_id, since_ultra) VALUES (?1, ?2)
+         ON CONFLICT (account_id) DO UPDATE SET since_ultra = ?2",
+    )
+    .bind(account)
+    .bind(since)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(true)
 }
 
 /// Accounts that already hold a `kind` pack from `source`.
@@ -387,9 +707,10 @@ pub async fn open(state: &AppState, account: i64, id: i64, now: i64) -> Result<O
         for c in &pack.cards {
             let rarity = serde_json::to_value(c.rarity).map_err(ApiError::internal)?;
             sqlx::query(
-                "INSERT INTO card_collection (account_id, card_account, season_id, count, rarity, foil, first_at, last_at)
-                 VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, ?6)
-                 ON CONFLICT (account_id, card_account, season_id) DO UPDATE SET
+                "INSERT INTO card_collection (account_id, card_kind, card_account, season_id, card_ref, count, rarity,
+                     foil, first_at, last_at)
+                 VALUES (?1, ?7, ?2, ?3, ?8, 1, ?4, ?5, ?6, ?6)
+                 ON CONFLICT (account_id, card_kind, card_account, season_id, card_ref) DO UPDATE SET
                      count = count + 1, last_at = ?6,
                      rarity = CASE WHEN instr('commonrareultrasecret', excluded.rarity) > instr('commonrareultrasecret', rarity)
                          THEN excluded.rarity ELSE rarity END,
@@ -401,6 +722,8 @@ pub async fn open(state: &AppState, account: i64, id: i64, now: i64) -> Result<O
             .bind(rarity.as_str().unwrap_or("common"))
             .bind(c.foil)
             .bind(now)
+            .bind(c.kind.as_str())
+            .bind(&c.card_ref)
             .execute(&mut *tx)
             .await?;
         }
@@ -412,6 +735,8 @@ pub async fn open(state: &AppState, account: i64, id: i64, now: i64) -> Result<O
 /// One card an account owns.
 #[derive(Clone, Debug, Serialize)]
 pub struct Owned {
+    pub kind: CardKind,
+    pub card_ref: String,
     pub account: i64,
     pub season: i64,
     pub count: i64,
@@ -422,16 +747,26 @@ pub struct Owned {
 
 /// `account`'s collection, newest first.
 pub async fn collection(conn: &mut SqliteConnection, account: i64) -> Result<Vec<Owned>, ApiError> {
-    let rows: Vec<(i64, i64, i64, String, bool, i64)> = sqlx::query_as(
-        "SELECT card_account, season_id, count, rarity, foil, first_at FROM card_collection
-         WHERE account_id = ? ORDER BY last_at DESC, season_id DESC, card_account",
+    type Row = (String, String, i64, i64, i64, String, bool, i64);
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT card_kind, card_ref, card_account, season_id, count, rarity, foil, first_at FROM card_collection
+         WHERE account_id = ? ORDER BY last_at DESC, season_id DESC, card_account, card_kind, card_ref",
     )
     .bind(account)
     .fetch_all(&mut *conn)
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(a, s, count, rarity, foil, first_at)| Owned { account: a, season: s, count, rarity, foil, first_at })
+        .map(|(kind, card_ref, a, s, count, rarity, foil, first_at)| Owned {
+            kind: CardKind::parse(&kind).unwrap_or_default(),
+            card_ref,
+            account: a,
+            season: s,
+            count,
+            rarity,
+            foil,
+            first_at,
+        })
         .collect())
 }
 
@@ -446,5 +781,182 @@ mod tests {
         assert_eq!(week_start(monday), monday);
         assert_eq!(week_start(monday + 6 * DAY + 86_399), monday);
         assert_eq!(week_start(monday - 1), monday - WEEK);
+    }
+
+    fn pm(character: &str, mv: &str, tier: u8, holds: bool, whiff_streak: u32) -> crate::moves::PlayerMove {
+        crate::moves::PlayerMove {
+            account: 7,
+            season: 1,
+            character: character.into(),
+            mv: mv.into(),
+            hits: if holds { 12 } else { 2 },
+            whiffs: whiff_streak,
+            kills: 0,
+            vals: Vec::new(),
+            kill_idx: Vec::new(),
+            whiff_vals: Vec::new(),
+            whiff_streak,
+            angle: 0.0,
+            best: 0.0,
+            holds,
+            share: 0.0,
+            tier,
+            shine: false,
+        }
+    }
+
+    fn card(i: usize, rarity: Rarity) -> PoolCard {
+        PoolCard { account: 1, season: 1, kind: CardKind::Move, card_ref: format!("fox/m{i}"), rarity }
+    }
+
+    /// Many cards of every rarity: the odds are never bent by the pool running out.
+    fn wide_pool() -> Vec<PoolCard> {
+        (0..400).map(|i| card(i, RARITIES[i % 4])).collect()
+    }
+
+    #[test]
+    fn rarities_follow_tiers_shine_and_whiffs() {
+        assert_eq!(
+            [1, 2, 3, 4, 5].map(|t| move_rarity(t, false)),
+            [Rarity::Common, Rarity::Common, Rarity::Rare, Rarity::Ultra, Rarity::Secret]
+        );
+        assert_eq!(move_rarity(1, true), Rarity::Ultra);
+        assert_eq!(move_rarity(5, true), Rarity::Secret);
+        let no_art = |_: &str| false;
+        let p = pool(
+            &[pm("fox", "shine", 3, true, 4), pm("fox", "neutral_b", 4, true, 0), pm("falcon", "knee", 1, false, 5)],
+            &no_art,
+        );
+        let got: Vec<(CardKind, &str, Rarity)> = p.iter().map(|c| (c.kind, c.card_ref.as_str(), c.rarity)).collect();
+        assert_eq!(
+            got,
+            [
+                (CardKind::Move, "fox/laser", Rarity::Ultra),
+                (CardKind::Move, "fox/neutral_b", Rarity::Ultra),
+                (CardKind::Move, "fox/shine", Rarity::Rare),
+                (CardKind::Whiff, "falcon/knee", Rarity::Common),
+                (CardKind::Whiff, "fox/shine", Rarity::Common),
+            ],
+            "the knee is not held: only its whiff card; the laser comes with neutral_b"
+        );
+        assert!(pool(&[pm("fox", "shine", 3, false, 2)], &no_art).is_empty(), "a run of 2 whiffs earns nothing");
+        // Variants: only with their silhouette in the art pack; fx a step rarer.
+        let art = |p: &str| p == "badges/fox/shine-fx.svg" || p == "badges/any/shine-bare.svg";
+        let p = pool(&[pm("fox", "shine", 3, true, 0)], &art);
+        let got: Vec<(&str, Rarity)> = p.iter().map(|c| (c.card_ref.as_str(), c.rarity)).collect();
+        assert_eq!(
+            got,
+            [("fox/shine", Rarity::Rare), ("fox/shine/bare", Rarity::Rare), ("fox/shine/fx", Rarity::Ultra)]
+        );
+        assert_eq!(split_ref("fox/shine/fx"), Some(("fox", "shine", "fx")));
+        assert_eq!(split_ref("fox/shine"), Some(("fox", "shine", "full")));
+        assert_eq!(split_ref("fox"), None);
+        assert_eq!(split_ref("fox/shine/x"), None);
+    }
+
+    #[test]
+    fn slots_stored_before_kinds_read_as_player_cards() {
+        let s: Vec<Slot> = serde_json::from_str(r#"[{"account":3,"season":1,"rarity":"rare","foil":false}]"#).unwrap();
+        assert_eq!(s, [Slot::player(3, 1, Rarity::Rare, false)]);
+    }
+
+    /// Over many grants the rolled rarities match the odds (a rare player card in each pack, so
+    /// the floor never steps in, and no pity).
+    #[test]
+    fn the_odds_hold_over_many_seeds() {
+        let pool = wide_pool();
+        let players = [Slot::player(1, 1, Rarity::Rare, false)];
+        let mut n = [0_u32; 4];
+        let packs = 20_000;
+        for source in 0..packs {
+            for s in roll(&mut Rng::seeded(1, Kind::Collection, source), &pool, &players, 3, false) {
+                n[s.rarity as usize] += 1;
+            }
+        }
+        let total = f64::from(n.iter().sum::<u32>());
+        assert_eq!(total, 3.0 * packs as f64);
+        for (i, (_, p)) in ODDS.iter().enumerate() {
+            let want = f64::from(*p) / 1000.0;
+            let got = f64::from(n[i]) / total;
+            // 60,000 draws: 4 standard deviations is under 0.8 points for the commons.
+            let sd = (want * (1.0 - want) / total).sqrt();
+            assert!((got - want).abs() < 4.0 * sd, "{i}: {got} vs {want}");
+        }
+    }
+
+    #[test]
+    fn a_grant_rolls_the_same_cards_every_time() {
+        let pool = wide_pool();
+        let a = roll(&mut Rng::seeded(4, Kind::Season, 2), &pool, &[], 5, false);
+        assert_eq!(a, roll(&mut Rng::seeded(4, Kind::Season, 2), &pool, &[], 5, false));
+        assert_ne!(a, roll(&mut Rng::seeded(4, Kind::Season, 3), &pool, &[], 5, false));
+        assert_ne!(a, roll(&mut Rng::seeded(4, Kind::Event, 2), &pool, &[], 5, false));
+        let refs: HashSet<_> = a.iter().map(|s| s.card_ref.clone()).collect();
+        assert_eq!(refs.len(), 5, "no card twice");
+    }
+
+    #[test]
+    fn the_pool_running_out_takes_the_nearest_rarity() {
+        // Only ultras: every slot is one, and a pool of two fills two slots of five.
+        let pool = [card(0, Rarity::Ultra), card(1, Rarity::Ultra)];
+        let got = roll(&mut Rng::seeded(1, Kind::Season, 1), &pool, &[], 5, false);
+        assert_eq!(got.len(), 2);
+        assert!(got.iter().all(|s| s.rarity == Rarity::Ultra && s.kind == CardKind::Move));
+        assert!(roll(&mut Rng::seeded(1, Kind::Season, 1), &[], &[], 5, false).is_empty());
+    }
+
+    #[test]
+    fn the_floor_gives_every_pack_a_rare_when_the_pool_has_one() {
+        // Commons and one rare (and one secret): a pack with only common cards gets the best.
+        let mut pool: Vec<PoolCard> = (0..50).map(|i| card(i, Rarity::Common)).collect();
+        pool.push(card(50, Rarity::Rare));
+        let players = [Slot::player(1, 1, Rarity::Common, false)];
+        for source in 0..200 {
+            let got = roll(&mut Rng::seeded(1, Kind::Event, source), &pool, &players, 2, false);
+            assert!(got.iter().any(|s| s.rarity >= Rarity::Rare), "{source}: {got:?}");
+        }
+        pool.push(card(51, Rarity::Secret));
+        for source in 0..50 {
+            let got = roll(&mut Rng::seeded(1, Kind::Event, source), &pool, &players, 2, false);
+            assert!(got.iter().any(|s| s.rarity >= Rarity::Rare), "{source}");
+            if !got.iter().any(|s| s.rarity == Rarity::Rare) {
+                assert_eq!(got[1].rarity, Rarity::Secret, "the floor takes the best one");
+            }
+        }
+        // A rare player card already meets it: the commons stay.
+        let rare = [Slot::player(1, 1, Rarity::Rare, false)];
+        let commons: Vec<PoolCard> = (0..50).map(|i| card(i, Rarity::Common)).chain([card(50, Rarity::Rare)]).collect();
+        let plain = (0..200)
+            .filter(|&s| {
+                roll(&mut Rng::seeded(1, Kind::Event, s), &commons, &rare, 2, false)
+                    .iter()
+                    .all(|c| c.rarity == Rarity::Common)
+            })
+            .count();
+        // Both slots common: 0.7² of the packs.
+        assert!(plain > 70, "{plain}");
+    }
+
+    #[test]
+    fn pity_gives_an_ultra_when_due() {
+        let mut pool: Vec<PoolCard> =
+            (0..50).map(|i| card(i, if i % 2 == 0 { Rarity::Common } else { Rarity::Rare })).collect();
+        pool.push(card(50, Rarity::Ultra));
+        // A rare player card: the floor stays out of it.
+        let players = [Slot::player(1, 1, Rarity::Rare, false)];
+        let mut without = 0;
+        for source in 0..200 {
+            let rolled = roll(&mut Rng::seeded(1, Kind::Collection, source), &pool, &players, 3, false);
+            without += usize::from(!rolled.iter().any(|s| s.rarity >= Rarity::Ultra));
+            let due = roll(&mut Rng::seeded(1, Kind::Collection, source), &pool, &players, 3, true);
+            assert!(due.iter().any(|s| s.rarity >= Rarity::Ultra), "{source}");
+        }
+        // An ultra or secret roll (8 %) is the only way to the ultra: 0.92³ of the packs miss it.
+        assert!(without > 130, "{without}");
+        // No ultra in the pool: pity cannot give one.
+        let low: Vec<PoolCard> = (0..10).map(|i| card(i, Rarity::Rare)).collect();
+        assert!(roll(&mut Rng::seeded(1, Kind::Collection, 1), &low, &players, 3, true)
+            .iter()
+            .all(|s| s.rarity == Rarity::Rare));
     }
 }

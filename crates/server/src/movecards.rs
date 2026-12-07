@@ -232,6 +232,26 @@ pub fn projectile_source(character: &str, projectile: &str) -> Option<&'static s
         .map(|(_, s, _)| *s)
 }
 
+/// The projectile and tether cards of `character` whose numbers are `source`'s (`laser` for
+/// Fox's `neutral_b`, `hookshot` for Link's `grab`).
+pub fn projectiles_of(character: &str, source: &str) -> Vec<&'static str> {
+    PROJECTILES
+        .iter()
+        .filter(|(c, s, _)| *c == character && *s == source)
+        .map(|(_, _, i)| i.mv)
+        .collect()
+}
+
+/// The name a card shows: the move's card name (`Knee Knight`), or for a whiff card its whiff name.
+pub fn card_title(character: &str, mv: &str, whiff: bool) -> Option<String> {
+    let info = info_of(character, mv)?;
+    Some(match info.whiff {
+        _ if !whiff => info.card.to_owned(),
+        Some(w) => w.to_owned(),
+        None => format!("{} Whiff", info.card),
+    })
+}
+
 /// Whether `character` can earn `mv`: the knee is Falcon's (it replaces his fair), the shine
 /// Fox's and Falco's (it replaces their down_b); every other move any fighter's.
 pub fn can_earn(character: &str, mv: &str) -> bool {

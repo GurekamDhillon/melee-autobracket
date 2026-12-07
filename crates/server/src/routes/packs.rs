@@ -14,7 +14,7 @@ use sqlx::SqliteConnection;
 use super::ApiError;
 use crate::db::now_unix;
 use crate::identity::WebUser;
-use crate::packs::{self, Kind, Pack};
+use crate::packs::{self, CardKind, Kind, Pack};
 use crate::state::AppState;
 
 pub fn router() -> Router<AppState> {
@@ -182,9 +182,47 @@ async fn prompt(
     Ok(private(Json(json!({"id": id, "kind": kind, "unopened": all.len()}))))
 }
 
+/// What every card answer says of a card besides its counts: `kind` (`player`, `move`, `whiff`,
+/// `moment`), `ref`, the face's address, and for a move or whiff card its `character`, `move`,
+/// `variant` and `title` (the card's name, `Knee Knight`); `null` where they do not apply.
+fn card_fields(kind: CardKind, account: i64, season: i64, card_ref: &str) -> Value {
+    let face = |which: &str, c: &str, m: &str, v: &str| {
+        let q = if v == "full" { String::new() } else { format!("?variant={v}") };
+        format!("/cards/{which}/{account}/{season}/{c}/{m}.png{q}")
+    };
+    match (kind, packs::split_ref(card_ref)) {
+        (CardKind::Move | CardKind::Whiff, Some((c, m, v))) => {
+            let whiff = kind == CardKind::Whiff;
+            json!({
+                "kind": kind, "ref": card_ref, "character": c, "move": m, "variant": v,
+                "title": crate::movecards::card_title(c, m, whiff),
+                "face": face(if whiff { "whiff" } else { "move" }, c, m, v),
+            })
+        }
+        (CardKind::Moment, _) => json!({
+            "kind": kind, "ref": card_ref, "character": null, "move": null, "variant": null, "title": null,
+            "face": format!("/cards/moment/{card_ref}.png"),
+        }),
+        _ => json!({
+            "kind": CardKind::Player, "ref": card_ref, "character": null, "move": null, "variant": null, "title": null,
+            "face": format!("/cards/{account}/{season}.png"),
+        }),
+    }
+}
+
+/// `card_fields` with `extra`'s fields added.
+fn card_json(kind: CardKind, account: i64, season: i64, card_ref: &str, extra: Value) -> Value {
+    let mut v = card_fields(kind, account, season, card_ref);
+    if let (Some(o), Value::Object(e)) = (v.as_object_mut(), extra) {
+        o.extend(e);
+    }
+    v
+}
+
 /// `POST /ladder/api/packs/{id}/open`: opens the signed-in player's pack (idempotent: a second
 /// call returns the same cards and changes nothing) and returns it with its cards: each face's
-/// address, rarity, foil, account, season and the player's name. 404 for anyone else's pack.
+/// address, rarity, foil, account, season and the player's name, and its kind ([`card_fields`]).
+/// 404 for anyone else's pack.
 async fn open(State(state): State<AppState>, Path(id): Path<i64>, user: WebUser) -> Result<Response, ApiError> {
     cfg(&state)?;
     let pack = packs::open(&state, user.account_id, id, now_unix())
@@ -194,21 +232,22 @@ async fn open(State(state): State<AppState>, Path(id): Path<i64>, user: WebUser)
     let mut body = describe(&mut conn, &pack).await?;
     let mut cards = Vec::new();
     for c in &pack.cards {
-        cards.push(json!({
-            "face": format!("/cards/{}/{}.png", c.account, c.season),
+        let extra = json!({
             "rarity": c.rarity,
             "foil": c.foil,
             "account": c.account,
             "season": c.season,
             "name": crate::ladder::display_name(&mut conn, c.account).await?,
-        }));
+        });
+        cards.push(card_json(c.kind, c.account, c.season, &c.card_ref, extra));
     }
     body["cards"] = Value::Array(cards);
     Ok(private(Json(body)))
 }
 
 /// `GET /ladder/api/collection`: the signed-in player's cards, newest first, each with its face
-/// address, the player's name, the season's number, the count, rarity and foil.
+/// address, the player's name, the season's number, the count, rarity and foil, and its kind
+/// ([`card_fields`]).
 async fn collection(State(state): State<AppState>, user: WebUser) -> Result<Response, ApiError> {
     cfg(&state)?;
     let mut conn = state.db.acquire().await?;
@@ -220,16 +259,16 @@ async fn collection(State(state): State<AppState>, user: WebUser) -> Result<Resp
             .bind(o.season)
             .fetch_one(&mut *conn)
             .await?;
-        cards.push(json!({
+        let extra = json!({
             "account": o.account,
             "season": o.season,
             "season_no": no,
             "name": crate::ladder::display_name(&mut conn, o.account).await?,
-            "face": format!("/cards/{}/{}.png", o.account, o.season),
             "count": o.count,
             "rarity": o.rarity,
             "foil": o.foil,
-        }));
+        });
+        cards.push(card_json(o.kind, o.account, o.season, &o.card_ref, extra));
     }
     Ok(private(Json(json!({"cards": cards, "unopened": unopened}))))
 }
@@ -240,6 +279,21 @@ mod tests {
 
     fn p(id: i64, kind: Kind, source_id: i64, granted_at: i64) -> Pack {
         Pack { id, kind, source_id, granted_at, opened_at: None, cards: Vec::new() }
+    }
+
+    #[test]
+    fn card_faces_by_kind() {
+        let f = |k, r: &str| card_fields(k, 3, 2, r);
+        assert_eq!(f(CardKind::Player, "")["face"], "/cards/3/2.png");
+        let m = f(CardKind::Move, "falcon/knee");
+        assert_eq!(
+            (&m["face"], &m["character"], &m["move"], &m["title"]),
+            (&json!("/cards/move/3/2/falcon/knee.png"), &json!("falcon"), &json!("knee"), &json!("Knee Knight"))
+        );
+        assert_eq!(f(CardKind::Move, "fox/shine/fx")["face"], "/cards/move/3/2/fox/shine.png?variant=fx");
+        assert_eq!(f(CardKind::Whiff, "fox/laser")["face"], "/cards/whiff/3/2/fox/laser.png");
+        assert_eq!(f(CardKind::Moment, "17")["face"], "/cards/moment/17.png");
+        assert_eq!(f(CardKind::Move, "nonsense")["kind"], "player", "an unreadable ref falls back to the player card");
     }
 
     #[test]

@@ -526,6 +526,7 @@ pub async fn remove(state: &AppState, actor: &Actor) -> Result<Value, ApiError> 
         format!("DELETE FROM overlay_keys WHERE account_id IN ({accounts})"),
         format!("DELETE FROM link_codes WHERE account_id IN ({accounts})"),
         format!("DELETE FROM pack_grants WHERE account_id IN ({accounts})"),
+        format!("DELETE FROM pack_pity WHERE account_id IN ({accounts})"),
         format!("DELETE FROM card_collection WHERE account_id IN ({accounts}) OR card_account IN ({accounts})"),
         format!("DELETE FROM player_keys WHERE player_key IN ({player_keys})"),
         format!("DELETE FROM players WHERE key IN ({player_keys})"),
