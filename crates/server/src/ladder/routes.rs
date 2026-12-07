@@ -617,7 +617,7 @@ async fn me(
         return Ok(per_viewer(Json(json!({ "account_id": null })), false));
     };
     let mut conn = state.db.acquire().await?;
-    let member = members::is_member(&mut conn, cfg.members_only, user.account_id).await?;
+    let member = members::is_member(&mut conn, cfg.members_only, &cfg.member_allow, user.account_id).await?;
     let link: Option<(String, Option<i64>)> =
         sqlx::query_as("SELECT code, verified_at FROM ladder_links WHERE account_id = ?")
             .bind(user.account_id)
@@ -672,7 +672,7 @@ async fn link(
         ApiError::coded(StatusCode::BAD_REQUEST, "bad_code", "a connect code looks like ABCD#123")
     })?;
     let mut tx = begin_write(&state.db).await?;
-    if !members::is_member(&mut tx, cfg.members_only, user.account_id).await? {
+    if !members::is_member(&mut tx, cfg.members_only, &cfg.member_allow, user.account_id).await? {
         return Err(ApiError::coded(
             StatusCode::FORBIDDEN,
             "not_member",

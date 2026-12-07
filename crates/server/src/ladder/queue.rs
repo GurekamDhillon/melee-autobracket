@@ -113,7 +113,7 @@ pub fn window(cfg: &LadderConfig, waited: i64) -> f64 {
 pub async fn join(state: &AppState, account: i64, now: i64) -> Result<Result<(), Refusal>, sqlx::Error> {
     let cfg = state.cfg.ladder.as_ref().expect("ladder routes only exist with [ladder]");
     let mut tx = begin_write(&state.db).await?;
-    if !super::members::is_member(&mut tx, cfg.members_only, account).await? {
+    if !super::members::is_member(&mut tx, cfg.members_only, &cfg.member_allow, account).await? {
         return Ok(Err(Refusal::NotMember));
     }
     let code: Option<String> = sqlx::query_scalar("SELECT code FROM ladder_links WHERE account_id = ?")

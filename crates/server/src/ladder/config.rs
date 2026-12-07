@@ -83,6 +83,9 @@ pub struct LadderConfig {
     /// Only members of the Discord server (`[ladder.discord]`) may queue.
     #[serde(default = "default_true")]
     pub members_only: bool,
+    /// Zitadel `sub`s let past `members_only` without Discord membership (owner's test logins).
+    #[serde(default)]
+    pub member_allow: Vec<String>,
     #[serde(default)]
     pub viewer: Option<ViewerSection>,
     #[serde(default)]

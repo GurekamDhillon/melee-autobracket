@@ -114,10 +114,20 @@ pub async fn run(state: AppState) {
 pub async fn is_member(
     conn: &mut SqliteConnection,
     members_only: bool,
+    allow: &[String],
     account: i64,
 ) -> Result<bool, sqlx::Error> {
     if !members_only {
         return Ok(true);
+    }
+    if !allow.is_empty() {
+        let sub: Option<String> = sqlx::query_scalar("SELECT sub FROM accounts WHERE id = ?")
+            .bind(account)
+            .fetch_optional(&mut *conn)
+            .await?;
+        if sub.is_some_and(|s| allow.iter().any(|a| *a == s)) {
+            return Ok(true);
+        }
     }
     let found: Option<i64> = sqlx::query_scalar(
         "SELECT 1 FROM accounts a JOIN ladder_members m ON m.discord_id = a.discord_id
