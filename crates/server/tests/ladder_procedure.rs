@@ -927,3 +927,57 @@ async fn organiser_routes_refuse_players() {
     }
     assert!(audited(&app).await.is_empty());
 }
+
+// ---- S9: gentleman's offers ----
+
+async fn offer(app: &TestApp, sub: &str, id: i64, path: &str, body: Value) -> (u16, Value) {
+    let r = call(app, sub, Method::POST, &format!("/ladder/api/sets/{id}/procedure/offers{path}"), Some(body)).await;
+    (r.status().as_u16(), r.json().await.unwrap_or(Value::Null))
+}
+
+/// An offer of a legal stage shows to both; the proposer cannot accept it; the other player's
+/// accept ends the stage steps on it.
+#[tokio::test]
+async fn an_accepted_offer_sets_the_stage() {
+    let app = TestApp::spawn_identity(|c| c.ladder = Some(ladder_cfg())).await;
+    let (id, _) = ready_set(&app).await;
+    at_strikes(&app, id).await;
+    let (code, s) = offer(&app, "sub-1", id, "", json!({"stage": 31})).await;
+    assert_eq!(code, 200, "{s}");
+    let n = s["offers"][0]["n"].as_i64().unwrap();
+    assert_eq!((s["offers"][0]["by"].as_str(), s["offers"][0]["stage"].as_i64()), (Some("me"), Some(31)));
+    let (_, theirs) = get_state(&app, "sub-2", id, "", None).await;
+    assert_eq!(theirs["offers"][0]["by"], "opponent");
+    assert_eq!(theirs["agreements"]["stage"], true);
+    let (code, body) = offer(&app, "sub-1", id, &format!("/{n}/accept"), json!({})).await;
+    assert_eq!((code, body["code"].as_str()), (409, Some("not_your_turn")), "{body}");
+    let (code, s) = offer(&app, "sub-2", id, &format!("/{n}/accept"), json!({})).await;
+    assert_eq!(code, 200, "{s}");
+    assert_eq!(s["chosen_stage"], 31);
+    assert_eq!(s["offers"], json!([]));
+}
+
+/// A declined offer leaves the step as it was; an offer outside the stage list is refused; a
+/// clause waiver is an offer with no stage; a body with neither is 400.
+#[tokio::test]
+async fn offers_decline_illegal_and_waive() {
+    let app = TestApp::spawn_identity(|c| c.ladder = Some(ladder_cfg())).await;
+    let (id, _) = ready_set(&app).await;
+    at_strikes(&app, id).await;
+    let before = loaded(&app, id).await.state().unwrap().step.unwrap();
+    let (_, s) = offer(&app, "sub-2", id, "", json!({"stage": 28})).await;
+    let n = s["offers"][0]["n"].as_i64().unwrap();
+    let (code, s) = offer(&app, "sub-1", id, &format!("/{n}/decline"), json!({})).await;
+    assert_eq!(code, 200, "{s}");
+    assert_eq!(s["offers"], json!([]));
+    let after = loaded(&app, id).await.state().unwrap().step.unwrap();
+    assert_eq!((after.kind, after.slot, after.left), (before.kind, before.slot, before.left));
+
+    let (code, body) = offer(&app, "sub-1", id, "", json!({"stage": 9})).await;
+    assert_eq!((code, body["code"].as_str()), (409, Some("not_in_pool")), "{body}");
+    let (code, s) = offer(&app, "sub-1", id, "", json!({"waive": "clause"})).await;
+    assert_eq!(code, 200, "{s}");
+    assert_eq!(s["offers"][0]["waive"], true);
+    assert_eq!(offer(&app, "sub-1", id, "", json!({})).await.0, 400);
+    assert_eq!(offer(&app, "sub-2", id, "/999/accept", json!({})).await.1["code"], "stale");
+}

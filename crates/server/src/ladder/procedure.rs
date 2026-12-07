@@ -679,6 +679,7 @@ pub fn view_json(
         "paused": paused,
         "rejoin": rejoin,
         "procedure": {"preset": l.def.preset, "version": l.def.version},
+        "agreements": {"stage": l.def.agreements.stage, "waive_clause": l.def.agreements.waive_clause},
         "web_url": format!("{}/ladder/sets/{}", site.trim_end_matches('/'), row.id),
     })
 }

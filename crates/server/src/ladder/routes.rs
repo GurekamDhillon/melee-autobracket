@@ -39,6 +39,8 @@ pub fn router() -> Router<AppState> {
         .route("/ladder/api/sets/{id}/back", post(back))
         .route("/ladder/api/sets/{id}/procedure", get(procedure_state))
         .route("/ladder/api/sets/{id}/procedure/moves", post(procedure_move))
+        .route("/ladder/api/sets/{id}/procedure/offers", post(procedure_offer))
+        .route("/ladder/api/sets/{id}/procedure/offers/{n}/{answer}", post(procedure_answer))
         .route("/ladder/api/sets/{id}/games/{n}/keep", post(keep_game))
         .route("/ladder/api/presence", post(presence))
         .route("/ladder/api/admin/sets/{id}/resolve", post(resolve))
@@ -1025,8 +1027,7 @@ async fn procedure_append(
     id: i64,
     account: i64,
     headers: &HeaderMap,
-    rev: i64,
-    game_no: u8,
+    at: Option<(i64, u8)>,
     kind: bracket::procedure::MvKind,
     value: i32,
 ) -> Result<Response, ApiError> {
@@ -1034,6 +1035,12 @@ async fn procedure_append(
     let mut tx = begin_write(&state.db).await?;
     let slot = procedure_side(&mut tx, id, account).await?;
     super::procedure::presence(&mut tx, id, slot, procedure_caps(headers), now).await?;
+    // Without `rev` and `game_no` (an offer or an answer to one), the move is for the state as
+    // it is now.
+    let (rev, game_no) = match at {
+        Some(at) => at,
+        None => super::procedure::set_row(&mut tx, id).await?.map_or((0, 0), |r| (r.rev, r.game)),
+    };
     let mv = bracket::procedure::Mv { seq: 0, slot, kind, value, by: bracket::procedure::By::Player, at: 0 };
     let r = super::procedure::append(&mut tx, id, rev, game_no, mv, now, None).await?;
     tx.commit().await?;
@@ -1063,7 +1070,67 @@ async fn procedure_move(
         .then(|| bracket::procedure::MvKind::parse(&req.kind))
         .flatten()
         .ok_or_else(|| ApiError::coded(StatusCode::BAD_REQUEST, "bad_kind", "kind must be character, strike, ban or pick"))?;
-    procedure_append(&state, id, user.account_id, &headers, req.rev, req.game_no, kind, req.value).await
+    procedure_append(&state, id, user.account_id, &headers, Some((req.rev, req.game_no)), kind, req.value).await
+}
+
+#[derive(Deserialize)]
+struct OfferReq {
+    /// A stage id to agree on, or
+    stage: Option<u16>,
+    /// `"clause"`: to waive the stage clause.
+    waive: Option<String>,
+    rev: Option<i64>,
+    game_no: Option<u8>,
+}
+
+/// `POST /ladder/api/sets/{id}/procedure/offers` `{stage}` or `{waive: "clause"}` (and optionally
+/// `rev`, `game_no`): a gentleman's offer to the opponent; one open offer per player, a new one
+/// replaces theirs. The state, or 409 as a move (`not_in_pool` for a stage not in the event's
+/// list, `wrong_kind` when the procedure allows no such offer, `done` once the stage is chosen).
+async fn procedure_offer(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    LadderUser(user): LadderUser,
+    Path(id): Path<i64>,
+    Json(req): Json<OfferReq>,
+) -> Result<Response, ApiError> {
+    use bracket::procedure::MvKind;
+    cfg(&state)?;
+    let (kind, value) = match (req.stage, req.waive.as_deref()) {
+        (Some(stage), None) => (MvKind::Offer, i32::from(stage)),
+        (None, Some("clause")) => (MvKind::Waive, 0),
+        _ => return Err(ApiError::coded(StatusCode::BAD_REQUEST, "bad_offer", "stage, or waive: clause")),
+    };
+    let at = req.rev.zip(req.game_no);
+    procedure_append(&state, id, user.account_id, &headers, at, kind, value).await
+}
+
+#[derive(Deserialize, Default)]
+struct AnswerReq {
+    rev: Option<i64>,
+    game_no: Option<u8>,
+}
+
+/// `POST /ladder/api/sets/{id}/procedure/offers/{n}/{accept|decline}`: the answer to the
+/// opponent's offer `n`. Accepting a stage ends the stage steps on it; accepting a waiver drops
+/// the stage clause for the game. 409 `stale` when there is no such open offer, `not_your_turn`
+/// for one's own.
+async fn procedure_answer(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    LadderUser(user): LadderUser,
+    Path((id, n, answer)): Path<(i64, i32, String)>,
+    body: Option<Json<AnswerReq>>,
+) -> Result<Response, ApiError> {
+    use bracket::procedure::MvKind;
+    cfg(&state)?;
+    let kind = match answer.as_str() {
+        "accept" => MvKind::Accept,
+        "decline" => MvKind::Decline,
+        _ => return Err(ApiError::new(StatusCode::NOT_FOUND, "no such route")),
+    };
+    let req = body.map(|b| b.0).unwrap_or_default();
+    procedure_append(&state, id, user.account_id, &headers, req.rev.zip(req.game_no), kind, n).await
 }
 
 /// `POST /ladder/api/sets/{id}/games/{n}/keep`: the player keeps procedure game `n`'s game that was

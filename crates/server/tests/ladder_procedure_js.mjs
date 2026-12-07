@@ -55,5 +55,13 @@ check("time's up", P.notes({ ...base, game_no: 2, last_auto: { kind: "ban", who:
 check("character timeout: no line", P.notes({ ...base, game_no: 2, last_auto: { kind: "character", who: "me" } }, "Maple"), []);
 check("organiser", P.notes({ ...base, game_no: 2, by_organiser: true }, "Maple"), ["Changed by organiser"]);
 
+const offering = { ...base, agreements: { stage: true, waive_clause: true }, chosen_stage: null,
+  offers: [{ n: 4, by: "opponent", stage: 31, waive: false }, { n: 5, by: "me", stage: null, waive: true }] };
+check("offers on game 1", P.canOffer(offering), { stage: true, waive: false });
+check("waive from game 2", P.canOffer({ ...offering, game_no: 2 }), { stage: true, waive: true });
+check("no offers once chosen", P.canOffer({ ...offering, chosen_stage: 31 }), { stage: false, waive: false });
+check("no offers while paused", P.canOffer({ ...offering, paused: { by: "organiser" } }), { stage: false, waive: false });
+check("no offers without agreements", P.canOffer(base), { stage: false, waive: false });
+check("offer sides", [P.offerSides(offering).mine.map((o) => o.n), P.offerSides(offering).theirs.map((o) => o.n)], [[5], [4]]);
 check("clock", [P.clock(17.9), P.clock(60), P.clock(125), P.clock(-3)], ["0:17", "1:00", "2:05", "0:00"]);
 console.log("set procedure js ok");

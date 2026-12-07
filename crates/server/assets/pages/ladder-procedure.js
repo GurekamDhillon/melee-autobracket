@@ -65,6 +65,21 @@ const SetProcedure = (function () {
     return out;
   }
 
+  // Whether offers can be made now (the stage is still open), and which: `{stage, waive}`.
+  function canOffer(state) {
+    const a = state && state.agreements;
+    if (!a || state.phase !== "procedure" || state.paused || state.chosen_stage !== null || !state.step) {
+      return { stage: false, waive: false };
+    }
+    return { stage: !!a.stage, waive: !!a.waive_clause && state.game_no > 1 };
+  }
+
+  // The open offers split by who made them: `{mine, theirs}`.
+  function offerSides(state) {
+    const all = (state && state.offers) || [];
+    return { mine: all.filter((o) => o.by === "me"), theirs: all.filter((o) => o.by === "opponent") };
+  }
+
   // Seconds as `0:17`.
   function clock(secs) {
     const s = Math.max(0, Math.floor(secs));
@@ -124,6 +139,47 @@ const SetProcedure = (function () {
       return b;
     }
 
+    // Offers: the opponent's to answer, mine waiting, and a stage (or the clause) to offer.
+    function offerRow() {
+      const can = canOffer(state);
+      const { mine, theirs } = offerSides(state);
+      if (!can.stage && !can.waive && !theirs.length) return;
+      const row = el("div", "sp-offers");
+      const what = (o) => (o.waive ? "Stage clause" : stageName(o.stage));
+      for (const o of theirs) {
+        const box = el("span", "sp-offer");
+        box.append(el("span", "ld-chip", opp + " · " + what(o)));
+        for (const [label, path] of [["Accept", "accept"], ["Decline", "decline"]]) {
+          const b = el("button", "btn btn-sm", label);
+          b.type = "button";
+          b.addEventListener("click", () => send("/procedure/offers/" + o.n + "/" + path, {}));
+          box.append(b);
+        }
+        row.append(box);
+      }
+      for (const o of mine) row.append(el("span", "ld-chip", "Offered · " + what(o)));
+      if (can.stage) {
+        const pick = el("select", "sp-pick");
+        for (const st of state.stages) {
+          if (st.state === "out_of_pool") continue;
+          const opt = el("option", null, stageName(st.id));
+          opt.value = String(st.id);
+          pick.append(opt);
+        }
+        const b = el("button", "btn btn-sm", "Offer this stage");
+        b.type = "button";
+        b.addEventListener("click", () => send("/procedure/offers", { stage: Number(pick.value) }));
+        row.append(pick, b);
+      }
+      if (can.waive) {
+        const b = el("button", "btn btn-sm", "Waive clause");
+        b.type = "button";
+        b.addEventListener("click", () => send("/procedure/offers", { waive: "clause" }));
+        row.append(b);
+      }
+      panel.append(row);
+    }
+
     function charGrid() {
       const grid = el("div", "sp-chars");
       CHARS.forEach((name, i) => {
@@ -161,6 +217,7 @@ const SetProcedure = (function () {
       const cards = el("div", "sp-stages");
       for (const s of state.stages) cards.append(stageCard(s));
       panel.append(cards);
+      offerRow();
       // Characters: mine and the opponent's, and the grid on my declaration.
       const chars = el("dl", "sp-who");
       for (const [label, v] of [["You", state.characters.me], [opp, state.characters.opponent]]) {
@@ -220,5 +277,5 @@ const SetProcedure = (function () {
     poll();
   }
 
-  return { cellClass, cellBy, turnLine, notes, clock, canAct, mount };
+  return { cellClass, cellBy, turnLine, notes, clock, canAct, canOffer, offerSides, mount };
 })();

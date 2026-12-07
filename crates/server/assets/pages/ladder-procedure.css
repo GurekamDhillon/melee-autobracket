@@ -24,7 +24,10 @@
 .sp-won { border-style: dashed; }
 .sp-chosen { border-color: var(--color-success); box-shadow: 0 0 0 1px var(--color-success) inset; }
 .sp-org { outline: 1px dashed var(--color-rule); outline-offset: 2px; }
-.ld .sp-who { display: flex; gap: 32px; margin: 20px 0 0; }
+.ld .sp-offers { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
+.sp-offer { display: inline-flex; align-items: center; gap: 6px; }
+.sp-pick { height: 30px; }
+.sp-who { display: flex; gap: 32px; margin: 20px 0 0; }
 .sp-who dd { margin: 2px 0 0; font-weight: 600; }
 .sp-chars { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 6px; margin-top: 12px; }
 .sp-char {
