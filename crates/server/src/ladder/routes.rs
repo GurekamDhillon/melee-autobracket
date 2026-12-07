@@ -84,17 +84,29 @@ async fn models(State(state): State<AppState>) -> Result<Json<Value>, ApiError> 
 }
 
 /// `GET /ladder/api/sets/{id}/frames/{game_no}`: the counted game's frames as the engine's
-/// blob (`stats_engine::blob`), for the page's worker. Public: no names or codes are in it.
+/// blob (`stats_engine::blob`), for the page's worker. No names or codes are in it, but it is
+/// the set's games all the same, so it follows the recap opt-out: when a player of the set
+/// turned public recaps off, only the set's players get it (uncached), anybody else 404.
 /// Only for a finished set (not void or disputed); 404 for anything else, and for a replay the
 /// engine cannot read. Cached for a day. The blob is fixed by the replay's sha, so the sha is
-/// its `ETag` and a repeat request is answered 304 without reading the replay.
+/// its `ETag` and a repeat request is answered 304 without reading the replay. The parse is
+/// kept next to the replay (`<sha>.frames`), and at most [`FRAMES_PARSES`] run at once.
 async fn frames(
     State(state): State<AppState>,
     Path((id, game_no)): Path<(i64, i64)>,
     req: HeaderMap,
+    user: Result<WebUser, ApiError>,
 ) -> Result<Response, ApiError> {
     cfg(&state)?;
     let not_found = || ApiError::new(StatusCode::NOT_FOUND, "no such game");
+    let viewer = viewer(user);
+    let mut conn = state.db.acquire().await?;
+    let Some((a, b, off)) = recap_privacy(&mut conn, id).await? else {
+        return Err(not_found());
+    };
+    if off && !viewer.is_some_and(|v| v == a || v == b) {
+        return Err(not_found());
+    }
     let sha: Option<String> = sqlx::query_scalar(
         "SELECT g.replay_sha256 FROM ladder_games g JOIN ladder_sets s ON s.id = g.set_id
          WHERE s.id = ? AND s.state = 'done' AND g.state = 'counted' AND g.game_no = ?
@@ -102,35 +114,67 @@ async fn frames(
     )
     .bind(id)
     .bind(game_no)
-    .fetch_optional(&state.db)
+    .fetch_optional(&mut *conn)
     .await?;
-    let sha = sha.ok_or_else(not_found)?;
+    drop(conn);
+    let sha = sha.filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())).ok_or_else(not_found)?;
     let etag = format!("\"{sha}\"");
+    // A restricted set's frames are for its two players only: never in a shared cache.
+    let cache = if off { "private, no-store" } else { "public, max-age=86400" };
     let revalidate = [
-        (header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=86400")),
+        (header::CACHE_CONTROL, HeaderValue::from_static(cache)),
         (header::ETAG, HeaderValue::from_str(&etag).map_err(|_| not_found())?),
     ];
     if req.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()).is_some_and(|v| v.split(',').any(|t| t.trim() == etag)) {
-        return Ok((StatusCode::NOT_MODIFIED, revalidate).into_response());
+        return Ok(per_viewer((StatusCode::NOT_MODIFIED, revalidate), off));
     }
-    let path = state.cfg.replay_dir.join("ladder").join(id.to_string()).join(format!("{sha}.slp"));
-    let bytes = tokio::fs::read(&path).await.map_err(|_| not_found())?;
-    let blob = tokio::task::spawn_blocking(move || {
-        replay::frames(&bytes).ok().map(|f| stats_engine::blob::to_blob(&f))
+    let dir = state.cfg.replay_dir.join("ladder").join(id.to_string());
+    let blob = frames_blob(dir, sha).await.ok_or_else(not_found)?;
+    Ok(per_viewer(
+        (
+            [
+                (header::CONTENT_TYPE, HeaderValue::from_static("application/octet-stream")),
+                (header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff")),
+            ],
+            revalidate,
+            blob,
+        ),
+        off,
+    ))
+}
+
+/// Replay parses for the frames route running at once.
+const FRAMES_PARSES: usize = 2;
+
+/// The frames blob of `<dir>/<sha>.slp`: from `<sha>.frames` when it was made before, else
+/// parsed (at most [`FRAMES_PARSES`] at once) and kept there. `None`: no replay, or unreadable.
+async fn frames_blob(dir: std::path::PathBuf, sha: String) -> Option<Vec<u8>> {
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(FRAMES_PARSES);
+    let cached = dir.join(format!("{sha}.frames"));
+    if let Ok(blob) = tokio::fs::read(&cached).await {
+        return Some(blob);
+    }
+    let _slot = SLOTS.acquire().await.ok()?;
+    // Another request may have made it while this one waited.
+    if let Ok(blob) = tokio::fs::read(&cached).await {
+        return Some(blob);
+    }
+    let bytes = tokio::fs::read(dir.join(format!("{sha}.slp"))).await.ok()?;
+    tokio::task::spawn_blocking(move || {
+        let blob = stats_engine::blob::to_blob(&replay::frames(&bytes).ok()?);
+        let mut nonce = [0u8; 8];
+        rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut nonce);
+        let tmp = dir.join(format!(".{sha}-{}.frames.tmp", hex::encode(nonce)));
+        let kept = std::fs::write(&tmp, &blob).and_then(|()| std::fs::rename(&tmp, &cached));
+        if let Err(e) = kept {
+            let _ = std::fs::remove_file(&tmp);
+            tracing::warn!(error = %e, "keeping a frames blob failed");
+        }
+        Some(blob)
     })
     .await
     .ok()
     .flatten()
-    .ok_or_else(not_found)?;
-    Ok((
-        [
-            (header::CONTENT_TYPE, HeaderValue::from_static("application/octet-stream")),
-            (header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff")),
-        ],
-        revalidate,
-        blob,
-    )
-        .into_response())
 }
 
 /// `GET /ladder/api/on`: 204 while a ladder is configured (404 otherwise, like every route

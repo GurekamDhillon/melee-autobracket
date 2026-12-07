@@ -9,7 +9,7 @@ use autobracket_server::db::now_unix;
 use autobracket_server::ladder::{self, LadderConfig, OneSided};
 use autobracket_server::recap::worker;
 use autobracket_server::recap::{self, Card};
-use autobracket_server::testkit::TestApp;
+use autobracket_server::testkit::{TestApp, TestWeb};
 use ladder_viewer::{Broadcast, Broadcaster};
 use replay::testkit::SlpBuilder;
 use replay::{PlayerFrame, PlayerKind};
@@ -306,6 +306,30 @@ async fn frames_route_404s() {
     assert_eq!(get(&app, "/ladder/api/sets/1/frames/2").await.status(), StatusCode::NOT_FOUND);
     std::fs::remove_file(&path).unwrap();
     assert_eq!(get(&app, "/ladder/api/sets/1/frames/2").await.status(), StatusCode::NOT_FOUND);
+}
+
+/// Security audit L2: a set whose player turned public recaps off shows its frames to its two
+/// players only (uncached); the parse is kept next to the replay and served from there.
+#[tokio::test]
+async fn frames_route_follows_the_recap_opt_out_and_keeps_the_parse() {
+    let app = app().await;
+    let (a, _b) = rated_set(&app).await;
+    let sha: String = sqlx::query_scalar("SELECT replay_sha256 FROM ladder_games WHERE game_no = 1")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    let dir = app.state.cfg.replay_dir.join("ladder").join("1");
+    assert_eq!(get(&app, "/ladder/api/sets/1/frames/1").await.status(), StatusCode::OK);
+    assert!(dir.join(format!("{sha}.frames")).exists(), "the parse is kept");
+    std::fs::remove_file(dir.join(format!("{sha}.slp"))).unwrap();
+    assert_eq!(get(&app, "/ladder/api/sets/1/frames/1").await.status(), StatusCode::OK, "served from the kept parse");
+
+    sqlx::query("UPDATE accounts SET recaps_public = 0 WHERE id = ?").bind(a).execute(&app.state.db).await.unwrap();
+    assert_eq!(get(&app, "/ladder/api/sets/1/frames/1").await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(app.web(&TestWeb::player("someone-else")).get("/ladder/api/sets/1/frames/1").await.status(), StatusCode::NOT_FOUND);
+    let res = app.web(&TestWeb::player("a")).get("/ladder/api/sets/1/frames/1").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()["cache-control"], "no-store");
 }
 
 #[tokio::test]

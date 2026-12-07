@@ -352,7 +352,7 @@ Sign-up and check-in stay on the website.
 | GET | `/ladder/api/leaderboard` | public | season, players, finished sets, players queued, the top 200 rated players plus the signed-in viewer's row (each with rank, last 10, rating trend, last change), latest sets |
 | GET | `/ladder/api/players/{account}` | public | rating, rank, last change, the season's rating line, history, recent sets (each with change and win% line; the recap `share_id` only for the player themselves, signed in) |
 | GET | `/ladder/api/sets/{id}` | public | set (each player's rating before/after; the signed-in viewer's own recap `share_id`, never the opponent's) and every game with state, reason, client, replay hash |
-| GET | `/ladder/api/sets/{id}/frames/{game_no}` | public | a counted game's frames as the engine's binary blob (no names or codes), for a finished set only; `ETag` is the replay's sha, `If-None-Match` gets 304 |
+| GET | `/ladder/api/sets/{id}/frames/{game_no}` | public | a counted game's frames as the engine's binary blob (no names or codes), for a finished set only; when a player of the set turned public recaps off, only the set's players get it (`no-store`), anyone else 404; `ETag` is the replay's sha, `If-None-Match` gets 304; the parse is kept as `<sha>.frames` next to the replay |
 | GET | `/ladder/api/models` | public | the id of each servable site model (`danger`, `punish`, `habits`), `null` when not loaded or not approved |
 | GET | `/ladder/api/me` | anyone | membership, code, proven, Spectator ID, queue status; signed out `{"account_id": null}` |
 | POST | `/ladder/api/link` `{"code"}` | signed-in member | 204; refusals carry `code`: 400 `bad_code`; 403 `not_member`; 409 `code_in_use` or `in_set` (+`set_id`) |
