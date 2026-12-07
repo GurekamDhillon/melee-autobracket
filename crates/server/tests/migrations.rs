@@ -417,3 +417,54 @@ async fn migration_0024_applies_on_0023_db() {
     assert!(insert(0, "auto").execute(&pool).await.is_err(), "one move per seq");
     assert!(insert(1, "someone").execute(&pool).await.is_err(), "by check");
 }
+
+/// A database at the 0025 schema with an opened card in a collection, then opened by the current
+/// server: 0026 keeps the card as a player card and lets the collection hold move cards beside it.
+#[tokio::test]
+async fn migration_0026_keeps_the_collection_as_player_cards() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("old.sqlite");
+
+    let mut old = sqlx::migrate!("./migrations");
+    let at = old.migrations.iter().position(|m| m.version == 26).expect("0026");
+    old.migrations = Cow::Owned(old.migrations[..at].to_vec());
+    assert_eq!(old.migrations.last().unwrap().version, 25);
+    let opts = SqliteConnectOptions::new().filename(&path).create_if_missing(true);
+    let pool = SqlitePoolOptions::new().connect_with(opts).await.unwrap();
+    old.run(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO card_collection (account_id, card_account, season_id, count, rarity, foil, first_at, last_at)
+         VALUES (1, 2, 3, 2, 'rare', 1, 10, 20)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    pool.close().await;
+
+    let pool = db::open(&path).await.unwrap();
+    let row: (String, i64, i64, String, i64, String, bool, i64, i64) = sqlx::query_as(
+        "SELECT card_kind, card_account, season_id, card_ref, count, rarity, foil, first_at, last_at FROM card_collection
+         WHERE account_id = 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(row, ("player".to_owned(), 2, 3, String::new(), 2, "rare".to_owned(), true, 10, 20));
+    let insert = |kind: &'static str, r: &'static str| {
+        sqlx::query(
+            "INSERT INTO card_collection (account_id, card_kind, card_account, season_id, card_ref, count, rarity,
+                 first_at, last_at) VALUES (1, ?, 2, 3, ?, 1, 'common', 1, 1)",
+        )
+        .bind(kind)
+        .bind(r)
+    };
+    insert("move", "fox/shine").execute(&pool).await.unwrap();
+    insert("whiff", "fox/shine").execute(&pool).await.unwrap();
+    assert!(insert("move", "fox/shine").execute(&pool).await.is_err(), "one row per card");
+    assert!(insert("badge", "fox/shine").execute(&pool).await.is_err(), "kind check");
+    sqlx::query("INSERT INTO pack_pity (account_id, since_ultra) VALUES (1, 0)").execute(&pool).await.unwrap();
+
+    // Opening again is a no-op.
+    pool.close().await;
+    db::open(&path).await.unwrap();
+}
