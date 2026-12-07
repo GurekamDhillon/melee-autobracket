@@ -881,6 +881,7 @@ async fn test_data_seeds_and_removes_exactly_its_rows() {
     let hook = dir.path().join("webhook");
     std::fs::write(&hook, "http://127.0.0.1:9/api/webhooks/1/x").unwrap();
     let app = TestApp::spawn_identity(|cfg| {
+        cfg.allow_test_data = true;
         cfg.ladder = Some(LadderConfig {
             site: "https://melee.test".into(),
             webhook_url_file: Some(hook),

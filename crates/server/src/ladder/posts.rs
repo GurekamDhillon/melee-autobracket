@@ -138,7 +138,8 @@ mod tests {
             r"\[Claim reward\]\(https\://evil.example\)"
         );
         assert_eq!(escape_name("# big ||spoiler|| *b* _i_ ~s~ `c` > q"), r"\# big \|\|spoiler\|\| \*b\* \_i\_ \~s\~ \`c\` \> q");
-        assert_eq!(escape_name(r"a\b"), r"a\b");
+        // A backslash is escaped too, so a name ending in one cannot undo the escape after it.
+        assert_eq!(escape_name(r"a\b"), r"a\\b");
         assert_eq!(escape_name("Peace"), "Peace");
     }
 }
