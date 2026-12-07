@@ -257,13 +257,17 @@ impl FromRequestParts<AppState> for LadderUser {
             return Err(ApiError::new(StatusCode::NOT_FOUND, "no such route"));
         };
         let Some(auth) = parts.headers.get(axum::http::header::AUTHORIZATION) else {
+            tracing::info!(path = %parts.uri.path(), "ladder api call without a bearer token");
             return WebUser::from_request_parts(parts, state).await.map(LadderUser);
         };
         let jwt = auth
             .to_str()
             .ok()
             .and_then(|v| v.strip_prefix("Bearer "))
-            .ok_or_else(not_signed_in)?;
+            .ok_or_else(|| {
+                tracing::warn!("ladder api: Authorization header is not a Bearer token");
+                not_signed_in()
+            })?;
         let Some(audience) = cfg.native_client_id.as_deref() else {
             return Err(not_signed_in());
         };

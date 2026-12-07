@@ -131,10 +131,17 @@ impl Jwks {
         audience: &str,
     ) -> Result<IdClaims, TokenError> {
         if jwt.len() > MAX_TOKEN_BYTES {
+            tracing::warn!(len = jwt.len(), "token too long");
             return Err(TokenError::Invalid);
         }
-        let header = jsonwebtoken::decode_header(jwt).map_err(|_| TokenError::Invalid)?;
-        let kid = header.kid.ok_or(TokenError::Invalid)?;
+        let header = jsonwebtoken::decode_header(jwt).map_err(|e| {
+            tracing::warn!(kind = ?e.kind(), parts = jwt.split('.').count(), len = jwt.len(), "token header unreadable");
+            TokenError::Invalid
+        })?;
+        let kid = header.kid.clone().ok_or_else(|| {
+            tracing::warn!(alg = ?header.alg, "token has no kid");
+            TokenError::Invalid
+        })?;
         let key = self.key(cfg, &kid).await.inspect_err(|_| {
             tracing::warn!(alg = ?header.alg, kid = %kid, "token key not found");
         })?;
