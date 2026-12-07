@@ -69,6 +69,10 @@ pub enum Status {
         /// A bracket set's event (bracket.rs); absent for a ladder set. Its ruleset is the event's.
         #[serde(skip_serializing_if = "Option::is_none")]
         event: Option<super::bracket::EventRef>,
+        /// A game was lost to a disconnect and the set waits for that player to come back for the
+        /// next game (ingest.rs `settle`); absent when no wait is on.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        rejoin: Option<Rejoin>,
     },
     /// Paired, but the opponent's client has not been seen again yet (it may be finishing an online
     /// game): the set starts when both are seen, or is dropped at `until` (unix seconds) and both
@@ -83,6 +87,13 @@ pub enum Status {
     Cooldown {
         until: i64,
     },
+}
+
+/// The between-games wait: until when (unix seconds), and who dropped: `me` or `opponent`.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct Rejoin {
+    pub until: i64,
+    pub side: &'static str,
 }
 
 /// The ruleset of the ladder's sets (`[ladder]`): best of, stocks, timer, legal stages
@@ -322,6 +333,15 @@ pub async fn status(state: &AppState, account: i64, now: i64) -> Result<Status, 
             .bind(id)
             .fetch_one(&mut *conn)
             .await?;
+        let wait: Option<(i64, i64)> = sqlx::query_as(
+            "SELECT rejoin_by, rejoin_side FROM ladder_sets
+             WHERE id = ? AND rejoin_by IS NOT NULL AND rejoin_side IS NOT NULL",
+        )
+        .bind(id)
+        .fetch_optional(&mut *conn)
+        .await?;
+        let mine = if a == account { 0 } else { 1 };
+        let rejoin = wait.map(|(until, side)| Rejoin { until, side: if side == mine { "me" } else { "opponent" } });
         if let Some(link) = super::bracket::link_of(&mut conn, id).await? {
             let r = &link.ruleset;
             return Ok(Status::Matched {
@@ -343,6 +363,7 @@ pub async fn status(state: &AppState, account: i64, now: i64) -> Result<Status, 
                     set: link.set,
                     direct: super::bracket::direct_ok(r),
                 }),
+                rejoin,
             });
         }
         let opponent_main = super::mains(&mut conn, super::MainsOf::Season(season))
@@ -351,6 +372,7 @@ pub async fn status(state: &AppState, account: i64, now: i64) -> Result<Status, 
             .map(|m| [m.0, m.1]);
         return Ok(Status::Matched {
             event: None,
+            rejoin,
             opponent_main,
             set_id: id,
             opponent: super::display_name(&mut conn, opp).await?,

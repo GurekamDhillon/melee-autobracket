@@ -454,6 +454,41 @@ pub(super) fn store_replay(state: &AppState, set_id: i64, sha: &str, bytes: &[u8
     }
 }
 
+/// The between-games wait: how long a player who dropped has to come back for the next game
+/// (owner Dec 6; the client counts down the same time).
+pub const REJOIN_SECS: i64 = 120;
+
+/// Ends set `set_id` as a forfeit by side `loser` (0 = a, 1 = b) with `reason`: a ladder set is
+/// rated as the other side's win, a bracket set advances the bracket.
+pub async fn forfeit(
+    conn: &mut SqliteConnection,
+    cfg: &LadderConfig,
+    set_id: i64,
+    loser: i64,
+    reason: &str,
+    now: i64,
+) -> Result<(), sqlx::Error> {
+    let bracket_set: Option<i64> = sqlx::query_scalar("SELECT event_id FROM ladder_sets WHERE id = ?")
+        .bind(set_id)
+        .fetch_one(&mut *conn)
+        .await?;
+    sqlx::query("UPDATE ladder_sets SET rejoin_by = NULL WHERE id = ?")
+        .bind(set_id)
+        .execute(&mut *conn)
+        .await?;
+    if bracket_set.is_some() {
+        super::bracket::finish(conn, set_id, loser == 1, reason, now).await?;
+    } else {
+        super::rating::finish_set(conn, cfg, set_id, loser == 1, now).await?;
+        sqlx::query("UPDATE ladder_sets SET reason = ? WHERE id = ?")
+            .bind(reason)
+            .bind(set_id)
+            .execute(&mut *conn)
+            .await?;
+    }
+    super::upload::prove_vouched(conn, set_id, now).await
+}
+
 /// Counts pending games that may count and finishes the set when someone has enough wins.
 pub async fn settle(
     conn: &mut SqliteConnection,
@@ -608,7 +643,54 @@ pub async fn settle(
         }
         super::rating::finish_set(conn, cfg, set_id, wa >= need, now).await?;
 
-        super::upload::prove_vouched(conn, set_id, now).await?;
+        return super::upload::prove_vouched(conn, set_id, now).await;
+    }
+    // The set goes on. The between-games wait (owner Dec 6): the latest game was lost to a
+    // disconnect, so the set waits for that player to come back for the next game (armed once per
+    // dropped game, as soon as the game is in: a lone report of it still waits to be counted, and
+    // the one who dropped may never report it); a later game ends the wait; past the deadline the
+    // set is forfeited by the side that dropped.
+    let last: Option<(i64, Option<String>, Option<i64>)> = sqlx::query_as(
+        "SELECT id, end_kind, left_side FROM ladder_games
+         WHERE set_id = ? AND state IN ('counted', 'pending')
+         ORDER BY first_seen_at DESC, id DESC LIMIT 1",
+    )
+    .bind(set_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    match last {
+        Some((game, Some(kind), Some(side))) if kind == "left" => {
+            sqlx::query(
+                "UPDATE ladder_sets SET rejoin_by = ?, rejoin_side = ?, rejoin_game = ?
+                 WHERE id = ? AND (rejoin_game IS NULL OR rejoin_game <> ?)",
+            )
+            .bind(now + REJOIN_SECS)
+            .bind(side)
+            .bind(game)
+            .bind(set_id)
+            .bind(game)
+            .execute(&mut *conn)
+            .await?;
+        }
+        Some((game, _, _)) => {
+            sqlx::query("UPDATE ladder_sets SET rejoin_by = NULL WHERE id = ? AND rejoin_game IS NOT NULL AND rejoin_game <> ?")
+                .bind(set_id)
+                .bind(game)
+                .execute(&mut *conn)
+                .await?;
+        }
+        None => {}
+    }
+    let wait: Option<(i64, i64)> = sqlx::query_as(
+        "SELECT rejoin_by, rejoin_side FROM ladder_sets WHERE id = ? AND rejoin_by IS NOT NULL AND rejoin_side IS NOT NULL",
+    )
+    .bind(set_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if let Some((by, side)) = wait {
+        if now >= by {
+            return forfeit(conn, cfg, set_id, side, "forfeit: did not come back", now).await;
+        }
     }
     Ok(())
 }
