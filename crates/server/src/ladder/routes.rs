@@ -35,6 +35,8 @@ pub fn router() -> Router<AppState> {
         .route("/ladder/api/me", get(me))
         .route("/ladder/api/link", post(link))
         .route("/ladder/api/queue", get(queue_status).post(join).delete(leave))
+        .route("/ladder/api/sets/{id}/forfeit", post(forfeit))
+        .route("/ladder/api/sets/{id}/back", post(back))
         .route("/ladder/api/admin/sets/{id}/resolve", post(resolve))
         .route("/ladder/api/admin/seasons", post(new_season))
         .route("/ladder/api/admin/reports", get(open_reports))
@@ -773,6 +775,65 @@ async fn join(State(state): State<AppState>, LadderUser(user): LadderUser) -> Re
             })
         }
     }
+}
+
+/// The player's side (0 = a, 1 = b) of set `id`, which must be in play.
+async fn own_active_set(
+    conn: &mut sqlx::SqliteConnection,
+    id: i64,
+    account: i64,
+) -> Result<i64, ApiError> {
+    let row: Option<(i64, i64, String)> = sqlx::query_as("SELECT a, b, state FROM ladder_sets WHERE id = ?")
+        .bind(id)
+        .fetch_optional(&mut *conn)
+        .await?;
+    let Some((a, b, st)) = row.filter(|r| r.0 == account || r.1 == account) else {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "no such set"));
+    };
+    if st != "active" {
+        return Err(ApiError::coded(StatusCode::CONFLICT, "not_active", "the set is not in play"));
+    }
+    Ok(if a == account { 0 } else if b == account { 1 } else { 0 })
+}
+
+/// `POST /ladder/api/sets/{id}/forfeit`: the player leaves the set in play ("Forfeit set?" in the
+/// game): the opponent wins it. Answers the set as the upload does (`set`: state, wins `[me, opponent]`).
+async fn forfeit(
+    State(state): State<AppState>,
+    LadderUser(user): LadderUser,
+    Path(id): Path<i64>,
+) -> Result<Json<Value>, ApiError> {
+    let cfg = cfg(&state)?;
+    let now = now_unix();
+    let mut tx = begin_write(&state.db).await?;
+    let side = own_active_set(&mut tx, id, user.account_id).await?;
+    super::ingest::forfeit(&mut tx, cfg, id, side, "forfeit: left the set", now).await?;
+    let (st, wa, wb): (String, i64, i64) = sqlx::query_as("SELECT state, wins_a, wins_b FROM ladder_sets WHERE id = ?")
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    tracing::info!(set = id, account = user.account_id, "a player forfeited a ladder set");
+    let wins = if side == 0 { [wa, wb] } else { [wb, wa] };
+    Ok(Json(json!({ "set": { "id": id, "state": st, "wins": wins } })))
+}
+
+/// `POST /ladder/api/sets/{id}/back`: the players are linked again after a disconnect: the
+/// between-games wait (ingest.rs `settle`) ends.
+async fn back(
+    State(state): State<AppState>,
+    LadderUser(user): LadderUser,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ApiError> {
+    cfg(&state)?;
+    let mut tx = begin_write(&state.db).await?;
+    own_active_set(&mut tx, id, user.account_id).await?;
+    sqlx::query("UPDATE ladder_sets SET rejoin_by = NULL WHERE id = ?")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// `DELETE /ladder/api/queue`: leave.

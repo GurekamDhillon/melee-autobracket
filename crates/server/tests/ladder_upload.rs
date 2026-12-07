@@ -634,3 +634,90 @@ async fn a_different_copy_under_a_stored_key_is_refused() {
     let out = Up::new("sub-1", &k1, id1, set, 2, b).send(&app).await;
     assert_eq!((out.0, code(&out)), (409, "game_key_conflict"), "{out:?}");
 }
+
+/// The queue answer of `sub`.
+async fn queue_of(app: &TestApp, sub: &str) -> Value {
+    call(app, sub, Method::GET, "/ladder/api/queue", None).await.json().await.unwrap()
+}
+
+/// The between-games wait (owner Dec 6): a game lost to a disconnect leaves the set waiting for
+/// the one who dropped; both queue answers say who must come back and until when; past the
+/// deadline the set is forfeited by them.
+#[tokio::test]
+async fn a_drop_waits_for_the_leaver_then_forfeits() {
+    let app = TestApp::spawn_identity(|cfg| {
+        cfg.ladder = Some(LadderConfig { best_of: 5, ..ladder_cfg() });
+    })
+    .await;
+    let set = paired(&app).await;
+    prove(&app, "TEST#001", "uid-1").await;
+    prove(&app, "TEST#002", "uid-2").await;
+    let k1 = SigningKey::from_bytes(&[1; 32]);
+    let id1 = register(&app, "sub-1", &k1).await;
+    // sub-2 left game 1 (sub-1's client says so); the report is lone, so not counted yet, but the
+    // wait is on at once
+    let mut up = Up::new("sub-1", &k1, id1, set, 1, cut(1));
+    up.end = "left";
+    let out = up.send(&app).await;
+    assert_eq!(out.1["state"], "pending", "{out:?}");
+    let q1 = queue_of(&app, "sub-1").await;
+    let q2 = queue_of(&app, "sub-2").await;
+    assert_eq!((&q1["state"], &q1["rejoin"]["side"], &q2["rejoin"]["side"]), (&json!("matched"), &json!("opponent"), &json!("me")), "{q1} {q2}");
+    let until = q1["rejoin"]["until"].as_i64().unwrap();
+    assert!(until > now_unix() && until <= now_unix() + ladder::ingest::REJOIN_SECS, "{until}");
+    // still waiting before the deadline
+    settle(&app, set, until - 1).await;
+    assert_eq!(set_json(&app, "sub-1", set).await["state"], "active");
+    // past it: sub-2 forfeits the set
+    settle(&app, set, until).await;
+    let s = set_json(&app, "sub-1", set).await;
+    assert_eq!((&s["state"], &s["reason"]), (&json!("done"), &json!("forfeit: did not come back")), "{s}");
+    assert_eq!(s["winner"], s["a"]["account_id"]);
+    assert_ne!(queue_of(&app, "sub-1").await["state"], "matched");
+}
+
+/// Back together (`POST .../back`): the wait ends and the set goes on past the old deadline; the
+/// same drop never arms it again, a new drop does.
+#[tokio::test]
+async fn coming_back_ends_the_wait() {
+    let app = TestApp::spawn_identity(|cfg| {
+        cfg.ladder = Some(LadderConfig { best_of: 5, ..ladder_cfg() });
+    })
+    .await;
+    let set = paired(&app).await;
+    prove(&app, "TEST#001", "uid-1").await;
+    prove(&app, "TEST#002", "uid-2").await;
+    let k1 = SigningKey::from_bytes(&[1; 32]);
+    let id1 = register(&app, "sub-1", &k1).await;
+    let mut up = Up::new("sub-1", &k1, id1, set, 1, cut(1));
+    up.end = "left";
+    up.send(&app).await;
+    let until = queue_of(&app, "sub-1").await["rejoin"]["until"].as_i64().unwrap();
+    let r = call(&app, "sub-2", Method::POST, &format!("/ladder/api/sets/{set}/back"), None).await;
+    assert_eq!(r.status(), 204);
+    assert!(queue_of(&app, "sub-1").await.get("rejoin").is_none());
+    settle(&app, set, until + 10).await;
+    assert_eq!(set_json(&app, "sub-1", set).await["state"], "active");
+    // a stranger cannot end anyone's wait
+    let r = call(&app, "sub-3", Method::POST, &format!("/ladder/api/sets/{set}/back"), None).await;
+    assert_ne!(r.status(), 204);
+}
+
+/// "Forfeit set?" in the game: the player who leaves loses the set at once; a set no longer in
+/// play cannot be forfeited again.
+#[tokio::test]
+async fn a_player_forfeits_the_set() {
+    let app = TestApp::spawn_identity(|cfg| {
+        cfg.ladder = Some(ladder_cfg());
+    })
+    .await;
+    let set = paired(&app).await;
+    let r = call(&app, "sub-1", Method::POST, &format!("/ladder/api/sets/{set}/forfeit"), Some(json!({}))).await;
+    assert_eq!(r.status(), 200);
+    let j: Value = r.json().await.unwrap();
+    assert_eq!(j["set"]["state"], "done", "{j}");
+    let s = set_json(&app, "sub-1", set).await;
+    assert_eq!((&s["reason"], &s["winner"]), (&json!("forfeit: left the set"), &s["b"]["account_id"]), "{s}");
+    let r = call(&app, "sub-2", Method::POST, &format!("/ladder/api/sets/{set}/forfeit"), Some(json!({}))).await;
+    assert_eq!(r.status(), 409);
+}

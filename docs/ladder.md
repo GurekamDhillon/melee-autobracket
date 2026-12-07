@@ -229,6 +229,14 @@ The game uploads each finished ladder game itself, signed by a key made for that
   proven uid releases held games of sets still on.
 - Disconnects follow Slippi: `left` is the leaver's loss; `desync` is excluded (replay it); both sides saying the
   other left is excluded; two `left` losses by one player forfeit the set (`forfeit: two disconnects`).
+- The between-games wait (owner Dec 6): when the set's latest game (counted or still pending) is a `left` loss and
+  the set goes on, the set waits `ingest::REJOIN_SECS` (2:00) for the player who dropped to come back for the next
+  game (`ladder_sets.rejoin_by` / `rejoin_side` / `rejoin_game`, armed once per dropped game). Both queue answers
+  carry `rejoin: {until, side: "me"|"opponent"}` while it is on. It ends when a client posts
+  `/ladder/api/sets/{id}/back` (the two are linked again) or a later game comes in; past the deadline the set is
+  forfeited by the side that dropped (`forfeit: did not come back`; a bracket set advances the bracket).
+- A player may leave a set in play: `POST /ladder/api/sets/{id}/forfeit` (the game's "Forfeit set?") gives the set
+  to the opponent (`forfeit: left the set`).
 - Verifier: disagreements, disputes and `verify_sample_pct` of other uploads are re-simulated by `AppState::resim`
   (the `[verifier]` setting); the answer is kept in `ladder_games.verify`, and a divergence, early end or crash
   disputes the game. With `verifier.mode = "off"` the answer is `skipped`.
@@ -344,6 +352,8 @@ Sign-up and check-in stay on the website.
 | GET | `/ladder/api/me` | anyone | membership, code, proven, Spectator ID, queue status; signed out `{"account_id": null}` |
 | POST | `/ladder/api/link` `{"code"}` | signed-in member | 204; refusals carry `code`: 400 `bad_code`; 403 `not_member`; 409 `code_in_use` or `in_set` (+`set_id`) |
 | GET/POST/DELETE | `/ladder/api/queue` | signed in | status / join (204; refusals carry `code`: 403 `not_member`, 409 `no_code`, `in_set` (+`set_id`), `cooldown` (+`until`)) / leave |
+| POST | `/ladder/api/sets/{id}/forfeit` | the set's two players | 200 `{"set": {"id", "state", "wins": [me, opponent]}}`; the caller forfeits the set in play; 404 not theirs, 409 `not_active` |
+| POST | `/ladder/api/sets/{id}/back` | the set's two players | 204; the between-games wait ends; 404 not theirs, 409 `not_active` |
 | GET | `/r/{share_id}`, `/r/{share_id}/{panel}.png`, `/ladder/api/recaps/{share_id}` | anyone with the link | a recap (see [Recaps](#recaps)) |
 | POST | `/ladder/api/recap/{share_id}/report` `{"game_id"}` | the set's two players | 204 |
 | GET | `/overlay/{key}/scorebug`, `/overlay/{key}/swing`, `/overlay/{key}/recap`, `/ladder/api/overlay/{key}`, `/ladder/api/overlay/{key}/recap` | anyone with the key | stream overlays (see [Stream overlays](#stream-overlays)) |
