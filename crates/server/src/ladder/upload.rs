@@ -266,7 +266,7 @@ fn trace_sha256(bytes: &[u8]) -> Option<String> {
 }
 
 /// `POST /ladder/api/games`: a signed copy of a ladder game. Answers `{"set_id", "game_id",
-/// "state", "held"}`; refusals carry a `code` (see the module docs and docs/ladder.md).
+/// "state", "held", "set": {"state", "wins": [own, opponent]}}`; refusals carry a `code` (see the module docs and docs/ladder.md).
 async fn upload(
     State(state): State<AppState>,
     LadderUser(user): LadderUser,
@@ -338,8 +338,19 @@ async fn upload(
     if out.verify {
         spawn_verify(state.clone(), out.set_id, out.game_id, sha.clone());
     }
+    // The set as the site has it, from the uploader's side: the client's score and its leaving
+    // the set come from here, never from a count of its own.
+    let set: Option<(i64, String, i64, i64)> =
+        sqlx::query_as("SELECT a, state, wins_a, wins_b FROM ladder_sets WHERE id = ?")
+            .bind(out.set_id)
+            .fetch_optional(&state.db)
+            .await?;
+    let set = set.map(|(a, st, wa, wb)| {
+        let wins = if a == user.account_id { [wa, wb] } else { [wb, wa] };
+        json!({ "state": st, "wins": wins })
+    });
     Ok(Json(json!({
-        "set_id": out.set_id, "game_id": out.game_id, "state": out.state, "held": out.held,
+        "set_id": out.set_id, "game_id": out.game_id, "state": out.state, "held": out.held, "set": set,
     })))
 }
 
@@ -465,6 +476,23 @@ async fn record(
                 .fetch_optional(&mut *tx)
                 .await?;
             if dup.is_some() {
+                // The same side sending the key again: only the same copy is a re-send (the spool, a
+                // retry). A different copy under one key is not a duplicate of anything; it must
+                // not be answered as if it were stored, so it is refused loudly.
+                let stored: Option<String> =
+                    sqlx::query_scalar("SELECT replay_sha256 FROM ladder_uploads WHERE game_id = ? AND side = ?")
+                        .bind(id)
+                        .bind(side)
+                        .fetch_optional(&mut *tx)
+                        .await?;
+                if stored.as_deref().is_some_and(|s| s != sha) {
+                    tracing::warn!(set = sg.set_id, game = id, side, key = %key, "ladder upload: a different copy under a stored game key");
+                    return Err(refuse(
+                        StatusCode::CONFLICT,
+                        "game_key_conflict",
+                        "a different replay was already stored for this game of the set",
+                    ));
+                }
                 let st: String = sqlx::query_scalar("SELECT state FROM ladder_games WHERE id = ?")
                     .bind(id)
                     .fetch_one(&mut *tx)
