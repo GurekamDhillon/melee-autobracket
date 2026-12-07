@@ -1,0 +1,224 @@
+// The set page's procedure panel (/ladder/sets/{id}): a bracket set's coin, stage strikes, bans,
+// picks and character declarations, for players on stock Slippi (and for the game's hand-off).
+// The site holds the procedure (ladder/procedure.rs); this page shows `ProcedureState` and sends
+// moves. The pure parts (cellClass, cellBy, turnLine, notes, clock) are checked under Node
+// (tests/ladder_procedure_js.mjs); mount() draws the panel and long-polls.
+const SetProcedure = (function () {
+  const CELL = {
+    open: "sp-open", out_of_pool: "sp-out", struck: "sp-struck", banned: "sp-banned",
+    won_here: "sp-won", chosen: "sp-chosen",
+  };
+  const STAGE_MOVES = ["strike", "ban", "pick"];
+  const VERB = { strike: "Strike", ban: "Ban", pick: "Pick" };
+  // "<name> is striking" (drafted wording, Dec 7).
+  const DOING = { strike: " is striking", ban: " is banning", pick: " is picking", character: " is picking" };
+  // "Time's up: random strike" (drafted wording, Dec 7).
+  const TIMED_OUT = { strike: "Time's up: random strike", ban: "Time's up: random ban", pick: "Time's up: random pick" };
+
+  // Whether the viewer can click this stage now: their strike, ban or pick, on an open stage.
+  function canAct(stage, state) {
+    const s = state && state.step;
+    return !!s && state.phase === "procedure" && !state.paused && s.who === "me" &&
+      STAGE_MOVES.includes(s.kind) && stage.state === "open";
+  }
+
+  // A stage card's classes: its state, and whether it is clickable.
+  function cellClass(stage, state) {
+    let c = "sp-cell " + (CELL[stage.state] || "sp-out");
+    if (canAct(stage, state)) c += " sp-act";
+    if (stage.by === "organiser") c += " sp-org";
+    return c;
+  }
+
+  // Who a struck, banned or won-here card names: `You`, the opponent's name, or `Organiser`.
+  function cellBy(stage, opp) {
+    if (stage.by === "organiser") return "Organiser";
+    if (stage.state === "won_here") return "Won here";
+    if (stage.state !== "struck" && stage.state !== "banned") return "";
+    return stage.by === "me" ? "You" : opp;
+  }
+
+  // The turn line: whose move it is, or why the set waits. Empty when there is nothing to say.
+  function turnLine(state, opp) {
+    if (!state) return "";
+    if (state.paused && state.paused.by === "organiser") return "Paused by organiser";
+    if (state.phase === "rejoin_wait") return "Paused";
+    if (state.phase === "review") return "Review";
+    if (state.phase !== "procedure" || !state.step) return "";
+    const s = state.step;
+    if (s.who === "me" || s.who === "both") {
+      return VERB[s.kind] ? "Your turn · " + VERB[s.kind] : "Your turn";
+    }
+    if (s.who === "opponent") return opp + (DOING[s.kind] || "");
+    return "";
+  }
+
+  // The lines under the turn line: the coin (game 1), a time's-up move, an organiser's change.
+  function notes(state, opp) {
+    const out = [];
+    if (!state) return out;
+    if (state.game_no === 1 && state.phase === "procedure" && state.first_mover) {
+      out.push(state.first_mover === "me" ? "Coin toss: you strike first" : opp + " strikes first");
+    }
+    if (state.last_auto && TIMED_OUT[state.last_auto.kind]) out.push(TIMED_OUT[state.last_auto.kind]);
+    if (state.by_organiser) out.push("Changed by organiser");
+    return out;
+  }
+
+  // Seconds as `0:17`.
+  function clock(secs) {
+    const s = Math.max(0, Math.floor(secs));
+    return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+  }
+
+  // The panel: drawn into `#sp-panel` for set `id` when the viewer plays it and it has a
+  // procedure; nothing otherwise.
+  function mount(id, opp, code) {
+    const { el, setNotice, charName, stageName, stageArt, art, CHARS } = AB;
+    const panel = document.getElementById("sp-panel");
+    if (!panel) return;
+    const base = "/ladder/api/sets/" + encodeURIComponent(id);
+    let state = null;
+    let busy = false;
+
+    async function send(path, body) {
+      if (busy) return;
+      busy = true;
+      try {
+        const r = await fetch(base + path, {
+          method: "POST",
+          headers: { "x-ab-csrf": "1", "content-type": "application/json", accept: "application/json" },
+          body: body ? JSON.stringify(body) : undefined,
+        });
+        if (r.ok && r.status !== 204) {
+          state = await r.json();
+        } else if (r.status === 409) {
+          // Someone moved first: the fresh state replaces ours, silently.
+          const j = await r.json().catch(() => null);
+          if (j && j.state) state = j.state;
+        } else if (!r.ok) {
+          setNotice("status", "Error " + r.status);
+        }
+      } finally {
+        busy = false;
+        draw();
+      }
+    }
+
+    function move(kind, value) {
+      if (!state) return;
+      send("/procedure/moves", { rev: state.rev, game_no: state.game_no, kind, value });
+    }
+
+    function stageCard(stage) {
+      const b = el("button", cellClass(stage, state));
+      b.type = "button";
+      b.disabled = !canAct(stage, state);
+      const pic = stageArt(stage.id, "card", "sp-pic");
+      if (pic) b.append(pic);
+      b.append(el("span", "sp-name", stageName(stage.id)));
+      const by = cellBy(stage, opp);
+      if (by) b.append(el("span", "t-label sp-by", by));
+      if (stage.state === "struck" || stage.state === "banned") b.append(el("span", "sp-x", "✕"));
+      b.addEventListener("click", () => move(state.step.kind, stage.id));
+      return b;
+    }
+
+    function charGrid() {
+      const grid = el("div", "sp-chars");
+      CHARS.forEach((name, i) => {
+        const b = el("button", "sp-char");
+        b.type = "button";
+        const icon = art([i, 0], "stock");
+        if (icon) b.append(icon);
+        b.append(el("span", null, charName(i)));
+        b.addEventListener("click", () => move("character", i));
+        grid.append(b);
+      });
+      return grid;
+    }
+
+    function fighter(v) {
+      if (v === "hidden") return "Hidden until both pick";
+      if (v === "timed_out" || v === null || v === undefined) return "–";
+      return charName(v);
+    }
+
+    function draw() {
+      panel.replaceChildren();
+      if (!state) return;
+      panel.hidden = false;
+      const head = el("div", "ld-panel-head");
+      head.append(el("span", "t-label", "Set procedure"),
+        el("span", "t-label", "Game " + state.game_no + " · " + state.score[0] + "–" + state.score[1]));
+      const turn = el("div", "sp-turn");
+      turn.append(el("span", "sp-line", turnLine(state, opp)));
+      const t = el("span", "ld-num sp-clock");
+      t.id = "sp-clock";
+      turn.append(t);
+      panel.append(head, turn);
+      for (const n of notes(state, opp)) panel.append(el("div", "t-label sp-note", n));
+      const cards = el("div", "sp-stages");
+      for (const s of state.stages) cards.append(stageCard(s));
+      panel.append(cards);
+      // Characters: mine and the opponent's, and the grid on my declaration.
+      const chars = el("dl", "sp-who");
+      for (const [label, v] of [["You", state.characters.me], [opp, state.characters.opponent]]) {
+        const box = el("div");
+        box.append(el("dt", "t-label", label), el("dd", null, fighter(v)));
+        chars.append(box);
+      }
+      panel.append(chars);
+      const s = state.step;
+      if (s && s.kind === "character" && state.phase === "procedure" && !state.paused &&
+          (s.who === "me" || s.who === "both") && state.characters.me === null) {
+        panel.append(charGrid());
+      }
+      // Ready: the Direct line and the stage, for whichever player Slippi asks.
+      if ((state.phase === "ready" || state.phase === "playing") && state.chosen_stage !== null) {
+        const go = el("div", "sp-go");
+        if (code) go.append(el("div", null, "Play on Slippi: Direct, code " + code));
+        go.append(el("div", null, "When Slippi asks for the stage, pick " + stageName(state.chosen_stage)));
+        panel.append(go);
+      }
+      if (state.keep && !state.keep.me) {
+        const k = el("button", "btn", "Keep this game");
+        k.type = "button";
+        k.addEventListener("click", () => send("/games/" + state.keep.game + "/keep"));
+        panel.append(k);
+      }
+      tickClock();
+    }
+
+    function tickClock() {
+      const c = document.getElementById("sp-clock");
+      if (!c || !state) return;
+      const s = state.step;
+      const live = s && state.phase === "procedure" && s.who !== "site";
+      c.textContent = live ? clock(s.deadline - Date.now() / 1000) : "";
+    }
+
+    async function poll() {
+      for (;;) {
+        const q = state ? "?rev=" + state.rev + "&wait=25" : "?wait=0";
+        try {
+          const r = await fetch(base + "/procedure" + q, { headers: { accept: "application/json" } });
+          if (r.status === 403 || r.status === 404) return;
+          if (!r.ok) throw new Error(String(r.status));
+          if (!busy) {
+            state = await r.json();
+            draw();
+          }
+          if (state.phase === "done") return;
+        } catch (_) {
+          await new Promise((ok) => setTimeout(ok, 2000));
+        }
+      }
+    }
+
+    setInterval(tickClock, 1000);
+    poll();
+  }
+
+  return { cellClass, cellBy, turnLine, notes, clock, canAct, mount };
+})();

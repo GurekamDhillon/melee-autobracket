@@ -135,7 +135,12 @@ const SOURCES: &[(&str, &str, &str, &str)] = &[
         "ladder-set",
         "Ladder set",
         include_str!("../../assets/pages/ladder-set.html"),
-        include_str!("../../assets/pages/ladder-set.js"),
+        concat!(
+            include_str!("../../assets/pages/ladder-procedure.js"),
+            "
+",
+            include_str!("../../assets/pages/ladder-set.js"),
+        ),
     ),
     (
         "recap",
@@ -231,6 +236,8 @@ const ADMIN_CSS: &str = include_str!("../../assets/pages/admin.css");
 
 /// Pages with styles of their own, appended to the shared stylesheet in the page's one
 /// `<style>` block (so its hash pins both).
+/// The set page's procedure panel (ladder-procedure.js).
+const LADDER_SET_CSS: &str = include_str!("../../assets/pages/ladder-procedure.css");
 const PAGE_CSS: &[(&str, &str)] =
     &[
         ("recap", RECAP_CSS),
@@ -239,6 +246,7 @@ const PAGE_CSS: &[(&str, &str)] =
         ("packs", PACKS_CSS),
         ("account", ACCOUNT_CSS),
         ("admin", ADMIN_CSS),
+        ("ladder-set", LADDER_SET_CSS),
     ];
 
 /// A finished page and the policy that pins its inline blocks.
