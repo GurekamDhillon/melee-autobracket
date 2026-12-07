@@ -526,6 +526,39 @@ impl Silhouette {
     }
 
     /// The paths fitted into a `size` square at the origin (as `preserveAspectRatio` meet).
+    /// The box around every point of the paths (absolute commands, as the pipeline writes
+    /// them): `(x0, y0, x1, y1)`; `None` without any.
+    fn bounds(&self) -> Option<(f64, f64, f64, f64)> {
+        let mut b: Option<(f64, f64, f64, f64)> = None;
+        for (d, _) in self.paths.iter().chain(&self.fx) {
+            let nums: Vec<f64> = d
+                .split(|c: char| c.is_ascii_alphabetic() || c.is_whitespace() || c == ',')
+                .filter(|t| !t.is_empty())
+                .filter_map(|t| t.parse().ok())
+                .collect();
+            for p in nums.chunks_exact(2) {
+                let (x, y) = (p[0], p[1]);
+                b = Some(match b {
+                    None => (x, y, x, y),
+                    Some((x0, y0, x1, y1)) => (x0.min(x), y0.min(y), x1.max(x), y1.max(y)),
+                });
+            }
+        }
+        b
+    }
+
+    /// The same silhouette with its view cropped square around the figure (feet on the view's
+    /// bottom), so a small pose fills the card; at most [`FIT_MAX`] times larger.
+    pub fn fitted(&self) -> Silhouette {
+        let Some((x0, y0, x1, y1)) = self.bounds() else { return self.clone() };
+        let (vx, vy, vw, vh) = self.view;
+        let side = ((x1 - x0).max(y1 - y0) * 1.1).max(vw.max(vh) / FIT_MAX);
+        let (nx, ny) = ((x0 + x1) / 2.0 - side / 2.0, y1 + side * 0.03 - side);
+        let ax = (vx + self.anchor.0 * vw - nx) / side;
+        let ay = (vy + self.anchor.1 * vh - ny) / side;
+        Silhouette { view: (nx, ny, side, side), anchor: (ax, ay), ..self.clone() }
+    }
+
     fn group(&self, size: f64) -> String {
         self.group_of(size, &self.paths_svg())
     }
@@ -1181,91 +1214,103 @@ pub fn card_svg(
         o,
         r#"<g clip-path="url(#w)"><rect x="{wx}" y="{wy}" width="{ww}" height="{wh}" fill="url(#pn)"/><g transform="translate(21 55.6) scale(1.29)">"#
     );
-    for _ in 0..16 {
-        let (cx, cy, rr, op) = (
-            4.0 + r.next() * 192.0,
-            8.0 + r.next() * 80.0,
-            0.4 + r.next() * 0.9,
-            0.3 + r.next() * 0.6,
+    if CLEAN {
+        // a plain floor: the figure stands on it
+        let _ = write!(
+            o,
+            r#"<path d="M-20 166 H220" stroke="{tc}" stroke-opacity=".55" stroke-width="1"/><rect x="-20" y="166.5" width="240" height="60" fill="{INK}" fill-opacity=".55"/>"#
+        );
+    } else {
+        for _ in 0..16 {
+            let (cx, cy, rr, op) = (
+                4.0 + r.next() * 192.0,
+                8.0 + r.next() * 80.0,
+                0.4 + r.next() * 0.9,
+                0.3 + r.next() * 0.6,
+            );
+            let _ = write!(
+                o,
+                r##"<circle cx="{}" cy="{}" r="{rr:.2}" fill="#fff" opacity="{op:.2}"/>"##,
+                f1(cx),
+                f1(cy)
+            );
+        }
+        let mx = max_val(vals);
+        let _ = write!(
+            o,
+            r#"<g fill="{tc}" opacity="{}">{}</g>"#,
+            if whiff { 0.22 } else { 0.38 },
+            spikes(vals, mx, sun, &mut r)
         );
         let _ = write!(
             o,
-            r##"<circle cx="{}" cy="{}" r="{rr:.2}" fill="#fff" opacity="{op:.2}"/>"##,
-            f1(cx),
-            f1(cy)
-        );
-    }
-    let mx = max_val(vals);
-    let _ = write!(
-        o,
-        r#"<g fill="{tc}" opacity="{}">{}</g>"#,
-        if whiff { 0.22 } else { 0.38 },
-        spikes(vals, mx, sun, &mut r)
-    );
-    let _ = write!(
-        o,
-        r#"<circle cx="{}" cy="{}" r="{}" fill="url(#sun)" mask="url(#m)"/>"#,
-        f1(sunx),
-        f1(suny),
-        f1(sunr)
-    );
-    let _ = write!(
-        o,
-        r#"<rect x="-20" y="166" width="240" height="60" fill="{INK}"/><g stroke="rgba(41,224,255,.35)" stroke-width=".8">"#
-    );
-    for i in 0..=gridn {
-        let _ = write!(
-            o,
-            r#"<path d="M{} 166 L{} 226"/>"#,
+            r#"<circle cx="{}" cy="{}" r="{}" fill="url(#sun)" mask="url(#m)"/>"#,
             f1(sunx),
-            f1(-40.0 + f64::from(i) * (280.0 / f64::from(gridn)))
+            f1(suny),
+            f1(sunr)
         );
-    }
-    o.push_str(r#"<path d="M-20 172 H220 M-20 181 H220 M-20 195 H220"/></g><path d="M-20 166 H220" stroke="rgba(255,46,136,.7)" stroke-width="1"/>"#);
-    o.push_str(&stage_svg(ctx.stage, tc, info.family == Family::Ledge));
-    // the sparkline: each counted event in game order (whiffs hollow)
-    if !vals.is_empty() {
-        let step = 160.0 / (vals.len().max(2) - 1) as f64;
-        let pts: Vec<(f64, f64)> = vals
-            .iter()
-            .enumerate()
-            .map(|(k, v)| (20.0 + k as f64 * step, 30.0 - (f64::from(*v) / mx) * 20.0))
-            .collect();
-        let line: Vec<String> = pts
-            .iter()
-            .map(|(x, y)| format!("{},{}", f1(*x), f1(*y)))
-            .collect();
         let _ = write!(
             o,
-            r##"<path d="M20 30 H180" stroke="rgba(255,255,255,.18)" stroke-width=".6" stroke-dasharray="2 3"/><polyline points="{}" fill="none" stroke="#fff" stroke-width="1.3" stroke-linejoin="round" opacity=".85"{}/>"##,
-            line.join(" "),
-            if whiff {
-                r#" stroke-dasharray="3 2""#
-            } else {
-                ""
-            }
+            r#"<rect x="-20" y="166" width="240" height="60" fill="{INK}"/><g stroke="rgba(41,224,255,.35)" stroke-width=".8">"#
         );
-        for (k, (x, y)) in pts.iter().enumerate() {
-            let (x, y) = (f1(*x), f1(*y));
-            if whiff {
-                let _ = write!(
-                    o,
-                    r#"<circle cx="{x}" cy="{y}" r="1.7" fill="{INK}" stroke="{tc}" stroke-width=".9"/>"#
-                );
-            } else if face.kill_idx.contains(&(k as u32)) {
-                let _ = write!(
-                    o,
-                    r##"<path transform="translate({x} {y})" d="M0 -5 1.4 -1.4 5 0 1.4 1.4 0 5 -1.4 1.4 -5 0 -1.4 -1.4Z" fill="#ff5a36" stroke="#fff" stroke-width=".5"/>"##
-                );
-            } else {
-                let _ = write!(o, r#"<circle cx="{x}" cy="{y}" r="1.6" fill="{tc}"/>"#);
+        for i in 0..=gridn {
+            let _ = write!(
+                o,
+                r#"<path d="M{} 166 L{} 226"/>"#,
+                f1(sunx),
+                f1(-40.0 + f64::from(i) * (280.0 / f64::from(gridn)))
+            );
+        }
+        o.push_str(r#"<path d="M-20 172 H220 M-20 181 H220 M-20 195 H220"/></g><path d="M-20 166 H220" stroke="rgba(255,46,136,.7)" stroke-width="1"/>"#);
+        o.push_str(&stage_svg(ctx.stage, tc, info.family == Family::Ledge));
+        // the sparkline: each counted event in game order (whiffs hollow)
+        if !vals.is_empty() {
+            let step = 160.0 / (vals.len().max(2) - 1) as f64;
+            let pts: Vec<(f64, f64)> = vals
+                .iter()
+                .enumerate()
+                .map(|(k, v)| (20.0 + k as f64 * step, 30.0 - (f64::from(*v) / mx) * 20.0))
+                .collect();
+            let line: Vec<String> = pts
+                .iter()
+                .map(|(x, y)| format!("{},{}", f1(*x), f1(*y)))
+                .collect();
+            let _ = write!(
+                o,
+                r##"<path d="M20 30 H180" stroke="rgba(255,255,255,.18)" stroke-width=".6" stroke-dasharray="2 3"/><polyline points="{}" fill="none" stroke="#fff" stroke-width="1.3" stroke-linejoin="round" opacity=".85"{}/>"##,
+                line.join(" "),
+                if whiff {
+                    r#" stroke-dasharray="3 2""#
+                } else {
+                    ""
+                }
+            );
+            for (k, (x, y)) in pts.iter().enumerate() {
+                let (x, y) = (f1(*x), f1(*y));
+                if whiff {
+                    let _ = write!(
+                        o,
+                        r#"<circle cx="{x}" cy="{y}" r="1.7" fill="{INK}" stroke="{tc}" stroke-width=".9"/>"#
+                    );
+                } else if face.kill_idx.contains(&(k as u32)) {
+                    let _ = write!(
+                        o,
+                        r##"<path transform="translate({x} {y})" d="M0 -5 1.4 -1.4 5 0 1.4 1.4 0 5 -1.4 1.4 -5 0 -1.4 -1.4Z" fill="#ff5a36" stroke="#fff" stroke-width=".5"/>"##
+                    );
+                } else {
+                    let _ = write!(o, r#"<circle cx="{x}" cy="{y}" r="1.6" fill="{tc}"/>"#);
+                }
             }
         }
     }
     // the figure: drawn as on the badge (box 94), scaled up as one group
     let fig = 136.0;
-    let fcx = 100.0 + (sunx - 100.0) * 0.35;
-    let (bx, by) = (fcx - fig / 2.0, 160.0 - fig * 960.0 / 1024.0);
+    let fcx = if CLEAN { 100.0 } else { 100.0 + (sunx - 100.0) * 0.35 };
+    let (bx, by) = if CLEAN && sil.is_some() {
+        (fcx - fig / 2.0, 166.0 - fig)
+    } else {
+        (fcx - fig / 2.0, 160.0 - fig * 960.0 / 1024.0)
+    };
     let _ = write!(
         o,
         r#"<g transform="translate({} {}) scale({:.4})">"#,
@@ -1274,12 +1319,18 @@ pub fn card_svg(
         fig / 94.0
     );
     let (back, front) = family_props(info.family, &mut r, tc);
-    o.push_str(&back);
-    let (fig_svg, anchor) = figure(face, sil);
+    if !CLEAN {
+        o.push_str(&back);
+    }
+    let fit = sil.filter(|_| CLEAN).map(Silhouette::fitted);
+    let (fig_svg, anchor) = figure(face, fit.as_ref().or(sil));
     o.push_str(&fig_svg);
-    o.push_str(&front);
+    if !CLEAN {
+        o.push_str(&front);
+    }
     let ang = f64::from(face.angle);
-    if whiff {
+    if CLEAN {
+    } else if whiff {
         o.push_str(&miss_streak(anchor.0, anchor.1, ang, tc, 30.0));
     } else {
         let ka = -ang * PI / 180.0;
@@ -1426,6 +1477,12 @@ pub fn render_card(
 ) -> Result<Vec<u8>, String> {
     crate::recap::image::render_png(&card_svg(face, ctx, kind, sil))
 }
+
+/// The pared-down card art: the figure, its effect and a floor, without the sun, stars,
+/// sparkline, stage outline, props and impact rays.
+pub const CLEAN: bool = true;
+/// How much [`Silhouette::fitted`] may enlarge a pose.
+pub const FIT_MAX: f64 = 2.4;
 
 // ---- the badge (render.py) ---------------------------------------------------------------------
 
@@ -1973,6 +2030,41 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join(format!("{name}.png")), png).unwrap();
         }
+    }
+
+    /// Local look only: MOVECARDS_GALLERY="<dir>|char/file/move/tier,..." draws each hit card with
+    /// `<dir>/<char>/<file>.svg` into MOVECARDS_PREVIEW as `<char>-<file>.png`.
+    #[test]
+    #[ignore]
+    fn gallery() {
+        let Ok(spec) = std::env::var("MOVECARDS_GALLERY") else { return };
+        let out = std::env::var("MOVECARDS_PREVIEW").unwrap_or_default();
+        let (dir, list) = spec.split_once('|').unwrap();
+        let items: Vec<&str> = list.split(',').collect();
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|sc| {
+            for _ in 0..16 {
+                sc.spawn(|| loop {
+                    let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(item) = items.get(k) else { break };
+                    let parts: Vec<&str> = item.split('/').collect();
+                    let (ch, file, mv) = (parts[0], parts[1], parts[2]);
+                    let Ok(tier) = parts[3].parse() else { continue };
+                    if !is_move(mv) || std::path::Path::new(&format!("{out}/{ch}-{file}.png")).exists() {
+                        continue;
+                    }
+                    let Ok(svg) = std::fs::read_to_string(format!("{dir}/{ch}/{file}.svg")) else { continue };
+                    let Some(sil) = Silhouette::parse(&svg) else { continue };
+                    let mut f = face();
+                    f.character = ch.into();
+                    f.mv = mv.into();
+                    f.tier = tier;
+                    f.shine = tier >= 4;
+                    let Ok(png) = render_card(&f, &ctx(), &CardKind::Hit, Some(&sil)) else { continue };
+                    preview(&format!("{ch}-{file}"), &png);
+                });
+            }
+        });
     }
 
     #[test]
