@@ -1,0 +1,445 @@
+//! Bracket set procedures (stage strikes, bans, picks, character order), held by the site.
+//!
+//! The state of a set's procedure is never stored: it is `bracket::procedure::replay(the event's
+//! procedure, the set's facts, this game's moves)`. The move log is `procedure_moves`; the set's
+//! row carries the revision (`proc_rev`) every client change bumps, the procedure game
+//! (`proc_game`) and the pause bookkeeping. Randomness (the coin, random stages, timeout moves)
+//! is HMAC-SHA256 of `[ladder] procedure_secret` ([`SetRolls`]), recorded in the move.
+//!
+//! Times: the engine counts in "procedure clock" seconds, the wall clock less the time the set
+//! was paused (an organiser's pause or a rejoin wait), so a deadline stops while a set waits.
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+use bracket::procedure::{self as engine, By, Mv, MvKind, ProcError, Procedure, SetFacts, State};
+use hmac::{Hmac, Mac};
+use sha2::Sha256;
+use sqlx::SqliteConnection;
+use tokio::sync::watch;
+
+use super::bracket::Link;
+
+/// A set's row, as the procedure needs it.
+#[derive(Clone, Debug)]
+pub struct SetRow {
+    pub id: i64,
+    pub a: i64,
+    pub b: i64,
+    pub state: String,
+    pub best_of: u8,
+    pub wins: [i64; 2],
+    pub rev: i64,
+    pub game: u8,
+    pub since: i64,
+    pub paused_at: Option<i64>,
+    pub paused_total: i64,
+    pub org_pause: bool,
+    pub caps: [Vec<String>; 2],
+    pub rejoin: Option<(i64, u8, bool)>,
+}
+
+impl SetRow {
+    /// The procedure clock at wall time `now`: frozen while paused.
+    pub fn clock(&self, now: i64) -> i64 {
+        self.paused_at.unwrap_or(now) - self.paused_total
+    }
+
+    /// Wall time of clock time `t` (as of `now`: a paused set's deadlines move along with it).
+    pub fn wall(&self, t: i64, now: i64) -> i64 {
+        t + self.paused_total + self.paused_at.map_or(0, |p| now - p)
+    }
+
+    /// The slot of `account` in the set.
+    pub fn slot_of(&self, account: i64) -> Option<u8> {
+        if self.a == account {
+            Some(0)
+        } else if self.b == account {
+            Some(1)
+        } else {
+            None
+        }
+    }
+}
+
+/// Everything about a bracket set's procedure: its link, definition, the current game's facts and
+/// moves.
+#[derive(Clone, Debug)]
+pub struct Loaded {
+    pub link: Link,
+    pub def: Procedure,
+    pub row: SetRow,
+    pub facts: SetFacts,
+    pub moves: Vec<Mv>,
+}
+
+impl Loaded {
+    pub fn state(&self) -> Result<State, ProcError> {
+        engine::replay(&self.def, &self.facts, &self.moves)
+    }
+}
+
+type Row = (
+    i64,
+    i64,
+    String,
+    i64,
+    i64,
+    i64,
+    i64,
+    i64,
+    i64,
+    Option<i64>,
+    i64,
+    i64,
+    Option<String>,
+    Option<i64>,
+    Option<i64>,
+    Option<i64>,
+);
+
+pub async fn set_row(conn: &mut SqliteConnection, id: i64) -> Result<Option<SetRow>, sqlx::Error> {
+    let row: Option<Row> = sqlx::query_as(
+        "SELECT a, b, state, best_of, wins_a, wins_b, proc_rev, proc_game, proc_since, proc_paused_at,
+                proc_paused_total, proc_org_pause, proc_caps, rejoin_by, rejoin_side, rejoin_game
+         FROM ladder_sets WHERE id = ?",
+    )
+    .bind(id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some((a, b, state, best_of, wa, wb, rev, game, since, paused_at, total, org, caps, rb, rs, rg)) = row
+    else {
+        return Ok(None);
+    };
+    let caps: [Vec<String>; 2] = caps
+        .and_then(|c| serde_json::from_str(&c).ok())
+        .unwrap_or_default();
+    Ok(Some(SetRow {
+        id,
+        a,
+        b,
+        state,
+        best_of: u8::try_from(best_of).unwrap_or(3),
+        wins: [wa, wb],
+        rev,
+        game: u8::try_from(game).unwrap_or(0),
+        since,
+        paused_at,
+        paused_total: total,
+        org_pause: org != 0,
+        caps,
+        rejoin: match (rb, rs) {
+            (Some(by), Some(side)) => Some((by, u8::from(side == 1), rg.is_none())),
+            _ => None,
+        },
+    }))
+}
+
+/// The facts of game `game_no` of set `id` from its counted games: the previous winner, the
+/// stages each side won on, the last game's characters, and game 1's first mover.
+pub async fn facts(
+    conn: &mut SqliteConnection,
+    def: &Procedure,
+    row: &SetRow,
+) -> Result<SetFacts, sqlx::Error> {
+    let games: Vec<(i64, i64, i64, Option<i64>)> = sqlx::query_as(
+        "SELECT stage, char_a, char_b, winner_side FROM ladder_games
+         WHERE set_id = ? AND state = 'counted' ORDER BY game_no, first_seen_at, id",
+    )
+    .bind(row.id)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut f = SetFacts {
+        best_of: row.best_of,
+        game_no: row.game.max(1),
+        since: row.since,
+        ..SetFacts::default()
+    };
+    for (stage, ca, cb, w) in &games {
+        let Some(w) = w.and_then(|w| u8::try_from(w).ok()).filter(|w| *w <= 1) else {
+            continue;
+        };
+        f.score[usize::from(w)] += 1;
+        f.won_on[usize::from(w)].push(u16::try_from(*stage).unwrap_or(0));
+        f.prev_winner = Some(w);
+        f.last_chars = [u8::try_from(*ca).ok(), u8::try_from(*cb).ok()];
+    }
+    if f.game_no > 1 {
+        // Game 1's coin (or an organiser's set_first) decides the first mover for the set.
+        let g1 = moves(conn, row.id, 1).await?;
+        let f1 = SetFacts {
+            best_of: row.best_of,
+            game_no: 1,
+            ..SetFacts::default()
+        };
+        f.first_mover = engine::replay(def, &f1, &g1).ok().and_then(|s| s.first_mover);
+    }
+    Ok(f)
+}
+
+/// Game `game_no`'s moves, in order.
+pub async fn moves(conn: &mut SqliteConnection, set: i64, game_no: u8) -> Result<Vec<Mv>, sqlx::Error> {
+    let rows: Vec<(i64, i64, String, i64, String, i64)> = sqlx::query_as(
+        "SELECT seq, slot, kind, value, by, clock FROM procedure_moves
+         WHERE ladder_set = ? AND game_no = ? ORDER BY seq",
+    )
+    .bind(set)
+    .bind(i64::from(game_no))
+    .fetch_all(&mut *conn)
+    .await?;
+    rows.into_iter()
+        .map(|(seq, slot, kind, value, by, clock)| {
+            Ok(Mv {
+                seq: u32::try_from(seq).unwrap_or(u32::MAX),
+                slot: u8::try_from(slot).unwrap_or(u8::MAX),
+                kind: MvKind::parse(&kind).ok_or_else(|| sqlx::Error::Protocol(format!("move kind {kind}")))?,
+                value: i32::try_from(value).unwrap_or(i32::MIN),
+                by: By::parse(&by).ok_or_else(|| sqlx::Error::Protocol(format!("move by {by}")))?,
+                at: clock,
+            })
+        })
+        .collect()
+}
+
+/// The procedure of set `id`, if it is a bracket set whose procedure has started (`proc_game`).
+pub async fn load(conn: &mut SqliteConnection, id: i64) -> Result<Option<Loaded>, sqlx::Error> {
+    let Some(link) = super::bracket::link_of(conn, id).await? else {
+        return Ok(None);
+    };
+    let Some(row) = set_row(conn, id).await? else {
+        return Ok(None);
+    };
+    if row.game == 0 {
+        return Ok(None);
+    }
+    let def = link.ruleset.procedure();
+    let facts = facts(conn, &def, &row).await?;
+    let moves = moves(conn, id, row.game).await?;
+    Ok(Some(Loaded { link, def, row, facts, moves }))
+}
+
+/// Bumps set `id`'s revision: a change every client must see.
+pub async fn bump(conn: &mut SqliteConnection, id: i64) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE ladder_sets SET proc_rev = proc_rev + 1 WHERE id = ?")
+        .bind(id)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+/// Appends `mv` (its `seq` and `at` are set here) to set `id`'s current game when `rev` is the
+/// set's revision and the engine accepts it; the inner `Err` is the refusal (nothing written).
+/// Runs on the caller's write transaction (`BEGIN IMMEDIATE`), so the check and the insert are
+/// one step. `note` is kept with the move (P04: a timeout move). Answers the new state.
+pub async fn append(
+    conn: &mut SqliteConnection,
+    id: i64,
+    rev: i64,
+    game_no: u8,
+    mut mv: Mv,
+    now: i64,
+    note: Option<&str>,
+) -> Result<Result<(Loaded, State), ProcError>, sqlx::Error> {
+    let Some(mut l) = load(conn, id).await? else {
+        return Ok(Err(ProcError::Done));
+    };
+    if l.row.state != "active" {
+        return Ok(Err(ProcError::Done));
+    }
+    if rev != l.row.rev || game_no != l.row.game {
+        return Ok(Err(ProcError::Stale));
+    }
+    mv.seq = l.moves.len() as u32;
+    mv.at = l.row.clock(now);
+    let before = l.state().ok();
+    let st = match engine::apply(&l.def, &l.facts, &l.moves, mv) {
+        Ok(st) => st,
+        Err(e) => return Ok(Err(e)),
+    };
+    sqlx::query(
+        "INSERT INTO procedure_moves (ladder_set, game_no, seq, slot, kind, value, by, at, clock, note)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(id)
+    .bind(i64::from(l.row.game))
+    .bind(i64::from(mv.seq))
+    .bind(i64::from(mv.slot))
+    .bind(mv.kind.as_str())
+    .bind(i64::from(mv.value))
+    .bind(mv.by.as_str())
+    .bind(now)
+    .bind(mv.at)
+    .bind(note)
+    .execute(&mut *conn)
+    .await?;
+    bump(conn, id).await?;
+    l.moves.push(mv);
+    l.row.rev += 1;
+    // Two missed turns in a row: the player is treated as gone, and the set waits for them as
+    // for a dropped game (armed once per run of misses).
+    if mv.by == By::Auto && mv.slot <= 1 {
+        let s = usize::from(mv.slot);
+        let was = before.map_or(0, |b| b.missed[s]);
+        if st.missed[s] == 2 && was < 2 {
+            arm_rejoin(conn, &mut l, mv.slot, now).await?;
+        }
+    }
+    tracing::info!(set = id, game = l.row.game, seq = mv.seq, kind = mv.kind.as_str(), by = mv.by.as_str(), slot = mv.slot, value = mv.value, note, "procedure move");
+    Ok(Ok((l, st)))
+}
+
+/// Arms the set's rejoin wait for `slot` (a procedure wait: `rejoin_game` NULL) and pauses the
+/// procedure's timers.
+async fn arm_rejoin(conn: &mut SqliteConnection, l: &mut Loaded, slot: u8, now: i64) -> Result<(), sqlx::Error> {
+    let by = now + i64::from(l.def.timers.rejoin_s);
+    sqlx::query("UPDATE ladder_sets SET rejoin_by = ?, rejoin_side = ?, rejoin_game = NULL WHERE id = ?")
+        .bind(by)
+        .bind(i64::from(slot))
+        .bind(l.row.id)
+        .execute(&mut *conn)
+        .await?;
+    l.row.rejoin = Some((by, slot, true));
+    sync_pause(conn, l.row.id, now).await?;
+    tracing::info!(set = l.row.id, slot, "procedure: two missed turns; the set waits for the player");
+    Ok(())
+}
+
+/// Starts or ends set `id`'s pause to match its organiser pause and rejoin wait; bumps the
+/// revision on a change. Answers whether it is paused.
+pub async fn sync_pause(conn: &mut SqliteConnection, id: i64, now: i64) -> Result<bool, sqlx::Error> {
+    let Some(row) = set_row(conn, id).await? else {
+        return Ok(false);
+    };
+    let want = row.org_pause || row.rejoin.is_some();
+    match (want, row.paused_at) {
+        (true, None) => {
+            sqlx::query("UPDATE ladder_sets SET proc_paused_at = ? WHERE id = ?")
+                .bind(now)
+                .bind(id)
+                .execute(&mut *conn)
+                .await?;
+            bump(conn, id).await?;
+        }
+        (false, Some(at)) => {
+            sqlx::query(
+                "UPDATE ladder_sets SET proc_paused_total = proc_paused_total + ?, proc_paused_at = NULL
+                 WHERE id = ?",
+            )
+            .bind((now - at).max(0))
+            .bind(id)
+            .execute(&mut *conn)
+            .await?;
+            bump(conn, id).await?;
+        }
+        _ => {}
+    }
+    Ok(want)
+}
+
+/// The draws of one game of one set: HMAC-SHA256(secret, `set|game|seq|purpose`), the first
+/// eight bytes big-endian.
+pub struct SetRolls<'a> {
+    pub secret: &'a [u8],
+    pub set: i64,
+    pub game: u8,
+}
+
+impl SetRolls<'_> {
+    pub fn roll(&self, purpose: &str, seq: u32) -> u64 {
+        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(self.secret).expect("HMAC takes any key");
+        mac.update(format!("{}|{}|{}|{}", self.set, self.game, seq, purpose).as_bytes());
+        let out = mac.finalize().into_bytes();
+        u64::from_be_bytes(out[..8].try_into().expect("32 bytes"))
+    }
+}
+
+/// The plan's `rolls(secret, set_id, game_no)`.
+pub fn rolls(secret: &[u8], set_id: i64, game_no: u8) -> SetRolls<'_> {
+    SetRolls { secret, set: set_id, game: game_no }
+}
+
+/// Per set, a watch of its revision: a move or a tick wakes the long-polls waiting on it.
+#[derive(Default)]
+pub struct Hub(Mutex<HashMap<i64, watch::Sender<i64>>>);
+
+impl Hub {
+    /// A receiver for set `id`'s revision.
+    pub fn subscribe(&self, id: i64) -> watch::Receiver<i64> {
+        let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        map.entry(id).or_insert_with(|| watch::channel(-1).0).subscribe()
+    }
+
+    /// Set `id` is at revision `rev`: wakes its waiters when that is new.
+    pub fn publish(&self, id: i64, rev: i64) {
+        let map = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(tx) = map.get(&id) {
+            tx.send_if_modified(|r| {
+                let new = *r != rev;
+                *r = rev;
+                new
+            });
+        }
+    }
+
+    /// Drops the watches of sets no longer in `keep` with no one waiting.
+    pub fn prune(&self, keep: &[i64]) {
+        let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        map.retain(|id, tx| keep.contains(id) || tx.receiver_count() > 0);
+    }
+}
+
+/// Starts the procedure of every active bracket set that has none yet (`proc_game` 0): game 1
+/// begins now, and its first immediate move (the coin) is made at once, so both players' first
+/// read already shows it. Nothing without `[ladder] procedure_secret`.
+pub async fn start_new(conn: &mut SqliteConnection, cfg: &super::LadderConfig, now: i64) -> Result<Vec<i64>, sqlx::Error> {
+    let Some(secret) = cfg.procedure_secret.as_ref() else {
+        return Ok(vec![]);
+    };
+    let ids: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM ladder_sets WHERE event_id IS NOT NULL AND state = 'active' AND proc_game = 0",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    for id in &ids {
+        // Clock time: nothing has paused this set yet.
+        sqlx::query("UPDATE ladder_sets SET proc_game = 1, proc_since = ? - proc_paused_total WHERE id = ?")
+            .bind(now)
+            .bind(id)
+            .execute(&mut *conn)
+            .await?;
+        bump(conn, *id).await?;
+        run_due(conn, secret.0.as_bytes(), *id, now).await?;
+        tracing::info!(set = id, "procedure started");
+    }
+    Ok(ids)
+}
+
+/// Applies the site's due moves on set `id`: immediate ones (the coin, a random stage) and, past a
+/// deadline, a timeout move for the player whose turn it is (`P04`). Nothing while the set is
+/// paused or not active. Answers how many moves were made.
+pub async fn run_due(conn: &mut SqliteConnection, secret: &[u8], id: i64, now: i64) -> Result<usize, sqlx::Error> {
+    let mut made = 0;
+    // A few in a row at most: a coin, then (much later) two characters timing out together.
+    for _ in 0..8 {
+        let Some(l) = load(conn, id).await? else {
+            return Ok(made);
+        };
+        if l.row.state != "active" || l.row.paused_at.is_some() {
+            return Ok(made);
+        }
+        let r = rolls(secret, id, l.row.game);
+        let roll = |p: &str, seq: u32| r.roll(p, seq);
+        let Some(mv) = engine::timeout_move(&l.def, &l.facts, &l.moves, engine::Rolls(&roll), l.row.clock(now)) else {
+            return Ok(made);
+        };
+        let note = if matches!(mv.kind, MvKind::Coin | MvKind::RandomStage) { None } else { Some("P04") };
+        match append(conn, id, l.row.rev, l.row.game, mv, now, note).await? {
+            Ok(_) => made += 1,
+            Err(e) => {
+                tracing::warn!(set = id, error = %e, "procedure: a due move was refused");
+                return Ok(made);
+            }
+        }
+    }
+    Ok(made)
+}

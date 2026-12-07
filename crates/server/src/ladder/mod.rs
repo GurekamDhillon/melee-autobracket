@@ -30,6 +30,7 @@ pub mod ingest;
 pub mod members;
 pub mod notify;
 pub mod posts;
+pub mod procedure;
 pub mod queue;
 pub mod rating;
 pub mod relay;
@@ -62,6 +63,8 @@ pub struct Runtime {
     pub relay: relay::Followers,
     /// Where the viewer notify listener is bound ([`notify`]; `source = "slippi-viewer"`).
     pub notify_addr: std::sync::OnceLock<std::net::SocketAddr>,
+    /// Per bracket set, a watch of its procedure's revision ([`procedure::Hub`]).
+    pub procs: procedure::Hub,
 }
 
 impl Runtime {

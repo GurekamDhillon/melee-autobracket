@@ -359,3 +359,61 @@ async fn migration_0009_applies_on_0008_db() {
     pool.close().await;
     db::open(&path).await.unwrap();
 }
+
+/// A database at the 0023 schema with a set and a game, then opened by the current server: 0024
+/// adds the procedure move log and the per-set and per-game procedure columns, with defaults that
+/// leave every existing set without a procedure.
+#[tokio::test]
+async fn migration_0024_applies_on_0023_db() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("old.sqlite");
+    let mut old = sqlx::migrate!("./migrations");
+    let at = old.migrations.iter().position(|m| m.version == 24).expect("0024");
+    old.migrations = Cow::Owned(old.migrations[..at].to_vec());
+    assert_eq!(old.migrations.last().unwrap().version, 23);
+    let opts = SqliteConnectOptions::new().filename(&path).create_if_missing(true);
+    let pool = SqlitePoolOptions::new().connect_with(opts).await.unwrap();
+    old.run(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO ladder_sets (id, season_id, a, b, code_a, code_b, best_of, state, created_at,
+             last_activity_at) VALUES (7, 1, 1, 2, 'A#1', 'B#2', 3, 'active', 1, 1)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO ladder_games (set_id, game_key, state, first_seen_at, stage, char_a, char_b,
+             last_frame, client, replay_sha256) VALUES (7, 'k', 'counted', 1, 31, 2, 20, 100, 'c', '')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    pool.close().await;
+
+    let pool = db::open(&path).await.unwrap();
+    let row: (i64, i64, i64, Option<i64>, i64, i64, Option<String>) = sqlx::query_as(
+        "SELECT proc_rev, proc_game, proc_since, proc_paused_at, proc_paused_total, proc_org_pause, proc_caps
+         FROM ladder_sets WHERE id = 7",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(row, (0, 0, 0, None, 0, 0, None));
+    let game: (Option<i64>, i64, i64) =
+        sqlx::query_as("SELECT proc_game, keep_a, keep_b FROM ladder_games WHERE set_id = 7")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(game, (None, 0, 0));
+    let insert = |seq: i64, by: &'static str| {
+        sqlx::query(
+            "INSERT INTO procedure_moves (ladder_set, game_no, seq, slot, kind, value, by, at, clock)
+             VALUES (7, 1, ?, 0, 'strike', 31, ?, 10, 10)",
+        )
+        .bind(seq)
+        .bind(by)
+    };
+    insert(0, "player").execute(&pool).await.unwrap();
+    assert!(insert(0, "auto").execute(&pool).await.is_err(), "one move per seq");
+    assert!(insert(1, "someone").execute(&pool).await.is_err(), "by check");
+}

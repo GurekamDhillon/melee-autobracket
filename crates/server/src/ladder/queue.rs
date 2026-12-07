@@ -522,6 +522,8 @@ pub async fn tick(state: &AppState, now: i64) -> Result<(), sqlx::Error> {
     {
         let mut tx = begin_write(&state.db).await?;
         super::bracket::sync(&mut tx, now).await?;
+        // A new bracket set's procedure starts with its row, coin included (procedure.rs).
+        super::procedure::start_new(&mut tx, cfg, now).await?;
         tx.commit().await?;
     }
     pair(state, now).await?;
