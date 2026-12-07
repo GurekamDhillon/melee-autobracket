@@ -786,3 +786,24 @@ async fn the_sweep_removes_orphaned_copies_only() {
     assert_eq!(n, 1);
     assert_eq!(stored(&app, set), vec![format!("{}.slp", hex::encode(Sha256::digest(&a)))]);
 }
+
+/// Security audit L5/L6: a small-order (weak) key is refused at registration; a signed time far
+/// out of range is a plain stale_time, never an overflow.
+#[tokio::test]
+async fn weak_keys_and_out_of_range_times_are_refused() {
+    let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(ladder_cfg())).await;
+    let mut identity = [0u8; 32];
+    identity[0] = 1; // the identity point: small order
+    let r = call(&app, "sub-1", Method::POST, "/ladder/api/keys", Some(json!({"public_key": hex::encode(identity)}))).await;
+    assert_eq!(r.status(), 400);
+    assert_eq!(r.json::<Value>().await.unwrap()["code"], "bad_key");
+    let set = paired(&app).await;
+    let k1 = SigningKey::from_bytes(&[1; 32]);
+    let id1 = register(&app, "sub-1", &k1).await;
+    for t in [i64::MIN, i64::MAX] {
+        let mut up = Up::new("sub-1", &k1, id1, set, 1, game(1, 1).build());
+        up.time = t;
+        let out = up.send(&app).await;
+        assert_eq!((out.0, code(&out)), (401, "stale_time"), "{t}: {out:?}");
+    }
+}

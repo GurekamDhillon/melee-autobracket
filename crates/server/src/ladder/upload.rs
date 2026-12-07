@@ -29,7 +29,7 @@ use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{delete, post};
 use axum::{Json, Router};
-use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, VerifyingKey};
 use proto::ResimOutcome;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -111,7 +111,9 @@ async fn add_key(
     let ok = hex::decode(&key)
         .ok()
         .and_then(|b| <[u8; 32]>::try_from(b).ok())
-        .is_some_and(|b| VerifyingKey::from_bytes(&b).is_ok());
+        .and_then(|b| VerifyingKey::from_bytes(&b).ok())
+        // A small-order (weak) key makes signatures that verify for any message.
+        .is_some_and(|vk| !vk.is_weak());
     if !ok {
         return Err(refuse(StatusCode::BAD_REQUEST, "bad_key", "public_key: 32 bytes of hex"));
     }
@@ -300,10 +302,11 @@ async fn upload(
         .ok_or_else(|| ApiError::internal("a stored key does not parse"))?;
     let sha = hex::encode(Sha256::digest(&body));
     let msg = message(&sha, sg.set_id, sg.game_no, sg.time, &sg.nonce, &sg.opp_uid, &sg.opp_code, &sg.end);
-    if vk.verify(msg.as_bytes(), &sg.signature).is_err() {
+    if vk.verify_strict(msg.as_bytes(), &sg.signature).is_err() {
         return Err(refuse(StatusCode::UNAUTHORIZED, "bad_signature", "the signature does not match"));
     }
-    if (now - sg.time).abs() > cfg.upload_skew_secs {
+    // `x-ladder-time` is any i64: no arithmetic that can overflow.
+    if now.abs_diff(sg.time) > u64::try_from(cfg.upload_skew_secs).unwrap_or(0) {
         return Err(refuse(StatusCode::UNAUTHORIZED, "stale_time", "the signed time is too far from now"));
     }
     let end = match sg.end.as_str() {
