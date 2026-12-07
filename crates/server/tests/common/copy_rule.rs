@@ -93,7 +93,11 @@ pub const LABELS: &[&str] = &[
     "Mine",
     "Season",
     // the set page's procedure panel (scratch/bracket-strikes-plan.md S7): labels, and the plan's
-    // drafted wording ("wording as drafted", owner Dec 7; each listed for the owner's final OK)
+    // drafted wording, approved by the owner Dec 7 ("Ok to all"): these, "Coin toss: <name>
+    // strikes first", "<name> is striking / banning / picking", and the panel's and the admin
+    // Review panel's buttons and chips (Your turn · Strike / Ban / Pick, Accept, Decline,
+    // Offered · <stage>, Waive clause, Stage clause, Paused, Review, Won here, Organiser, You,
+    // Undo, +30s, Pause, Resume, First · <name>, Set stage, Restart game, Ladder set, Step)
     "Set procedure",
     "Keep this game",
     "Hidden until both pick",
