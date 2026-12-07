@@ -3,7 +3,8 @@
 //! user; `token` puts the organiser groups in the token and binds the account's Discord id
 //! (which the ladder's members-only check reads). The user-event hook is not built yet.
 //!
-//! Every hook: peer in `identity.hook_peers` (else 404), body at most 256 KiB, signature over
+//! Every hook: no proxy headers (`identity.hook_refuse_forwarded`, else 404), peer in
+//! `identity.hook_peers` (else 404), body at most 256 KiB, signature over
 //! the raw bytes first, a (t, v1) pair used once; any failure is 400 `{"error":"bad request"}`.
 //! Hook bodies are never logged (the intent carries Discord's access token).
 
@@ -26,6 +27,9 @@ use crate::routes::ApiError;
 use crate::state::AppState;
 
 const MAX_HOOK_BODY: usize = 256 * 1024;
+
+/// Headers a reverse proxy adds: a hook request carrying one came through the public proxy.
+const FORWARDED: [&str; 3] = ["forwarded", "x-forwarded-for", "x-real-ip"];
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -52,6 +56,9 @@ fn admit(
     let Some(cfg) = state.cfg.identity.as_ref() else {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "no such route"));
     };
+    if cfg.hook_refuse_forwarded && FORWARDED.iter().any(|h| headers.contains_key(*h)) {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "no such route"));
+    }
     let peers = crate::net::parse_cidrs(&cfg.hook_peers).map_err(|_| bad())?;
     if !peers.is_empty() && !peers.iter().any(|c| c.contains(peer.ip())) {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "no such route"));

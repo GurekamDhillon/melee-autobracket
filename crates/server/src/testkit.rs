@@ -593,6 +593,7 @@ impl TestApp {
                 sign_out_url: "/oauth2/sign_out".into(),
                 mfa_setup_url: "https://auth.test/mfa".into(),
                 hook_peers: Vec::new(),
+                hook_refuse_forwarded: true,
                 hook_keys: HookKeys {
                     idp_intent: "k-idp".into(),
                     token: "k-token".into(),

@@ -89,6 +89,7 @@ admin_max_auth_age_secs = 43200               # default
 sign_out_url = "/oauth2/sign_out?rd=…"        # the design doc's logout link, verbatim
 mfa_setup_url = "https://auth.example.com/ui/v2/login/mfa/set"   # shown on the admin 403
 hook_peers = ["10.203.48.0/28"]               # optional: peers allowed to call /hooks/zitadel/*
+hook_refuse_forwarded = true                  # default: 404 for a hook request with X-Forwarded-For / X-Real-IP / Forwarded
 [identity.hook_keys]                          # Zitadel Actions v2 target signingKeys
 idp_intent = "…"
 token = "…"
@@ -126,7 +127,8 @@ refuses (409) a key present in either table.
 
 Reached by Zitadel directly at `http://172.17.0.1:8790/hooks/zitadel/…` (review I5.5: no dependency on
 public DNS or TLS); the public nginx answers 404 for `/hooks/`. When `identity.hook_peers` is set, other
-peers get 404. Rules for all three (review I5):
+peers get 404, and (unless `identity.hook_refuse_forwarded = false`) so does any hook request carrying
+`X-Forwarded-For`, `X-Real-IP` or `Forwarded`: it came through a proxy. Rules for all three (review I5):
 
 - **Signature first, on raw bytes, before any JSON parsing.** Header `zitadel-signature: t=<unix>,v1=<hex>[,v1=<hex>…]`
   (parts in any order, several `v1` allowed for key rotation); HMAC-SHA256 with that hook's own key over

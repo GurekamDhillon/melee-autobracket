@@ -190,6 +190,12 @@ pub struct IdentityConfig {
     /// Peers (CIDRs) allowed to call `/hooks/zitadel/*`; empty allows any.
     #[serde(default)]
     pub hook_peers: Vec<String>,
+    /// Refuses (404) a hook request that carries `X-Forwarded-For`, `X-Real-IP` or
+    /// `Forwarded`: it came through a reverse proxy, so its TCP peer says nothing about who
+    /// sent it. On by default; set false only while Zitadel can reach the hooks through the
+    /// public proxy alone.
+    #[serde(default = "default_true")]
+    pub hook_refuse_forwarded: bool,
     pub hook_keys: HookKeys,
 }
 
@@ -219,6 +225,7 @@ impl std::fmt::Debug for IdentityConfig {
             .field("sign_out_url", &self.sign_out_url)
             .field("mfa_setup_url", &self.mfa_setup_url)
             .field("hook_peers", &self.hook_peers)
+            .field("hook_refuse_forwarded", &self.hook_refuse_forwarded)
             .field("hook_keys", &self.hook_keys)
             .finish()
     }

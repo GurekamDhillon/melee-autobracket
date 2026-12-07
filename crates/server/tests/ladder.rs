@@ -1488,3 +1488,30 @@ async fn bearer_tokens_are_refused_without_a_native_app() {
     // The web session still works.
     sign_in(&app, "sub-1", "111").await;
 }
+
+/// Security audit M3: a hook request that came through a reverse proxy (a forwarding header) is
+/// refused as if the route did not exist, before its signature is read; the switch turns it off.
+#[tokio::test]
+async fn hooks_refuse_requests_that_came_through_a_proxy() {
+    let send = |app: &TestApp, header: Option<(&'static str, &'static str)>| {
+        let mut r = reqwest::Client::new()
+            .post(format!("{}/hooks/zitadel/token", app.url))
+            .header("zitadel-signature", "t=1,v1=00")
+            .body("{}");
+        if let Some((k, v)) = header {
+            r = r.header(k, v);
+        }
+        async move { r.send().await.unwrap().status().as_u16() }
+    };
+    let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(base_ladder())).await;
+    assert_eq!(send(&app, None).await, 400, "direct: the signature decides");
+    for h in [("x-forwarded-for", "203.0.113.9"), ("x-real-ip", "203.0.113.9"), ("forwarded", "for=203.0.113.9")] {
+        assert_eq!(send(&app, Some(h)).await, 404, "{h:?}");
+    }
+    let app = TestApp::spawn_identity(|cfg| {
+        cfg.ladder = Some(base_ladder());
+        cfg.identity.as_mut().unwrap().hook_refuse_forwarded = false;
+    })
+    .await;
+    assert_eq!(send(&app, Some(("x-forwarded-for", "203.0.113.9"))).await, 400);
+}
