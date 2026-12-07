@@ -1,42 +1,199 @@
-/* The set page's procedure panel (ladder-procedure.js): six stage cards, the turn line and timer,
-   the characters, the Direct line. On the site's tokens; the ladder panel (.ld-panel) around it. */
+/* The set page's procedure panel (ladder-procedure.js): six stage tiles, the turn line and timer,
+   the characters, the Direct line. On the site's tokens and the Broadcast look (site.css .bc, .rw):
+   condensed uppercase display type, slanted plates, the one accent; the ladder panel (.ld-panel)
+   around it. */
 .ld .sp { margin: 28px 0 24px; }
-.sp-turn { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; margin-top: 12px; }
-.sp-line { font-size: 20px; font-weight: 600; }
-.sp-clock { font-size: 28px; }
+.sp-turn { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; margin-top: 14px; }
+.sp-line { font-size: 34px; color: var(--color-text-muted); }
+.sp-line.sp-mine { color: var(--color-text); }
+.sp-clock { font-size: 34px; font-variant-numeric: tabular-nums; }
 .sp-note { margin-top: 6px; }
-.sp-stages { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; margin-top: 14px; }
+
+/* ---- the stage tiles: the picture edge to edge, the name over a dark fade ---- */
+.sp-stages { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; margin-top: 18px; }
 .sp-cell {
-  position: relative; display: flex; flex-direction: column; align-items: stretch; gap: 6px;
-  min-width: 0; padding: 8px; text-align: left; color: inherit; font: inherit;
-  background: var(--color-surface); border: 1px solid var(--color-rule); border-radius: 10px;
+  --sp-bar: var(--color-outline-strong);
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  display: block;
+  min-width: 0;
+  aspect-ratio: 4 / 5;
+  padding: 0;
+  color: var(--color-text);
+  font: inherit;
+  text-align: left;
+  background: linear-gradient(180deg, #181c22, #0d1014);
+  border: 0;
+  border-radius: 6px;
+  box-shadow: inset 0 0 0 1px var(--color-rule);
+  transition: transform var(--dur-medium) var(--ease-standard), filter var(--dur-medium) var(--ease-standard),
+    box-shadow var(--dur-medium) var(--ease-standard);
 }
-.sp-cell:disabled { cursor: default; }
-.sp-act { cursor: pointer; border-color: var(--color-accent); }
-.sp-act:hover, .sp-act:focus-visible { background: var(--accent); }
-.sp-pic { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 6px; }
-.sp-icon { object-fit: contain; }
-.sp-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sp-by { min-height: 1em; }
-.sp-out { opacity: 0.4; }
-.sp-struck, .sp-banned { opacity: 0.55; filter: grayscale(1); }
-.sp-x { position: absolute; top: 8px; right: 10px; pointer-events: none; font-size: 18px; line-height: 1; }
-.sp-struck .sp-name, .sp-banned .sp-name { text-decoration: line-through; }
-.sp-won { border-style: dashed; }
-.sp-chosen { border-color: var(--color-success); box-shadow: 0 0 0 1px var(--color-success) inset; }
-.sp-org { outline: 1px dashed var(--color-rule); outline-offset: 2px; }
-.ld .sp-offers { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
+.sp-cell:disabled { cursor: default; opacity: 1; }
+img.sp-pic {
+  position: absolute; inset: 0; z-index: -2; display: block; width: 100%; height: 100%;
+  object-fit: cover; object-position: 50% 62%;
+  transition: transform var(--dur-long) var(--ease-standard), filter var(--dur-medium) var(--ease-standard);
+}
+/* Only the stage select icon: small, centred, on the tile's dark ground. */
+img.sp-pic.sp-icon { inset: 14% 18% 34%; width: auto; height: auto; object-fit: contain; }
+/* The fade the name sits on, and the bar along the bottom edge (the ladder rows' stripe, laid flat). */
+.sp-cell::before {
+  content: ""; position: absolute; inset: 0; z-index: -1;
+  background: linear-gradient(0deg, rgba(10, 12, 14, 0.96) 0%, rgba(10, 12, 14, 0.72) 26%, rgba(10, 12, 14, 0) 58%);
+}
+.sp-cell::after {
+  content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 4px; background: var(--sp-bar);
+  transition: height var(--dur-medium) var(--ease-standard);
+}
+.sp-name {
+  position: absolute; z-index: 2; left: 12px; right: 10px; bottom: 14px;
+  font: 700 26px/0.92 var(--f-display);
+  text-transform: uppercase;
+  letter-spacing: 0.01em;
+  overflow-wrap: normal;
+  text-wrap: balance;
+  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.7);
+}
+/* No art: the name, huge and outlined, fills the tile. */
+.sp-noart { background: repeating-linear-gradient(115deg, rgba(255, 255, 255, 0.025) 0 2px, transparent 2px 14px), linear-gradient(180deg, #181c22, #0d1014); }
+
+/* Your strike, ban or pick: every open tile is lit and answers the pointer. */
+.sp-act { cursor: pointer; --sp-bar: var(--color-accent); box-shadow: inset 0 0 0 1px rgba(255, 90, 54, 0.45); }
+.sp-act:hover, .sp-act:focus-visible {
+  transform: translateY(-4px);
+  box-shadow: inset 0 0 0 2px var(--color-accent), 0 14px 30px rgba(255, 90, 54, 0.22);
+}
+.sp-act:hover img.sp-pic, .sp-act:focus-visible img.sp-pic { transform: scale(1.05); filter: brightness(1.15) saturate(1.1); }
+.sp-act:hover::after, .sp-act:focus-visible::after { height: 6px; }
+.sp-act:focus-visible { outline: var(--focus-ring); outline-offset: 3px; }
+.sp-act:active { transform: translateY(-1px); }
+
+/* Struck or banned: the picture greys and darkens, a red slash crosses it, the striker's plate
+   sits on top. */
+.sp-struck img.sp-pic, .sp-banned img.sp-pic { filter: grayscale(1) brightness(0.42) contrast(1.05); }
+.sp-struck .sp-name, .sp-banned .sp-name { color: var(--color-text-muted); }
+.sp-slash {
+  position: absolute; z-index: 1; left: 50%; top: -12%; bottom: -12%; width: 12px;
+  background: var(--color-live);
+  transform: translateX(-50%) rotate(32deg);
+  box-shadow: 0 0 22px 2px rgba(224, 38, 47, 0.55);
+  pointer-events: none;
+}
+.sp-by {
+  position: absolute; z-index: 2; top: 12px; left: 8px; max-width: calc(100% - 16px);
+  padding: 4px 12px 3px;
+  font: 700 17px/1 var(--f-display);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  background: var(--color-text);
+  color: var(--color-surface);
+  transform: skewX(-14deg);
+}
+.sp-by > i { display: block; font-style: normal; transform: skewX(14deg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sp-by-me { background: var(--color-accent); color: #fff; }
+
+/* Out of this game's pool: barely there. */
+.sp-cell.sp-out { opacity: 0.3; }
+.sp-out img.sp-pic { filter: grayscale(1); }
+/* Won here (a game-2 counterpick rule): the picture dims, no slash. */
+.sp-won img.sp-pic { filter: grayscale(0.7) brightness(0.55); }
+.sp-won .sp-by { background: rgba(233, 237, 245, 0.12); color: var(--color-text-muted); box-shadow: inset 0 0 0 1px var(--color-outline); }
+/* The game's stage: ringed in the accent, its bar thick, the rest of the row recedes. */
+.sp-chosen { --sp-bar: var(--color-accent); box-shadow: inset 0 0 0 2px var(--color-accent), 0 0 32px rgba(255, 90, 54, 0.35); }
+.sp-chosen::after { height: 6px; }
+.sp-stages:has(.sp-chosen) .sp-cell:not(.sp-chosen) { opacity: 0.38; }
+/* Set by the organiser: a dashed edge as well as the plate. */
+.sp-org { outline: 1px dashed var(--color-outline-hover); outline-offset: 3px; }
+
+/* ---- offers: the opponent's to answer, mine waiting, a stage to offer ---- */
+.ld .sp-offers { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px; margin-top: 14px; }
 .sp-offer { display: inline-flex; align-items: center; gap: 6px; }
-.sp-pick { height: 30px; }
-.sp-who { display: flex; gap: 32px; margin: 20px 0 0; }
-.sp-who dd { margin: 2px 0 0; font-weight: 600; }
-.sp-chars { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 6px; margin-top: 12px; }
-.sp-char {
-  display: flex; align-items: center; gap: 6px; padding: 6px 8px; color: inherit; font: inherit; text-align: left;
-  background: var(--color-surface); border: 1px solid var(--color-rule); border-radius: 8px; cursor: pointer;
+.sp-offer-pick { display: inline-flex; align-items: stretch; }
+.sp-offer-pick .pick-box { display: flex; }
+.ld .sp-pick {
+  display: flex; align-items: center; height: 36px; padding: 0 2.3rem 0 0.85rem; font: var(--type-control); line-height: 34px;
+  background: var(--color-surface-sunk);
+  border: 1px solid var(--color-outline-strong); border-right: 0; border-radius: var(--radius-md) 0 0 var(--radius-md);
 }
-.sp-char:hover, .sp-char:focus-visible { border-color: var(--color-accent); }
-.sp-go { display: grid; gap: 6px; margin: 16px 0 12px; font-size: 18px; font-weight: 600; }
-@media (max-width: 900px) {
+.sp-offer-pick .btn { height: 36px; border-radius: 0 var(--radius-md) var(--radius-md) 0; }
+
+/* ---- the characters: both players' declarations, then the grid on mine ---- */
+.ld .sp-who {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; margin: 22px 0 0;
+}
+.sp-side {
+  position: relative; display: grid; gap: 6px; align-content: center; min-height: 76px; padding: 12px 18px 12px 22px;
+  background: linear-gradient(90deg, #15191e, var(--color-surface-raised) 80%);
+  box-shadow: inset 0 0 0 1px var(--color-rule);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.sp-side::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; background: var(--color-outline-strong); }
+.sp-me::before { background: var(--color-accent); }
+.sp-them { background: linear-gradient(270deg, #15191e, var(--color-surface-raised) 80%); text-align: right; padding: 12px 22px 12px 18px; }
+.sp-them::before { left: auto; right: 0; }
+.ld .sp-fighter {
+  display: flex; align-items: center; gap: 10px; min-width: 0;
+  font: 700 30px/1 var(--f-display); text-transform: uppercase; letter-spacing: 0.01em;
+}
+.sp-them .sp-fighter { flex-direction: row-reverse; }
+.sp-fighter > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+img.sp-fighter-icon { width: 32px; height: 32px; margin: 0; vertical-align: 0; flex: none; }
+.ld .sp-fighter.sp-hidden, .ld .sp-fighter.sp-none {
+  display: block; font: var(--type-meta); text-transform: none; color: var(--color-text-subtle); font-variant-ligatures: none;
+}
+
+.sp-chars { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; margin-top: 14px; }
+.sp-char {
+  position: relative; display: grid; justify-items: center; align-content: center; gap: 8px;
+  min-width: 0; min-height: 96px; padding: 12px 6px 14px;
+  color: var(--color-text); font: inherit; text-align: center; cursor: pointer;
+  background: linear-gradient(180deg, #181c22, #0f1216);
+  border: 0; border-radius: 6px;
+  box-shadow: inset 0 0 0 1px var(--color-rule);
+  overflow: hidden;
+  transition: transform var(--dur-medium) var(--ease-standard), box-shadow var(--dur-medium) var(--ease-standard);
+}
+.sp-char::after {
+  content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: var(--color-outline-strong);
+  transition: height var(--dur-medium) var(--ease-standard), background-color var(--dur-short);
+}
+img.sp-char-icon { width: 44px; height: 44px; margin: 0; vertical-align: 0; transition: transform var(--dur-medium) var(--ease-standard); }
+.sp-char-name {
+  max-width: 100%; min-height: 2em; display: grid; place-items: center;
+  font: 700 16px/1 var(--f-display); text-transform: uppercase; letter-spacing: 0.02em; text-wrap: balance;
+}
+.sp-char:hover, .sp-char:focus-visible { transform: translateY(-3px); box-shadow: inset 0 0 0 2px var(--color-accent), 0 10px 24px rgba(255, 90, 54, 0.18); }
+.sp-char:hover::after, .sp-char:focus-visible::after { height: 5px; background: var(--color-accent); }
+.sp-char:hover img.sp-char-icon, .sp-char:focus-visible img.sp-char-icon { transform: scale(1.12); }
+.sp-char:focus-visible { outline: var(--focus-ring); outline-offset: 3px; }
+
+/* Ready: the Direct line and the stage, on the accent's edge. */
+.sp-go {
+  position: relative; display: grid; gap: 6px; margin: 16px 0 12px; padding: 14px 20px 14px 24px;
+  font-size: 18px; font-weight: 600;
+  background: linear-gradient(90deg, #1d1612, var(--color-surface-raised) 70%);
+  box-shadow: inset 0 0 0 1px var(--color-rule); border-radius: 6px; overflow: hidden;
+}
+.sp-go::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; background: var(--color-accent); }
+
+@media (prefers-reduced-motion: reduce) {
+  .sp-act:hover, .sp-act:focus-visible, .sp-act:active, .sp-char:hover, .sp-char:focus-visible { transform: none; }
+  .sp-act:hover img.sp-pic, .sp-act:focus-visible img.sp-pic, .sp-char:hover img.sp-char-icon { transform: none; }
+}
+@media (max-width: 1023px) {
   .sp-stages { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .sp-cell { aspect-ratio: 4 / 3; }
+}
+@media (max-width: 599px) {
+  .sp-stages { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .sp-name { font-size: 22px; }
+  .sp-line, .sp-clock { font-size: 26px; }
+  .sp-who { grid-template-columns: minmax(0, 1fr); }
+  .sp-them { text-align: left; padding: 12px 18px 12px 22px; background: linear-gradient(90deg, #15191e, var(--color-surface-raised) 80%); }
+  .sp-them::before { left: 0; right: auto; }
+  .sp-them .sp-fighter { flex-direction: row; }
+  .ld .sp-offers { justify-content: flex-start; }
 }
