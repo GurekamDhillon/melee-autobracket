@@ -17,6 +17,10 @@
 //!   (anything but 4 is a ruleset Slippi Direct cannot play). Answers `{event_id}`.
 //! - `GET /demo-game/bracket-score?a=1&b=0`: the newest bracket set's counted games, as if played (side a = the game).
 //! - `GET /demo-game/bracket-done`: the newest bracket set's event awarded to the game's account (the set is over).
+//! - `GET /demo-game/opponent-move`: the stock player plays its side of the newest bracket set's procedure
+//!   (docs/set-procedure.md) up to the game's next step: it declares Fox and strikes, bans or picks the first open
+//!   stage. A bracket set runs the event's procedure from the start (the demo has a procedure secret); the game reads
+//!   and moves through `/ladder/api/sets/{id}/procedure`, or the set page at `/ladder/sets/{id}` does.
 //!
 //! Every account, token and code is made up; everything lives in a temporary directory that goes with the process.
 
@@ -261,6 +265,10 @@ async fn bracket(State(idp): State<Idp>, Query(q): Query<BracketReq>) -> Result<
         .map_err(|x| (StatusCode::INTERNAL_SERVER_ERROR, x.to_string()))?;
     let mut tx = db.begin().await.map_err(e)?;
     autobracket_server::ladder::bracket::sync(&mut tx, now).await.map_err(e)?;
+    if let Some(cfg) = idp.state.cfg.ladder.as_ref() {
+        // The set's procedure starts with its row (game 1's coin), as the queue's tick does it.
+        autobracket_server::ladder::procedure::start_new(&mut tx, cfg, now).await.map_err(e)?;
+    }
     tx.commit().await.map_err(e)?;
     println!("bracket event {event} started (opponent code: {}, stocks {})", q.code == 1, q.stocks);
     Ok(Json(json!({ "event_id": event })))
@@ -315,6 +323,57 @@ async fn bracket_done(State(idp): State<Idp>) -> Result<Json<Value>, (StatusCode
     Ok(Json(json!({ "event_id": event })))
 }
 
+/// The stock player (side b) plays its steps of the newest bracket set's procedure, until it is
+/// the game's turn (or the site's, or the procedure is done). Answers the moves it made.
+async fn opponent_move(State(idp): State<Idp>) -> Result<Json<Value>, (StatusCode, String)> {
+    use autobracket_server::ladder::procedure;
+    use bracket::procedure::{By, CharCell, Mv, MvKind, StageCell, StepKind};
+    let e = |e: sqlx::Error| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+    let db = &idp.state.db;
+    let set: i64 = sqlx::query_scalar("SELECT id FROM ladder_sets WHERE event_id IS NOT NULL ORDER BY id DESC LIMIT 1")
+        .fetch_one(db)
+        .await
+        .map_err(e)?;
+    let mut made = Vec::new();
+    for _ in 0..16 {
+        let mut tx = autobracket_server::db::begin_write(db).await.map_err(e)?;
+        let Some(l) = procedure::load(&mut tx, set).await.map_err(e)? else { break };
+        let Ok(st) = l.state() else { break };
+        let Some(step) = st.step else { break };
+        // Side b's step: its own, or a declaration both make that it has not made yet.
+        let mine = step.slot == Some(1) || (step.slot.is_none() && st.chars[1] == CharCell::Waiting);
+        if !mine || step.kind.immediate() {
+            break;
+        }
+        let (kind, value) = match step.kind {
+            StepKind::Character => (MvKind::Character, 2),
+            StepKind::Strike | StepKind::Ban | StepKind::Pick => {
+                let Some(open) = st.stages.iter().find(|s| s.cell == StageCell::Open) else { break };
+                let kind = match step.kind {
+                    StepKind::Strike => MvKind::Strike,
+                    StepKind::Ban => MvKind::Ban,
+                    _ => MvKind::Pick,
+                };
+                (kind, i32::from(open.id))
+            }
+            _ => break,
+        };
+        let mv = Mv { seq: 0, slot: 1, kind, value, by: By::Player, at: 0 };
+        let r = procedure::append(&mut tx, set, l.row.rev, l.row.game, mv, now_unix(), Some("demo")).await.map_err(e)?;
+        tx.commit().await.map_err(e)?;
+        if let Err(x) = r {
+            println!("opponent move refused: {x}");
+            break;
+        }
+        made.push(json!({"kind": kind.as_str(), "value": value}));
+        if let Ok(Some(row)) = procedure::set_row(&mut *db.acquire().await.map_err(e)?, set).await {
+            idp.state.ladder.procs.publish(set, row.rev);
+        }
+    }
+    println!("bracket set {set}: the opponent made {} moves", made.len());
+    Ok(Json(json!({ "set_id": set, "moves": made })))
+}
+
 async fn demo_state(State(idp): State<Idp>) -> Result<Json<Value>, (StatusCode, String)> {
     let e = |e: sqlx::Error| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
     let db = &idp.state.db;
@@ -348,6 +407,10 @@ async fn main() {
                 members_only: false,
                 no_show_secs: 7 * 86_400,
                 idle_secs: 7 * 86_400,
+                // Made up, like everything here: bracket sets run their event's procedure.
+                procedure_secret: Some(autobracket_server::ladder::config::ProcedureSecret(
+                    "ladder-game-demo-procedure-secret-0123456789".into(),
+                )),
                 ..LadderConfig::default()
             });
         },
@@ -367,6 +430,7 @@ async fn main() {
                 .route("/demo-game/bracket", get(bracket))
                 .route("/demo-game/bracket-score", get(bracket_score))
                 .route("/demo-game/bracket-done", get(bracket_done))
+                .route("/demo-game/opponent-move", get(opponent_move))
                 .with_state(idp)
                 .merge(router)
         },

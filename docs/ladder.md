@@ -365,6 +365,11 @@ Sign-up and check-in stay on the website.
 | POST | `/ladder/api/sets/{id}/back` | the set's two players | 204; the between-games wait ends; 404 not theirs, 409 `not_active` |
 | GET | `/ladder/api/sets/{id}/procedure?rev=N&wait=25` | the set's two players (bearer, or the web session) | a bracket set's `ProcedureState` ([set-procedure.md](set-procedure.md)): at once when its `rev` is not `N`, else after the next change or `wait` seconds (at most 25); counts as the player's presence and records `X-Procedure-Steps`; 403 `not_your_set`, 404 `no_procedure` |
 | POST | `/ladder/api/sets/{id}/procedure/moves` `{rev, game_no, kind, value}` | the set's two players (web: CSRF header and Origin) | 200 the new state; 409 `{code, state}` with code `stale`, `not_your_turn`, `not_in_pool`, `stage_clause`, `done` or `wrong_kind` and the fresh state; 400 `bad_kind` |
+| POST | `/ladder/api/sets/{id}/procedure/offers` `{stage}` or `{waive: "clause"}` | the set's two players | a gentleman's offer (one open per player); 200 the new state; 409 as a move; 400 `bad_offer` |
+| POST | `/ladder/api/sets/{id}/procedure/offers/{n}/accept`, `/decline` | the set's two players | the answer to the opponent's offer `n`; 200 the new state; 409 `stale` (no such offer), `not_your_turn` (one's own) |
+| POST | `/ladder/api/sets/{id}/games/{n}/keep` | the set's two players | keeps procedure game `n`'s wrong-stage game; it counts once both have; 204; 404 `no_keep` |
+| POST | `/ladder/api/admin/sets/{id}/procedure` `{action, ...}` | organisers (also `/admin/api/ladder/sets/{id}/procedure`) | `undo`, `set_stage {stage}`, `set_first {side}`, `restart_game`, `pause`, `resume`, `extend {secs}`; audited; 204; 400 `bad_action`, 404 `no_procedure`, 409 with the engine's code |
+| GET | `/admin/api/ladder/procedures` | organisers | the live bracket sets with a procedure, for the Review panel |
 | POST | `/ladder/api/presence` (`?busy=1`) | signed in (web: CSRF header and Origin) | the ready check's presence; answers the queue status |
 | GET | `/r/{share_id}`, `/r/{share_id}/{panel}.png`, `/ladder/api/recaps/{share_id}` | anyone with the link | a recap (see [Recaps](#recaps)) |
 | POST | `/ladder/api/recap/{share_id}/report` `{"game_id"}` | the set's two players | 204 |

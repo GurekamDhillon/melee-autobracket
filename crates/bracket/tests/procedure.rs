@@ -568,3 +568,22 @@ fn lobby_vectors() {
         assert_eq!(st, v.end, "{}", v.name);
     }
 }
+
+/// `tests/vectors/procedure.json`, the public test vectors (docs/set-procedure.md), is
+/// [`vectors`] as JSON: this fails when they drift apart. `PROCEDURE_VECTORS=write` rewrites
+/// the file.
+#[test]
+fn vectors_file_is_current() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/procedure.json");
+    let want = serde_json::to_string_pretty(&vectors()).unwrap() + "
+";
+    if std::env::var("PROCEDURE_VECTORS").as_deref() == Ok("write") {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, &want).unwrap();
+        return;
+    }
+    let got = std::fs::read_to_string(&path).unwrap_or_default().replace("
+", "
+");
+    assert!(got == want, "{} is stale: rerun with PROCEDURE_VECTORS=write", path.display());
+}
