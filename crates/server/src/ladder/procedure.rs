@@ -311,6 +311,55 @@ async fn arm_rejoin(conn: &mut SqliteConnection, l: &mut Loaded, slot: u8, now: 
     Ok(())
 }
 
+/// An organiser's override of a set's procedure (S8): each but pause and resume is an organiser
+/// move appended to the log (the log is never edited; `undo` voids the last player or auto move).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OrgAction {
+    Undo,
+    SetStage(u16),
+    /// The side (0 = a, 1 = b) that moves first in this game.
+    SetFirst(u8),
+    RestartGame,
+    Pause,
+    Resume,
+    /// Seconds added to the current turn.
+    Extend(u32),
+}
+
+/// Applies `action` to set `id`'s procedure. `Ok(Err(Done))` for a set with no procedure or one
+/// that is over; another `ProcError` when the engine refuses the move.
+pub async fn organiser(
+    conn: &mut SqliteConnection,
+    id: i64,
+    action: OrgAction,
+    now: i64,
+) -> Result<Result<(), ProcError>, sqlx::Error> {
+    let Some(l) = load(conn, id).await? else {
+        return Ok(Err(ProcError::Done));
+    };
+    if l.row.state != "active" {
+        return Ok(Err(ProcError::Done));
+    }
+    let (kind, value) = match action {
+        OrgAction::Pause | OrgAction::Resume => {
+            sqlx::query("UPDATE ladder_sets SET proc_org_pause = ? WHERE id = ?")
+                .bind(action == OrgAction::Pause)
+                .bind(id)
+                .execute(&mut *conn)
+                .await?;
+            sync_pause(conn, id, now).await?;
+            return Ok(Ok(()));
+        }
+        OrgAction::Undo => (MvKind::Undo, 0),
+        OrgAction::SetStage(s) => (MvKind::SetStage, i32::from(s)),
+        OrgAction::SetFirst(side) => (MvKind::SetFirst, i32::from(side)),
+        OrgAction::RestartGame => (MvKind::Restart, 0),
+        OrgAction::Extend(secs) => (MvKind::Extend, i32::try_from(secs).unwrap_or(i32::MAX)),
+    };
+    let mv = Mv { seq: 0, slot: 0, kind, value, by: By::Organiser, at: 0 };
+    Ok(append(conn, id, l.row.rev, l.row.game, mv, now, Some("organiser")).await?.map(|_| ()))
+}
+
 /// Starts or ends set `id`'s pause to match its organiser pause and rejoin wait; bumps the
 /// revision on a change. Answers whether it is paused.
 pub async fn sync_pause(conn: &mut SqliteConnection, id: i64, now: i64) -> Result<bool, sqlx::Error> {

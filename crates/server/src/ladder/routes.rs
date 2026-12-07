@@ -42,6 +42,7 @@ pub fn router() -> Router<AppState> {
         .route("/ladder/api/sets/{id}/games/{n}/keep", post(keep_game))
         .route("/ladder/api/presence", post(presence))
         .route("/ladder/api/admin/sets/{id}/resolve", post(resolve))
+        .route("/ladder/api/admin/sets/{id}/procedure", post(admin_procedure))
         .route("/ladder/api/admin/seasons", post(new_season))
         .route("/ladder/api/admin/reports", get(open_reports))
         .route("/ladder/sets/{id}/recap", get(public_recap_page))
@@ -1177,6 +1178,80 @@ pub(crate) async fn resolve_set(
     )
     .await?;
     tx.commit().await?;
+    Ok(())
+}
+
+/// An organiser's override of a set's procedure: `action` and its argument.
+#[derive(Deserialize)]
+pub(crate) struct ProcedureOverride {
+    /// `undo`, `set_stage` (`stage`), `set_first` (`side`: `"a"` or `"b"`), `restart_game`,
+    /// `pause`, `resume` or `extend` (`secs`, 1 to 600).
+    pub action: String,
+    pub stage: Option<u16>,
+    pub side: Option<String>,
+    pub secs: Option<u32>,
+}
+
+/// `POST /ladder/api/admin/sets/{id}/procedure {action, ...}`: an organiser's override.
+async fn admin_procedure(
+    State(state): State<AppState>,
+    admin: AdminUser,
+    Path(id): Path<i64>,
+    Json(req): Json<ProcedureOverride>,
+) -> Result<StatusCode, ApiError> {
+    procedure_override(&state, &crate::audit::Actor::from(&admin.0), id, &req).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Applies an organiser's override to ladder set `id`'s procedure, audited. 400 `bad_action`
+/// for an unknown action or a missing argument; 404 `no_procedure` for a set without one; 409
+/// with the engine's code when it refuses (`not_in_pool`, `done`, ...). Shared by the ladder's
+/// admin route and the organiser page.
+pub(crate) async fn procedure_override(
+    state: &AppState,
+    actor: &crate::audit::Actor,
+    id: i64,
+    req: &ProcedureOverride,
+) -> Result<(), ApiError> {
+    use super::procedure::OrgAction;
+    cfg(state)?;
+    let bad = || ApiError::coded(StatusCode::BAD_REQUEST, "bad_action", "unknown action or missing argument");
+    let action = match req.action.as_str() {
+        "undo" => OrgAction::Undo,
+        "set_stage" => OrgAction::SetStage(req.stage.ok_or_else(bad)?),
+        "set_first" => OrgAction::SetFirst(match req.side.as_deref() {
+            Some("a") => 0,
+            Some("b") => 1,
+            _ => return Err(bad()),
+        }),
+        "restart_game" => OrgAction::RestartGame,
+        "pause" => OrgAction::Pause,
+        "resume" => OrgAction::Resume,
+        "extend" => OrgAction::Extend(req.secs.filter(|s| (1..=600).contains(s)).ok_or_else(bad)?),
+        _ => return Err(bad()),
+    };
+    let now = now_unix();
+    let mut tx = begin_write(&state.db).await?;
+    if super::procedure::load(&mut tx, id).await?.is_none() {
+        return Err(ApiError::coded(StatusCode::NOT_FOUND, "no_procedure", "no set with a procedure"));
+    }
+    if let Err(e) = super::procedure::organiser(&mut tx, id, action, now).await? {
+        return Err(ApiError::coded(StatusCode::CONFLICT, e.code(), e.to_string()));
+    }
+    crate::audit::record(
+        &mut tx,
+        actor,
+        "ladder.set.procedure",
+        Some(&id.to_string()),
+        Some(json!({"action": req.action, "stage": req.stage, "side": req.side, "secs": req.secs})),
+    )
+    .await?;
+    let rev = super::procedure::set_row(&mut tx, id).await?.map(|r| r.rev);
+    tx.commit().await?;
+    if let Some(rev) = rev {
+        state.ladder.procs.publish(id, rev);
+    }
+    tracing::info!(set = id, action = req.action, "procedure override by an organiser");
     Ok(())
 }
 

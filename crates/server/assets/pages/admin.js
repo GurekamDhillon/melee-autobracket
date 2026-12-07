@@ -496,8 +496,33 @@
     return [ev, String(q.set_id), q.game_id === null ? dash : "#" + q.game_id, el("span", "ld-chip", q.reason), verdict, tags[0] + " · " + tags[1], tools];
   }
 
+  // A live bracket set's procedure: the organiser's overrides (undo the last move, set the stage
+  // or the first striker, restart the game's procedure, pause or resume it, add 30 seconds).
+  function procedureRow(p) {
+    const tools = el("span", "adm-row-acts");
+    const go = (body) => async (b) => {
+      if (await act(b, () => api("POST", "/admin/api/ladder/sets/" + p.id + "/procedure", body))) refresh();
+    };
+    const stage = select(p.stages.map((id) => [id, AB.stageName(id)]), p.chosen_stage);
+    const plain = (label, body) => btn(label, null, (e) => go(body)(e.currentTarget));
+    tools.append(
+      armed("Undo", go({ action: "undo" })),
+      plain("+30s", { action: "extend", secs: 30 }),
+      p.paused ? plain("Resume", { action: "resume" }) : plain("Pause", { action: "pause" }),
+      armed("First · " + p.a, go({ action: "set_first", side: "a" })),
+      armed("First · " + p.b, go({ action: "set_first", side: "b" })),
+      stage,
+      armed("Set stage", (b) => go({ action: "set_stage", stage: Number(stage.value) })(b)),
+      armed("Restart game", go({ action: "restart_game" })));
+    const ev = el("a", "tag", "#" + p.event_id);
+    ev.href = AB.eventHref(p.event_id);
+    const step = p.paused ? "Paused" : p.step || (p.chosen_stage !== null ? AB.stageName(p.chosen_stage) : dash);
+    return [ev, String(p.set), String(p.id), p.a + " · " + p.b, String(p.game_no), el("span", "ld-chip", step), tools];
+  }
+
   async function drawDisputes() {
-    const [d, queue] = await Promise.all([load("/admin/api/ladder/disputes"), load("/admin/api/queue")]);
+    const [d, queue, procs] = await Promise.all([load("/admin/api/ladder/disputes"), load("/admin/api/queue"),
+      load("/admin/api/ladder/procedures")]);
     const wrap = el("div", "adm-stack");
     const dp = panel("Disputes", d.sets.length);
     if (d.sets.length) {
@@ -509,6 +534,7 @@
     }
     const rp = panel("Review", queue.length);
     rp.append(table(["Event", "Set", "Game", "Reason", "Verdict", "Players", ""], queue.map(reviewRow)));
+    rp.append(table(["Event", "Set", "Ladder set", "Players", "Game", "Step", ""], procs.sets.map(procedureRow)));
     wrap.append(dp, rp);
     return wrap;
   }

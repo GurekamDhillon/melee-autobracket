@@ -805,3 +805,125 @@ async fn a_replay_after_a_desync_needs_no_moves() {
     assert_eq!(move_count(&app, id).await, before);
     assert_eq!(loaded(&app, id).await.row.game, 2);
 }
+
+// ---- S8: organiser overrides ----
+
+async fn organiser(app: &TestApp, id: i64, body: Value) -> (u16, Value) {
+    let admin = app.web(&TestWeb::admin("sub-admin"));
+    let r = admin.post_json(&format!("/ladder/api/admin/sets/{id}/procedure"), &body).await;
+    (r.status().as_u16(), r.json().await.unwrap_or(Value::Null))
+}
+
+fn stage_of<'a>(s: &'a Value, id: i64) -> &'a Value {
+    s["stages"].as_array().unwrap().iter().find(|c| c["id"] == id).expect("the stage")
+}
+
+async fn audited(app: &TestApp) -> Vec<String> {
+    sqlx::query_scalar("SELECT action FROM audit_log WHERE action LIKE 'ladder.set.procedure%' ORDER BY id")
+        .fetch_all(&app.state.db)
+        .await
+        .unwrap()
+}
+
+/// Undo voids the last player move: the struck stage is open again and the turn is back with
+/// the player who struck it. The log keeps both moves; the audit log has the action.
+#[tokio::test]
+async fn organiser_undo_reopens_the_tile() {
+    let app = TestApp::spawn_identity(|c| c.ladder = Some(ladder_cfg())).await;
+    let (id, _) = ready_set(&app).await;
+    let (first, _) = at_strikes(&app, id).await;
+    play(&app, id, first, MvKind::Strike, 32).await;
+    let before = move_count(&app, id).await;
+    let (code, _) = organiser(&app, id, json!({"action": "undo"})).await;
+    assert_eq!(code, 204);
+    assert_eq!(move_count(&app, id).await, before + 1, "the log is never edited");
+    let st = loaded(&app, id).await.state().unwrap();
+    assert_eq!(st.step.unwrap().slot, Some(first), "the turn is given back");
+    let sub = if first == 0 { "sub-1" } else { "sub-2" };
+    let (_, s) = get_state(&app, sub, id, "", None).await;
+    assert_eq!(stage_of(&s, 32)["state"], "open");
+    assert_eq!(s["by_organiser"], true);
+    assert_eq!(audited(&app).await, vec!["ladder.set.procedure".to_string()]);
+    // The organiser page lists it, and its own route does the same.
+    let admin = app.web(&TestWeb::admin("sub-admin"));
+    let list: Value = admin.get("/admin/api/ladder/procedures").await.json().await.unwrap();
+    assert_eq!(list["sets"][0]["id"], id, "{list}");
+    assert_eq!(list["sets"][0]["stages"].as_array().unwrap().len(), 6);
+    let r = admin.post_json(&format!("/admin/api/ladder/sets/{id}/procedure"), &json!({"action": "extend", "secs": 10})).await;
+    assert_eq!(r.status(), 204);
+}
+
+/// Pause freezes the deadline: a tick well past it moves nothing, and the players see the pause.
+/// Resume starts the clock again where it stopped.
+#[tokio::test]
+async fn organiser_pause_freezes_the_deadline() {
+    let app = TestApp::spawn_identity(|c| c.ladder = Some(ladder_cfg())).await;
+    let (id, _) = ready_set(&app).await;
+    at_strikes(&app, id).await;
+    let now = now_unix();
+    let (d0, _) = deadline(&app, id, now).await;
+    assert_eq!(organiser(&app, id, json!({"action": "pause"})).await.0, 204);
+    let n = move_count(&app, id).await;
+    tick_at(&app, d0 + 300).await;
+    assert_eq!(move_count(&app, id).await, n, "no timeout while paused");
+    let (_, s) = get_state(&app, "sub-1", id, "", None).await;
+    assert_eq!(s["paused"]["by"], "organiser");
+    assert_eq!(organiser(&app, id, json!({"action": "resume"})).await.0, 204);
+    let (_, s) = get_state(&app, "sub-1", id, "", None).await;
+    assert_eq!(s["paused"], Value::Null);
+    let (d1, _) = deadline(&app, id, now_unix()).await;
+    assert!(d1 >= d0, "{d1} >= {d0}");
+    assert_eq!(audited(&app).await.len(), 2);
+}
+
+/// Extend adds to this turn's timer; set_stage ends the stage steps on the organiser's stage;
+/// set_first gives the first strike to the side named; restart_game wipes the game's moves.
+#[tokio::test]
+async fn organiser_set_stage_first_extend_restart() {
+    let app = TestApp::spawn_identity(|c| c.ladder = Some(ladder_cfg())).await;
+    let (id, _) = ready_set(&app).await;
+    let (first, _) = at_strikes(&app, id).await;
+    let now = now_unix();
+    let (d0, _) = deadline(&app, id, now).await;
+    assert_eq!(organiser(&app, id, json!({"action": "extend", "secs": 30})).await.0, 204);
+    let (d1, _) = deadline(&app, id, now).await;
+    assert!(d1 >= d0 + 30, "{d1} >= {d0} + 30");
+
+    let other = if first == 0 { "b" } else { "a" };
+    assert_eq!(organiser(&app, id, json!({"action": "set_first", "side": other})).await.0, 204);
+    let st = loaded(&app, id).await.state().unwrap();
+    assert_eq!(st.first_mover, Some(1 - first));
+
+    assert_eq!(organiser(&app, id, json!({"action": "set_stage", "stage": 31})).await.0, 204);
+    let (_, s) = get_state(&app, "sub-1", id, "", None).await;
+    assert_eq!(s["chosen_stage"], 31);
+    assert_eq!(stage_of(&s, 31)["by"], "organiser");
+
+    assert_eq!(organiser(&app, id, json!({"action": "restart_game"})).await.0, 204);
+    let st = loaded(&app, id).await.state().unwrap();
+    assert_eq!(st.chosen_stage, None);
+    assert!(st.stages.iter().all(|c| !matches!(c.cell, bracket::procedure::StageCell::Struck { .. })));
+
+    // A bad action, a stage outside the pool, a set without a procedure.
+    assert_eq!(organiser(&app, id, json!({"action": "shuffle"})).await.0, 400);
+    let (code, body) = organiser(&app, id, json!({"action": "set_stage", "stage": 9})).await;
+    assert_eq!((code, body["code"].as_str()), (409, Some("not_in_pool")), "{body}");
+    assert_eq!(organiser(&app, id + 1000, json!({"action": "undo"})).await.0, 404);
+    assert_eq!(audited(&app).await.len(), 4, "refusals are not audited");
+}
+
+/// Only an organiser: a player (even one of the set) signed in on the web gets 403.
+#[tokio::test]
+async fn organiser_routes_refuse_players() {
+    let app = TestApp::spawn_identity(|c| c.ladder = Some(ladder_cfg())).await;
+    let (id, _) = ready_set(&app).await;
+    // The game's bearer token is no organiser session.
+    let r = call(&app, "sub-1", Method::POST, &format!("/ladder/api/admin/sets/{id}/procedure"), Some(json!({"action": "undo"}))).await;
+    assert_eq!(r.status().as_u16(), 401);
+    let web = app.web(&TestWeb::player("sub-1"));
+    for path in [format!("/ladder/api/admin/sets/{id}/procedure"), format!("/admin/api/ladder/sets/{id}/procedure")] {
+        let r = web.post_json(&path, &json!({"action": "undo"})).await;
+        assert_eq!(r.status().as_u16(), 403, "{path}");
+    }
+    assert!(audited(&app).await.is_empty());
+}
