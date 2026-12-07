@@ -94,6 +94,47 @@ pub fn resim_kind(r: &ResimOutcome) -> &'static str {
     }
 }
 
+/// Lines one [`throttle`] key may write per [`THROTTLE_WINDOW`].
+const THROTTLE_LINES: u32 = 5;
+const THROTTLE_WINDOW: Duration = Duration::from_secs(60);
+
+static THROTTLED: Mutex<Vec<(&'static str, Throttle)>> = Mutex::new(Vec::new());
+
+struct Throttle {
+    window_start: Instant,
+    written: u32,
+    dropped: u64,
+}
+
+/// Rate-limits a log line anyone can cause (a bad bearer token, a call without one): at most
+/// [`THROTTLE_LINES`] per minute per `key`. `Some(dropped)` means write the line now, with how
+/// many were skipped since the last one written; `None` means skip it.
+pub fn throttle(key: &'static str) -> Option<u64> {
+    throttle_at(key, Instant::now())
+}
+
+fn throttle_at(key: &'static str, now: Instant) -> Option<u64> {
+    let mut all = THROTTLED.lock().unwrap_or_else(|e| e.into_inner());
+    let i = match all.iter().position(|(k, _)| *k == key) {
+        Some(i) => i,
+        None => {
+            all.push((key, Throttle { window_start: now, written: 0, dropped: 0 }));
+            all.len() - 1
+        }
+    };
+    let t = &mut all[i].1;
+    if now.saturating_duration_since(t.window_start) >= THROTTLE_WINDOW {
+        t.window_start = now;
+        t.written = 0;
+    }
+    if t.written >= THROTTLE_LINES {
+        t.dropped += 1;
+        return None;
+    }
+    t.written += 1;
+    Some(std::mem::take(&mut t.dropped))
+}
+
 /// Least time between two summaries of rejected requests.
 const REJECTION_SUMMARY_PERIOD: Duration = Duration::from_secs(60);
 
@@ -232,6 +273,20 @@ impl Journal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Security audit L10: a line anyone can cause is written at most five times a minute, and
+    /// the next one written says how many were skipped.
+    #[test]
+    fn throttled_lines_are_capped_per_minute() {
+        let t0 = Instant::now();
+        for _ in 0..THROTTLE_LINES {
+            assert_eq!(throttle_at("test.throttle", t0), Some(0));
+        }
+        assert_eq!(throttle_at("test.throttle", t0), None);
+        assert_eq!(throttle_at("test.throttle", t0 + Duration::from_secs(1)), None);
+        assert_eq!(throttle_at("test.other", t0), Some(0), "keys are separate");
+        assert_eq!(throttle_at("test.throttle", t0 + THROTTLE_WINDOW), Some(2));
+    }
 
     #[test]
     fn prefixes_are_short() {

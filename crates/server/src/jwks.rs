@@ -131,19 +131,27 @@ impl Jwks {
         audience: &str,
     ) -> Result<IdClaims, TokenError> {
         if jwt.len() > MAX_TOKEN_BYTES {
-            tracing::warn!(len = jwt.len(), "token too long");
+            if let Some(dropped) = crate::logging::throttle("jwks.too_long") {
+                tracing::warn!(len = jwt.len(), dropped, "token too long");
+            }
             return Err(TokenError::Invalid);
         }
         let header = jsonwebtoken::decode_header(jwt).map_err(|e| {
-            tracing::warn!(kind = ?e.kind(), parts = jwt.split('.').count(), len = jwt.len(), "token header unreadable");
+            if let Some(dropped) = crate::logging::throttle("jwks.header") {
+                tracing::warn!(kind = ?e.kind(), parts = jwt.split('.').count(), len = jwt.len(), dropped, "token header unreadable");
+            }
             TokenError::Invalid
         })?;
         let kid = header.kid.clone().ok_or_else(|| {
-            tracing::warn!(alg = ?header.alg, "token has no kid");
+            if let Some(dropped) = crate::logging::throttle("jwks.no_kid") {
+                tracing::warn!(alg = ?header.alg, dropped, "token has no kid");
+            }
             TokenError::Invalid
         })?;
         let key = self.key(cfg, &kid).await.inspect_err(|_| {
-            tracing::warn!(alg = ?header.alg, kid = %kid, "token key not found");
+            if let Some(dropped) = crate::logging::throttle("jwks.unknown_kid") {
+                tracing::warn!(alg = ?header.alg, kid = %crate::logging::clean(&kid, 64), dropped, "token key not found");
+            }
         })?;
         check_token(&key, cfg, jwt, now, audience)
     }
@@ -358,7 +366,9 @@ fn check_token(
     validation.validate_exp = false;
     let data = jsonwebtoken::decode::<Claims>(jwt, &key.key, &validation)
         .map_err(|e| {
-            tracing::warn!(kind = ?e.kind(), audience, "token check failed");
+            if let Some(dropped) = crate::logging::throttle("jwks.check") {
+                tracing::warn!(kind = ?e.kind(), audience, dropped, "token check failed");
+            }
             TokenError::Invalid
         })?;
     let claims = data.claims;
