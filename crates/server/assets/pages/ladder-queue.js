@@ -3,7 +3,7 @@
   const { el, getJson, setNotice, fmtWhen, art, artCredit } = AB;
   const $ = (id) => document.getElementById(id);
   const dash = "–";
-  const STATE = { idle: "Idle", queued: "Searching", matched: "Matched", cooldown: "Cooldown" };
+  const STATE = { idle: "Idle", queued: "Searching", waiting: "Waiting", matched: "Matched", cooldown: "Cooldown" };
 
   async function send(method, path, body) {
     const res = await fetch(path, {
@@ -92,7 +92,7 @@
     proof.classList.toggle("ok", !!me.verified);
     const s = me.queue;
     $("join").hidden = !me.member || s.state !== "idle";
-    $("leave").hidden = s.state !== "queued";
+    $("leave").hidden = s.state !== "queued" && s.state !== "waiting";
     const setLink = $("set-link");
     setLink.hidden = s.state !== "matched";
     if (s.state === "matched") setLink.href = "/ladder/sets/" + encodeURIComponent(s.set_id);

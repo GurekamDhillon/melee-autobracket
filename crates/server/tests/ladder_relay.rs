@@ -33,6 +33,19 @@ fn bc(id: &str, code: &str, uid: &str) -> Broadcast {
     Broadcast { id: id.into(), name: code.into(), broadcaster: Broadcaster { name: code.into(), uid: uid.into() } }
 }
 
+/// The ready check: both clients are seen again, so a fresh pairing becomes an active set.
+async fn activate(app: &TestApp) {
+    let rows: Vec<(i64, i64)> = sqlx::query_as("SELECT a, b FROM ladder_sets WHERE state = 'pending'")
+        .fetch_all(&app.state.db)
+        .await
+        .unwrap();
+    for (a, b) in rows {
+        for acc in [a, b] {
+            ladder::queue::touch(&app.state, acc, now_unix(), false).await.unwrap();
+        }
+    }
+}
+
 async fn paired(app: &TestApp) -> i64 {
     for (sub, code) in [("sub-1", "TEST#001"), ("sub-2", "TEST#002")] {
         let w = app.web(&TestWeb::player(sub));
@@ -40,6 +53,7 @@ async fn paired(app: &TestApp) -> i64 {
         assert_eq!(w.request(reqwest::Method::POST, "/ladder/api/queue", &[]).send().await.unwrap().status(), 204);
     }
     let _ = ladder::queue::pair(&app.state, now_unix()).await.unwrap();
+    activate(app).await;
     let id = sqlx::query_scalar("SELECT id FROM ladder_sets ORDER BY id DESC LIMIT 1")
         .fetch_one(&app.state.db)
         .await

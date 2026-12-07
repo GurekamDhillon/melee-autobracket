@@ -51,6 +51,10 @@ pub struct LadderConfig {
     /// An active set with no new game this long is void (abandoned).
     #[serde(default = "default_idle")]
     pub idle_secs: i64,
+    /// A new pairing waits this long for both players' clients to be seen again (the ready
+    /// check) before it is dropped and both are re-queued.
+    #[serde(default = "default_ready")]
+    pub ready_secs: i64,
     /// How long a player who did not show (not broadcasting while the opponent was) may not
     /// queue: this for the first no-show, doubled for each further one within
     /// `no_show_memory_secs`, at most `no_show_cooldown_max_secs`.
@@ -222,6 +226,9 @@ fn default_no_show() -> i64 {
 fn default_idle() -> i64 {
     1200
 }
+fn default_ready() -> i64 {
+    180
+}
 fn default_cooldown() -> i64 {
     900
 }
@@ -335,6 +342,9 @@ impl LadderConfig {
             if v < 0 {
                 bail!("ladder.*_secs must not be negative");
             }
+        }
+        if self.ready_secs <= 0 {
+            bail!("ladder.ready_secs must be > 0");
         }
         if let Some(v) = &self.viewer {
             match v.source {

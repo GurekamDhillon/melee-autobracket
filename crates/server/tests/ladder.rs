@@ -142,6 +142,19 @@ async fn join(app: &TestApp, sub: &str) -> reqwest::Response {
         .unwrap()
 }
 
+/// The ready check: both clients are seen again, so a fresh pairing becomes an active set.
+async fn activate(app: &TestApp) {
+    let rows: Vec<(i64, i64)> = sqlx::query_as("SELECT a, b FROM ladder_sets WHERE state = 'pending'")
+        .fetch_all(&app.state.db)
+        .await
+        .unwrap();
+    for (a, b) in rows {
+        for acc in [a, b] {
+            ladder::queue::touch(&app.state, acc, now_unix(), false).await.unwrap();
+        }
+    }
+}
+
 /// Two linked players paired into a set; returns (set id, account a, account b).
 async fn paired(app: &TestApp) -> (i64, i64, i64) {
     let a = sign_in(app, "sub-1", "111").await;
@@ -160,6 +173,7 @@ async fn paired(app: &TestApp) -> (i64, i64, i64) {
             .unwrap(),
         _ => panic!("{sets:?}"),
     };
+    activate(app).await;
     (id, a, b)
 }
 
@@ -588,6 +602,10 @@ async fn pairing_waits_for_the_window_to_cover_the_gap() {
     assert!(ladder::queue::pair(&app.state, now + 1000 + 10).await.unwrap().is_empty(), "gap 300 > window 200");
     let sets = ladder::queue::pair(&app.state, now + 1000 + 25).await.unwrap();
     assert_eq!(sets.len(), 1, "window 350 covers 300");
+    // The ready check: sub-1's poll alone leaves the pairing waiting; sub-2's starts the set.
+    let status: Value = app.web(&TestWeb::player("sub-1")).get("/ladder/api/queue").await.json().await.unwrap();
+    assert_eq!(status["state"], "waiting", "{status}");
+    app.web(&TestWeb::player("sub-2")).get("/ladder/api/queue").await;
     let status: Value = app.web(&TestWeb::player("sub-1")).get("/ladder/api/queue").await.json().await.unwrap();
     assert_eq!(status["state"], "matched");
     assert_eq!(status["opponent_code"], "TEST#002");
@@ -1418,6 +1436,9 @@ async fn game_bearer_token_reaches_the_ladder_api() {
         assert_eq!(game_req(&app, Method::POST, "/ladder/api/queue", &bearer(sub)).await.status(), 204);
     }
     ladder::queue::pair(&app.state, now_unix()).await.unwrap();
+    let st: Value = game_req(&app, Method::GET, "/ladder/api/queue", &bearer("sub-1")).await.json().await.unwrap();
+    assert_eq!(st["state"], "waiting", "{st}");
+    game_req(&app, Method::GET, "/ladder/api/queue", &bearer("sub-2")).await;
     let st: Value = game_req(&app, Method::GET, "/ladder/api/queue", &bearer("sub-1")).await.json().await.unwrap();
     assert_eq!(st["state"], "matched", "{st}");
     assert_eq!(st["opponent_code"], "TEST#002");

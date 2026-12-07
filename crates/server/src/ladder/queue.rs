@@ -70,6 +70,16 @@ pub enum Status {
         #[serde(skip_serializing_if = "Option::is_none")]
         event: Option<super::bracket::EventRef>,
     },
+    /// Paired, but the opponent's client has not been seen again yet (it may be finishing an online
+    /// game): the set starts when both are seen, or is dropped at `until` (unix seconds) and both
+    /// are re-queued. `seen` is `[me, opponent]`: whether each client has been seen since pairing.
+    Waiting {
+        set_id: i64,
+        opponent: String,
+        opponent_code: String,
+        until: i64,
+        seen: [bool; 2],
+    },
     Cooldown {
         until: i64,
     },
@@ -130,7 +140,11 @@ pub async fn join(state: &AppState, account: i64, now: i64) -> Result<Result<(),
     if let Some(until) = until {
         return Ok(Err(Refusal::Cooldown { until }));
     }
-    sqlx::query("INSERT OR IGNORE INTO ladder_queue (account_id, joined_at) VALUES (?, ?)")
+    // Joining again is also a sign of life: it clears `away`.
+    sqlx::query(
+        "INSERT INTO ladder_queue (account_id, joined_at) VALUES (?, ?)
+         ON CONFLICT (account_id) DO UPDATE SET away = 0",
+    )
         .bind(account)
         .bind(now)
         .execute(&mut *tx)
@@ -139,17 +153,144 @@ pub async fn join(state: &AppState, account: i64, now: i64) -> Result<Result<(),
     Ok(Ok(()))
 }
 
-pub async fn leave(state: &AppState, account: i64) -> Result<(), sqlx::Error> {
+/// Leaves the queue. A player in a pending pairing drops it: the other player goes back in the
+/// queue (with their original time; `away` unless their client was seen).
+pub async fn leave(state: &AppState, account: i64, now: i64) -> Result<(), sqlx::Error> {
+    let mut tx = begin_write(&state.db).await?;
+    let set: Option<(i64, i64, i64, Option<i64>, Option<i64>, bool, bool)> = sqlx::query_as(
+        "SELECT id, a, b, joined_a, joined_b, seen_a <> 0, seen_b <> 0 FROM ladder_sets
+         WHERE state = 'pending' AND (a = ?1 OR b = ?1) ORDER BY id DESC LIMIT 1",
+    )
+    .bind(account)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some((id, a, b, ja, jb, sa, sb)) = set {
+        sqlx::query("DELETE FROM ladder_sets WHERE id = ? AND state = 'pending'")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        let (other, joined, seen) = if a == account { (b, jb, sb) } else { (a, ja, sa) };
+        requeue(&mut tx, other, joined, !seen, now).await?;
+    }
     sqlx::query("DELETE FROM ladder_queue WHERE account_id = ?")
         .bind(account)
-        .execute(&state.db)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Puts a player back in the queue with their original join time.
+async fn requeue(
+    conn: &mut sqlx::SqliteConnection,
+    account: i64,
+    joined: Option<i64>,
+    away: bool,
+    now: i64,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO ladder_queue (account_id, joined_at, away) VALUES (?, ?, ?)
+         ON CONFLICT (account_id) DO UPDATE SET away = excluded.away",
+    )
+    .bind(account)
+    .bind(joined.unwrap_or(now))
+    .bind(i64::from(away))
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// A player's client was seen (`GET queue` / `GET me`): they are no longer `away`, and their side
+/// of a pending pairing is ready; when both sides are, the set starts (the no-show clock too).
+/// `busy` (the client says it is still in another game) is no sign of life: nothing changes.
+/// Cheap when there is nothing to do: one read, no write transaction.
+pub async fn touch(state: &AppState, account: i64, now: i64, busy: bool) -> Result<(), sqlx::Error> {
+    if busy {
+        return Ok(());
+    }
+    let work: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM ladder_queue WHERE account_id = ?1 AND away <> 0)
+             OR EXISTS (SELECT 1 FROM ladder_sets WHERE state = 'pending' AND (a = ?1 OR b = ?1)
+                        AND ((a = ?1 AND seen_a = 0) OR (b = ?1 AND seen_b = 0)))",
+    )
+    .bind(account)
+    .fetch_one(&state.db)
+    .await?;
+    if !work {
+        return Ok(());
+    }
+    let mut tx = begin_write(&state.db).await?;
+    sqlx::query("UPDATE ladder_queue SET away = 0 WHERE account_id = ? AND away <> 0")
+        .bind(account)
+        .execute(&mut *tx)
+        .await?;
+    // A set past its deadline is left to the tick.
+    let set: Option<(i64, i64)> = sqlx::query_as(
+        "SELECT id, a FROM ladder_sets WHERE state = 'pending' AND (a = ?1 OR b = ?1) AND ready_by > ?2
+         ORDER BY id DESC LIMIT 1",
+    )
+    .bind(account)
+    .bind(now)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some((id, a)) = set {
+        sqlx::query(
+            "UPDATE ladder_sets SET seen_a = seen_a OR ?2, seen_b = seen_b OR NOT ?2 WHERE id = ?1",
+        )
+        .bind(id)
+        .bind(a == account)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "UPDATE ladder_sets SET state = 'active', created_at = ?, last_activity_at = ?, ready_by = NULL
+             WHERE id = ? AND state = 'pending' AND seen_a <> 0 AND seen_b <> 0",
+        )
+        .bind(now)
+        .bind(now)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Drops pending pairings past their deadline: no games exist, so no post, cooldown or strike.
+/// Both players go back in the queue with their original times; the one whose client was not seen
+/// is `away` (not paired again until they poll).
+async fn expire_pending(state: &AppState, now: i64) -> Result<(), sqlx::Error> {
+    let due: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM ladder_sets WHERE state = 'pending' AND ready_by <= ?)",
+    )
+    .bind(now)
+    .fetch_one(&state.db)
+    .await?;
+    if !due {
+        return Ok(());
+    }
+    let mut tx = begin_write(&state.db).await?;
+    let sets: Vec<(i64, i64, i64, Option<i64>, Option<i64>, bool, bool)> = sqlx::query_as(
+        "SELECT id, a, b, joined_a, joined_b, seen_a <> 0, seen_b <> 0 FROM ladder_sets
+         WHERE state = 'pending' AND ready_by <= ?",
+    )
+    .bind(now)
+    .fetch_all(&mut *tx)
+    .await?;
+    for (id, a, b, ja, jb, sa, sb) in sets {
+        sqlx::query("DELETE FROM ladder_sets WHERE id = ?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        requeue(&mut tx, a, ja, !sa, now).await?;
+        requeue(&mut tx, b, jb, !sb, now).await?;
+    }
+    tx.commit().await?;
     Ok(())
 }
 
 async fn active_set(conn: &mut sqlx::SqliteConnection, account: i64) -> Result<Option<i64>, sqlx::Error> {
     sqlx::query_scalar(
-        "SELECT id FROM ladder_sets WHERE state IN ('active', 'disputed') AND (a = ? OR b = ?)
+        "SELECT id FROM ladder_sets WHERE state IN ('pending', 'active', 'disputed') AND (a = ? OR b = ?)
          ORDER BY id DESC LIMIT 1",
     )
     .bind(account)
@@ -222,6 +363,24 @@ pub async fn status(state: &AppState, account: i64, now: i64) -> Result<Status, 
             },
         });
     }
+    // A pairing waiting for the opponent's client (a pending set has no games yet).
+    let pending: Option<(i64, i64, i64, String, String, i64, bool, bool)> = sqlx::query_as(
+        "SELECT id, a, b, code_a, code_b, COALESCE(ready_by, 0), seen_a <> 0, seen_b <> 0 FROM ladder_sets
+         WHERE state = 'pending' AND (a = ?1 OR b = ?1) ORDER BY id DESC LIMIT 1",
+    )
+    .bind(account)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if let Some((id, a, b, code_a, code_b, until, sa, sb)) = pending {
+        let (opp, opp_code, seen) = if a == account { (b, code_b, [sa, sb]) } else { (a, code_a, [sb, sa]) };
+        return Ok(Status::Waiting {
+            set_id: id,
+            opponent: super::display_name(&mut conn, opp).await?,
+            opponent_code: opp_code,
+            until,
+            seen,
+        });
+    }
     let joined: Option<i64> = sqlx::query_scalar("SELECT joined_at FROM ladder_queue WHERE account_id = ?")
         .bind(account)
         .fetch_optional(&mut *conn)
@@ -252,7 +411,7 @@ pub async fn pair(state: &AppState, now: i64) -> Result<Vec<i64>, sqlx::Error> {
     let season = current_season(&mut tx, now).await?;
     let queued: Vec<(i64, i64, String)> = sqlx::query_as(
         "SELECT q.account_id, q.joined_at, l.code FROM ladder_queue q
-         JOIN ladder_links l ON l.account_id = q.account_id ORDER BY q.joined_at, q.account_id",
+         JOIN ladder_links l ON l.account_id = q.account_id WHERE q.away = 0 ORDER BY q.joined_at, q.account_id",
     )
     .fetch_all(&mut *tx)
     .await?;
@@ -285,8 +444,8 @@ pub async fn pair(state: &AppState, now: i64) -> Result<Vec<i64>, sqlx::Error> {
         let (a, b) = (&entries[i], &entries[j]);
         let id: i64 = sqlx::query_scalar(
             "INSERT INTO ladder_sets (season_id, a, b, code_a, code_b, best_of, state,
-                 created_at, last_activity_at)
-             VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?) RETURNING id",
+                 created_at, last_activity_at, ready_by, seen_a, seen_b, joined_a, joined_b)
+             VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, 0, 0, ?, ?) RETURNING id",
         )
         .bind(season)
         .bind(a.0)
@@ -296,6 +455,9 @@ pub async fn pair(state: &AppState, now: i64) -> Result<Vec<i64>, sqlx::Error> {
         .bind(i64::from(cfg.best_of))
         .bind(now)
         .bind(now)
+        .bind(now + cfg.ready_secs)
+        .bind(a.1)
+        .bind(b.1)
         .fetch_one(&mut *tx)
         .await?;
         sqlx::query("DELETE FROM ladder_queue WHERE account_id IN (?, ?)")
@@ -329,6 +491,10 @@ pub async fn tick(state: &AppState, now: i64) -> Result<(), sqlx::Error> {
     }
     super::relay::prune(state, &sets);
     *state.ladder.sets.lock().unwrap_or_else(|e| e.into_inner()) = sets;
+
+    // Pairings whose opponent never came back are dropped first (pending sets have no broadcast,
+    // so none of the active-set bookkeeping above sees them).
+    expire_pending(state, now).await?;
 
     // Bracket sets in play first: their players leave the queue before pairing (bracket.rs).
     {

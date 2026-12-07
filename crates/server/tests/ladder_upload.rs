@@ -83,6 +83,19 @@ async fn call(app: &TestApp, sub: &str, method: Method, path: &str, body: Option
 
 /// Players sub-1 (TEST#001, side a) and sub-2 (TEST#002, side b) linked and paired; codes not
 /// proven yet. Returns the set id.
+/// The ready check: both clients are seen again, so a fresh pairing becomes an active set.
+async fn activate(app: &TestApp) {
+    let rows: Vec<(i64, i64)> = sqlx::query_as("SELECT a, b FROM ladder_sets WHERE state = 'pending'")
+        .fetch_all(&app.state.db)
+        .await
+        .unwrap();
+    for (a, b) in rows {
+        for acc in [a, b] {
+            ladder::queue::touch(&app.state, acc, now_unix(), false).await.unwrap();
+        }
+    }
+}
+
 async fn paired(app: &TestApp) -> i64 {
     let _ = tracing_subscriber::fmt().with_test_writer().with_env_filter("warn").try_init();
     for (sub, code) in [("sub-1", "TEST#001"), ("sub-2", "TEST#002")] {
@@ -92,6 +105,7 @@ async fn paired(app: &TestApp) -> i64 {
         assert_eq!(r.status(), 204, "{}", r.text().await.unwrap());
     }
     ladder::queue::pair(&app.state, now_unix()).await.unwrap();
+    activate(app).await;
     sqlx::query_scalar("SELECT id FROM ladder_sets ORDER BY id DESC LIMIT 1")
         .fetch_one(&app.state.db)
         .await
@@ -252,6 +266,25 @@ async fn keys_register_list_and_revoke() {
     )
     .await;
     assert_eq!(r.json::<Value>().await.unwrap()["code"], "too_many_keys");
+}
+
+/// A pairing still waiting for the opponent's client (pending) has not started: no game is taken.
+#[tokio::test]
+async fn an_upload_for_a_pending_set_is_refused() {
+    let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(ladder_cfg())).await;
+    let set = paired(&app).await;
+    let k1 = SigningKey::from_bytes(&[1; 32]);
+    let id1 = register(&app, "sub-1", &k1).await;
+    sqlx::query("UPDATE ladder_sets SET state = 'pending', seen_a = 0, seen_b = 0, ready_by = ? WHERE id = ?")
+        .bind(now_unix() + 100)
+        .bind(set)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    let out = Up::new("sub-1", &k1, id1, set, 1, game(1, 1).build()).send(&app).await;
+    assert_eq!((out.0, code(&out)), (409, "not_in_set"), "{:?}", out.1);
+    let games: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ladder_games").fetch_one(&app.state.db).await.unwrap();
+    assert_eq!(games, 0);
 }
 
 /// Every refusal, each with its code; nothing is recorded for any of them.

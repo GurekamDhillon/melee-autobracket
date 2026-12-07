@@ -162,6 +162,23 @@ account's Spectator ID. Its **Spectate Remote Control** feature (Launcher settin
   `no_show_cooldown_secs` (15 minutes), doubled for each further no-show within
   `no_show_memory_secs` (30 days), at most `no_show_cooldown_max_secs` (7 days). A set with no new game for `idle_secs` is void (abandoned). Void
   sets are not rated.
+- **Ready check.** The game client keeps the queue searching while its player plays other online
+  games, and does not poll the site during an online fight, so a pairing does not start at once.
+  A new pairing is `pending` (no games, no broadcast, not on any page) with a deadline
+  `ready_by = now + ready_secs` (default 180) until **both** players' clients have been seen
+  again. Being seen is reading the status: `GET /ladder/api/queue` or `GET /ladder/api/me` (the
+  web queue page and stock-Slippi players poll these, so they are seen at once). A player's
+  poll marks their side seen; when both are, the set becomes `active`, `created_at` is reset to
+  that moment and `no_show_secs` counts from there. Meanwhile the status is
+  `{"state":"waiting","set_id":N,"opponent":"..","opponent_code":"..","until":<ready_by>,"seen":[me,opponent]}`.
+  A client that is still in another game polls with `?busy=1`: the answer is the same but the
+  poll is not presence (it neither marks the side seen nor clears `away`). At the deadline the
+  pending set is deleted (no post, no cooldown, no strike) and both players go back in the queue
+  with their original join times; the one who was not seen is `away` and is not paired until
+  their client polls again (or they join again), the other is not. Leaving the queue during a
+  pending pairing drops it the same way and re-queues the other player. A player in a pending
+  pairing cannot join or change their linked code; uploads and broadcasts are not accepted for
+  a pending set.
 - **Client field.** Each game records what the file shows about its client. Broadcast copies
   are written by the watching Launcher, which writes the metadata, so this is usually
   `slippi-stream (gecko <hash>)`. Our engine's own exports carry a marker (`gd-rust`). Hero's
@@ -393,6 +410,7 @@ one_sided = "wait"                       # accept | wait | reject
 one_sided_wait_secs = 300
 no_show_secs = 600
 idle_secs = 1200
+ready_secs = 180                         # a new pairing waits this long for both clients (ready check)
 no_show_cooldown_secs = 900              # doubled per repeat within no_show_memory_secs
 no_show_cooldown_max_secs = 604800
 no_show_memory_secs = 2592000

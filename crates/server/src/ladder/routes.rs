@@ -2,7 +2,7 @@
 //! routes (link a code, queue), and the organiser's (resolve a disputed set, new season).
 //! Every route answers 404 when `[ladder]` is not configured.
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -203,7 +203,7 @@ async fn leaderboard(
             .bind(season)
             .fetch_one(&mut *conn)
             .await?;
-    let queued: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ladder_queue")
+    let queued: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ladder_queue WHERE away = 0")
         .fetch_one(&mut *conn)
         .await?;
     type Latest = (i64, i64, i64, i64, i64, Option<i64>, Option<String>, Option<String>);
@@ -375,7 +375,7 @@ async fn player(
     }
     let sets: Vec<(i64, i64, i64, String, i64, i64, Option<i64>, Option<String>, Option<i64>)> = sqlx::query_as(
         "SELECT id, a, b, state, wins_a, wins_b, winner, reason, ended_at FROM ladder_sets
-         WHERE (a = ? OR b = ?) AND event_id IS NULL ORDER BY id DESC LIMIT 20",
+         WHERE (a = ? OR b = ?) AND event_id IS NULL AND state <> 'pending' ORDER BY id DESC LIMIT 20",
     )
     .bind(id)
     .bind(id)
@@ -541,7 +541,7 @@ async fn set(
     let row: Option<(i64, i64, String, i64, i64, i64, Option<i64>, Option<String>, i64, Option<i64>)> =
         sqlx::query_as(
             "SELECT a, b, state, best_of, wins_a, wins_b, winner, reason, created_at, ended_at
-             FROM ladder_sets WHERE id = ?",
+             FROM ladder_sets WHERE id = ? AND state <> 'pending'",
         )
         .bind(id)
         .fetch_optional(&mut *conn)
@@ -607,7 +607,11 @@ async fn set(
 
 /// `GET /ladder/api/me`: membership, the linked code and the queue status. Signed out it is
 /// `{"account_id": null}` (200, not 401: every page asks, and a signed-out visitor is no error).
-async fn me(State(state): State<AppState>, user: Result<LadderUser, ApiError>) -> Result<Response, ApiError> {
+async fn me(
+    State(state): State<AppState>,
+    Query(presence): Query<Presence>,
+    user: Result<LadderUser, ApiError>,
+) -> Result<Response, ApiError> {
     let cfg = cfg(&state)?;
     let Ok(LadderUser(user)) = user else {
         return Ok(per_viewer(Json(json!({ "account_id": null })), false));
@@ -634,7 +638,9 @@ async fn me(State(state): State<AppState>, user: Result<LadderUser, ApiError>) -
         .and_then(|(id, hash)| crate::accounts::avatar_url(&id?, hash.as_deref()))
         .map(|u| format!("{u}?size=64"));
     drop(conn);
-    let status = queue::status(&state, user.account_id, now_unix()).await?;
+    let now = now_unix();
+    queue::touch(&state, user.account_id, now, presence.busy()).await?;
+    let status = queue::status(&state, user.account_id, now).await?;
     let body = Json(json!({
         "account_id": user.account_id,
         "name": name,
@@ -689,7 +695,7 @@ async fn link(
         None => {}
     }
     let in_set: Option<i64> = sqlx::query_scalar(
-        "SELECT id FROM ladder_sets WHERE state IN ('active', 'disputed') AND (a = ? OR b = ?)",
+        "SELECT id FROM ladder_sets WHERE state IN ('pending', 'active', 'disputed') AND (a = ? OR b = ?)",
     )
     .bind(user.account_id)
     .bind(user.account_id)
@@ -721,9 +727,29 @@ async fn link(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn queue_status(State(state): State<AppState>, LadderUser(user): LadderUser) -> Result<Response, ApiError> {
+/// `?busy=1` on `GET queue` / `GET me`: the game client is still in another game, so this poll is
+/// no sign that it is ready for a pending pairing ([`queue::touch`]).
+#[derive(Deserialize, Default)]
+struct Presence {
+    #[serde(default)]
+    busy: Option<u8>,
+}
+
+impl Presence {
+    fn busy(&self) -> bool {
+        self.busy.is_some_and(|b| b != 0)
+    }
+}
+
+async fn queue_status(
+    State(state): State<AppState>,
+    Query(presence): Query<Presence>,
+    LadderUser(user): LadderUser,
+) -> Result<Response, ApiError> {
     cfg(&state)?;
-    Ok(per_viewer(Json(queue::status(&state, user.account_id, now_unix()).await?), true))
+    let now = now_unix();
+    queue::touch(&state, user.account_id, now, presence.busy()).await?;
+    Ok(per_viewer(Json(queue::status(&state, user.account_id, now).await?), true))
 }
 
 /// `POST /ladder/api/queue`: join. Refusals carry a `code`: `not_member`, `no_code`, `in_set` (with
@@ -752,7 +778,7 @@ async fn join(State(state): State<AppState>, LadderUser(user): LadderUser) -> Re
 /// `DELETE /ladder/api/queue`: leave.
 async fn leave(State(state): State<AppState>, LadderUser(user): LadderUser) -> Result<StatusCode, ApiError> {
     cfg(&state)?;
-    queue::leave(&state, user.account_id).await?;
+    queue::leave(&state, user.account_id, now_unix()).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -799,6 +825,7 @@ pub(crate) async fn resolve_set(
     match st.map(|s| s.0).as_deref() {
         None => return Err(ApiError::new(StatusCode::NOT_FOUND, "no such set")),
         Some("done") | Some("void") => return Err(ApiError::new(StatusCode::CONFLICT, "the set is over")),
+        Some("pending") => return Err(ApiError::new(StatusCode::CONFLICT, "the set has not started")),
         _ => {}
     }
     match outcome {
