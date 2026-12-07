@@ -514,6 +514,7 @@ and no page's HTML carries the URL (it reaches the page through this route).
 | `summary` | `EventSummary` | |
 | `ruleset` | `Ruleset` | the event's rules |
 | `tags` | [string] | entrants' tags in seed order; an entrant id is an index into this list |
+| `accounts` | [integer or null] | the web account each entrant (by seed, as `tags`) belongs to: the account that owns its player; null for a player no account owns, or an anonymised account. Servers before it leave it out, read as `[]` |
 | `bracket` | `Bracket` or null | null until the event starts |
 | `scores` | [[set id, [wins slot 0, wins slot 1]]] | one entry per set that has become ready (is being played or is decided) |
 | `decided_by` | [[set id, how]] | sets decided other than by played games: `"award"`, `"dq"` or `"double-dq"`; their scores count only the games played before |
@@ -546,6 +547,7 @@ and no page's HTML carries the URL (it reaches the page through this route).
     "allowed_gecko": []
   },
   "tags": ["Maple", "Arbour"],
+  "accounts": [7, null],
   "bracket": {
     "format": "SingleElim",
     "entrants": 2,
@@ -777,7 +779,7 @@ strictly higher, so equal ranks share a place (single elimination gives 1, 2, 3,
 | Field | Type | |
 |---|---|---|
 | `summary` | `EventSummary` | `state` is always `"complete"` |
-| `placings` | [`Placing`] | one per entrant: `place` (1-based) and `tag` |
+| `placings` | [`Placing`] | one per entrant: `place` (1-based), `tag` and `account_id` (the account that owns the player, as `EventView` `accounts`; null for none; servers before it leave it out) |
 
 <!-- checked: EventResult -->
 ```json
@@ -792,10 +794,10 @@ strictly higher, so equal ranks share a place (single elimination gives 1, 2, 3,
     "created_at": 1763200000
   },
   "placings": [
-    {"place": 1, "tag": "Maple"},
-    {"place": 2, "tag": "Arbour"},
-    {"place": 3, "tag": "Zest"},
-    {"place": 3, "tag": "Cody"}
+    {"place": 1, "tag": "Maple", "account_id": 7},
+    {"place": 2, "tag": "Arbour", "account_id": null},
+    {"place": 3, "tag": "Zest", "account_id": null},
+    {"place": 3, "tag": "Cody", "account_id": null}
   ]
 }
 ```
