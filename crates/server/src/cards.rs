@@ -494,10 +494,54 @@ pub fn render(c: &Card, art: &crate::art::ArtConfig) -> Result<Vec<u8>, String> 
 
 // ---- the route ----------------------------------------------------------------------------
 
-/// Rendered faces by digest: at most [`CACHE_CAP`], all dropped when full (a face renders in a
-/// few milliseconds).
-static CACHE: LazyLock<Mutex<HashMap<String, Arc<Vec<u8>>>>> = LazyLock::new(Default::default);
+/// Rendered faces by digest, at most [`CACHE_CAP`]; when full the least recently used goes.
+static CACHE: LazyLock<Mutex<Lru>> = LazyLock::new(Default::default);
 const CACHE_CAP: usize = 512;
+/// Renders running at once (security audit L3).
+const MAX_RENDERS: usize = 2;
+
+/// A small least-recently-used map: each entry keeps the tick of its last use.
+#[derive(Default)]
+struct Lru {
+    map: HashMap<String, (Arc<Vec<u8>>, u64)>,
+    tick: u64,
+}
+
+impl Lru {
+    fn get(&mut self, key: &str) -> Option<Arc<Vec<u8>>> {
+        self.tick += 1;
+        let tick = self.tick;
+        self.map.get_mut(key).map(|e| {
+            e.1 = tick;
+            e.0.clone()
+        })
+    }
+
+    fn insert(&mut self, key: String, value: Arc<Vec<u8>>, cap: usize) {
+        self.tick += 1;
+        if !self.map.contains_key(&key) && self.map.len() >= cap {
+            if let Some(old) = self.map.iter().min_by_key(|(_, e)| e.1).map(|(k, _)| k.clone()) {
+                self.map.remove(&old);
+            }
+        }
+        self.map.insert(key, (value, self.tick));
+    }
+}
+
+/// One render per face at a time: later requests for it wait and read the cache.
+static INFLIGHT: LazyLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = LazyLock::new(Default::default);
+
+/// Takes a face's entry out of [`INFLIGHT`] when its holder is done (or dropped).
+struct Leave<'a>(&'a str, &'a Arc<tokio::sync::Mutex<()>>);
+
+impl Drop for Leave<'_> {
+    fn drop(&mut self) {
+        let mut m = INFLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+        if m.get(self.0).is_some_and(|l| Arc::ptr_eq(l, self.1)) {
+            m.remove(self.0);
+        }
+    }
+}
 
 /// `GET /cards/{account}/{season}.png`: the card's face. 404 without a ladder, without an art
 /// pack (never a card with a hole in it), for a player with no card that season, or an
@@ -535,29 +579,54 @@ pub async fn face(
         return Ok((StatusCode::NOT_MODIFIED, head).into_response());
     }
     let key = tag.clone();
-    let cached = CACHE.lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned();
+    let cached = CACHE.lock().unwrap_or_else(|e| e.into_inner()).get(&key);
     let png = match cached {
         Some(p) => p,
-        None => {
-            let png = tokio::task::spawn_blocking(move || render(&c, &art))
-                .await
-                .map_err(ApiError::internal)?
-                .map_err(ApiError::internal)?;
-            let png = Arc::new(png);
-            let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-            if cache.len() >= CACHE_CAP {
-                cache.clear();
-            }
-            cache.insert(key, png.clone());
-            png
-        }
+        None => rendered(key, c, art).await?,
     };
     Ok((head, [(header::CONTENT_TYPE, "image/png".to_owned())], (*png).clone()).into_response())
+}
+
+/// Renders a face once (single flight per face, [`MAX_RENDERS`] at once) and caches it.
+async fn rendered(key: String, c: Card, art: crate::art::ArtConfig) -> Result<Arc<Vec<u8>>, ApiError> {
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(MAX_RENDERS);
+    let lock = INFLIGHT.lock().unwrap_or_else(|e| e.into_inner()).entry(key.clone()).or_default().clone();
+    let _leave = Leave(&key, &lock);
+    let _one = lock.lock().await;
+    // Whoever held the lock before may have rendered it.
+    let cached = CACHE.lock().unwrap_or_else(|e| e.into_inner()).get(&key);
+    if let Some(p) = cached {
+        return Ok(p);
+    }
+    let _slot = SLOTS.acquire().await.map_err(ApiError::internal)?;
+    let png = tokio::task::spawn_blocking(move || render(&c, &art))
+        .await
+        .map_err(ApiError::internal)?
+        .map_err(ApiError::internal)?;
+    let png = Arc::new(png);
+    CACHE.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone(), png.clone(), CACHE_CAP);
+    Ok(png)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Security audit L3: a full cache drops its least recently used face, not everything.
+    #[test]
+    fn the_face_cache_evicts_the_least_recently_used() {
+        let mut lru = Lru::default();
+        let v = |n: u8| Arc::new(vec![n]);
+        lru.insert("a".into(), v(1), 2);
+        lru.insert("b".into(), v(2), 2);
+        assert!(lru.get("a").is_some());
+        lru.insert("c".into(), v(3), 2);
+        assert!(lru.get("b").is_none(), "b was least recently used");
+        assert_eq!(lru.get("a").as_deref(), Some(&vec![1]));
+        assert_eq!(lru.get("c").as_deref(), Some(&vec![3]));
+        lru.insert("c".into(), v(4), 2);
+        assert_eq!(lru.map.len(), 2);
+    }
 
     #[test]
     fn frames_and_rarities_follow_the_rank_and_the_foil() {
