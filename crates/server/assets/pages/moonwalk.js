@@ -64,6 +64,19 @@
     return img;
   }
 
+  // A stage's picture (`kind` "card" or "full", by external stage id): the single-file build's
+  // (keyed `stage/<id>`), else the server's pack (`AB.stageArt`); null without one.
+  function stageArt(id, kind) {
+    if (!ART) return AB.stageArt ? AB.stageArt(id, kind, "mw-stage") : null;
+    const a = ART["stage/" + Number(id)];
+    const url = a && a[kind === "full" ? kind : "card"];
+    if (typeof url !== "string" || !/^data:image\/(png|webp|jpeg);base64,/.test(url)) return null;
+    const img = el("img", "mw-stage");
+    img.alt = "";
+    img.src = url;
+    return img;
+  }
+
   // Melee's names, from site.js (one table for the site).
   const { charName, stageName } = AB;
   const num = (n) => Number(n).toLocaleString("en-US");
@@ -1827,7 +1840,7 @@
     let faces;
     try {
       reveal.vm = CARDS.model(view.data.summary, view.year, charName, stageName);
-      reveal.pics = await CARDS.pictures(reveal.vm, cardArt);
+      reveal.pics = await CARDS.pictures(reveal.vm, cardArt, stageArt);
       reveal.covers = {};
       reveal.drawing = {};
       reveal.style = "a";
@@ -1998,7 +2011,7 @@
       reveal.covers = {};
       reveal.drawing = {};
       reveal.style = "a";
-      reveal.pics = await CARDS.pictures(reveal.vm, cardArt);
+      reveal.pics = await CARDS.pictures(reveal.vm, cardArt, stageArt);
       if (gen !== reveal.gen) return;
       reveal.hand = await CARDS.faces(reveal.vm, reveal.pics);
       if (gen !== reveal.gen) return;

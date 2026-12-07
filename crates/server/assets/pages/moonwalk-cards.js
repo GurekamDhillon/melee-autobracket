@@ -78,7 +78,7 @@ const MoonwalkCards = (function () {
       months,
       busiest: bm ? { label: monthOf(bm.month), games: num(bm.games) } : null,
       streak: st ? { wins: num(st.wins), date: dateOf(st.from) } : null,
-      longest: lg ? { clock: clockOf(lg.seconds), stage: stageName(lg.stage), date: dateOf(lg.startAt), id: lg.character, costume: lg.costume || 0 } : null,
+      longest: lg ? { clock: clockOf(lg.seconds), stage: stageName(lg.stage), stageId: lg.stage, date: dateOf(lg.startAt), id: lg.character, costume: lg.costume || 0 } : null,
     };
   }
 
@@ -145,20 +145,34 @@ const MoonwalkCards = (function () {
 
   // The cards' pictures for `vm`: `artImg(id, costume, kind)` is the page's (an image or null).
   // `css` is null for Sheik (upside down in the pack); a card without either falls back to type.
-  async function pictures(vm, artImg) {
+  // `stageImg(id, kind)` ("card" or "full"), when given, is the page's stage picture: the top
+  // stage's and the longest game's (null without one: the card keeps the stage's name as type).
+  async function pictures(vm, artImg, stageImg) {
+    const stage = async (id) => {
+      if (!stageImg || id === undefined || id === null) return { card: null, full: null };
+      const [card, full] = await Promise.all([dataUrl(stageImg(id, "card")), dataUrl(stageImg(id, "full"))]);
+      return { card, full };
+    };
     const one = async (id, costume) => {
       const [css, stock] = await Promise.all([id === SHEIK ? null : dataUrl(artImg(id, costume, "css")), dataUrl(artImg(id, costume, "stock"))]);
       return { css, stock };
     };
-    const [chars, longest] = await Promise.all([
+    const [chars, longest, topStage, longestStage] = await Promise.all([
       Promise.all(vm.chars.map((c) => one(c.id, c.costume))),
       vm.longest ? one(vm.longest.id, vm.longest.costume) : { css: null, stock: null },
+      stage(vm.stages[0] && vm.stages[0].id),
+      stage(vm.longest && vm.longest.stageId),
     ]);
-    return { chars, longest };
+    return { chars, longest, stages: { top: topStage, longest: longestStage } };
   }
-  const anyArt = (html) => html.includes("<img");
+  // The credit names the character art's source: a card with stage pictures alone needs none.
+  const anyArt = (html) => /<img(?![^>]*\bmwc-stage\b)/.test(html);
   const credit = (html) => (anyArt(html) ? '<span class="mwc-credit">' + esc(CREDIT) + "</span>" : "");
   const img = (src, cls) => '<img class="' + cls + '" src="' + src + '" alt=""/>';
+  // The stage pictures of `p` (none when the page has no stage art).
+  const stagePic = (p, which) => (p && p.stages && p.stages[which]) || { card: null, full: null };
+  // A stage picture behind a card's stage text: `cls` names the style's treatment.
+  const stageBg = (src, cls) => (src ? img(src, "mwc-stage " + cls) : "");
 
   // ---- the four covers (1080 × 1350) ----------------------------------------------------------
 
@@ -176,9 +190,9 @@ const MoonwalkCards = (function () {
     const nameF = fitLines(name, 124, room, { ls: -0.01, min: 44, two: 84, twoMax: 104 });
     const st = vm.stages[0], sk = vm.streak, lg = vm.longest;
     const emW = (t) => widthOf(t, 18, { weight: 500, family: MONO }) + 14;
-    const cell = (label, value, em, w) => {
+    const cell = (label, value, em, w, bg) => {
       const s = fit(value, 44, w - (em ? emW(em) : 0) - 4, { min: 22 });
-      return "<div><small>" + label + "</small><strong" + px(s) + ">" + esc(value) + (em ? "<em>" + esc(em) + "</em>" : "") + "</strong></div>";
+      return "<div" + (bg ? ' class="ca-stage"' : "") + ">" + (bg || "") + "<small>" + label + "</small><strong" + px(s) + ">" + esc(value) + (em ? "<em>" + esc(em) + "</em>" : "") + "</strong></div>";
     };
     const html = '<div class="mwc ca"><div class="ca-bg"></div><div class="ca-dots"></div>' +
       '<header class="ca-strip"><span>MELEE.RS</span><i></i><span>' + esc(yearUp(vm)) + "</span></header>" +
@@ -193,7 +207,7 @@ const MoonwalkCards = (function () {
       '<div class="ca-band"><p class="ca-name"' + px(fit(vm.code, 152, 700, { ls: -0.01, min: 60 })) + ">" + esc(vm.code) + "</p>" +
       '<div class="ca-code"><div class="bars"></div><span><b>' + esc(vm.year === "All time" ? "–" : vm.year) + "</b><b>" + esc(vm.games) + "</b></span></div>" +
       '<div class="ca-cells">' +
-      cell("TOP STAGE", st ? st.name : "–", st ? st.games + " · " + st.rate : "", 393) +
+      cell("TOP STAGE", st ? st.name : "–", st ? st.games + " · " + st.rate : "", 393, stageBg(stagePic(p, "top").card, "ca-sp")) +
       cell("BEST STREAK", sk ? sk.wins : "0", sk ? sk.date : "", 181) +
       cell("LONGEST GAME", lg ? lg.clock : "–", lg ? lg.stage : "", 358) +
       "</div></div>" + '<div class="ca-gloss"></div><div class="grain"></div>';
@@ -223,8 +237,14 @@ const MoonwalkCards = (function () {
         "<b" + px(fit(x.name.toUpperCase(), 54, 500, { min: 26 })) + ">" + esc(x.name.toUpperCase()) + "</b>" +
         '<span class="g"' + px(fit(x.games, 54, 132, { min: 26 })) + ">" + esc(x.games) + '</span><span class="r">' + esc(x.rate) + "</span></div>";
     });
+    const topSrc = stagePic(p, "top").card;
     const stageRow = (i) => {
       const s = vm.stages[i];
+      if (i === 0 && s && topSrc) {
+        const gw = widthOf(s.games, 32, {});
+        return '<div class="cb-sr cb-sr1">' + stageBg(topSrc, "cb-sp") + '<span class="n">1</span><b' + px(fit(s.name, 32, 454 - 20 - 28 - 62 - 34 - gw, { min: 16 })) + ">" + esc(s.name) + "</b>" +
+          '<span class="g">' + esc(s.games) + '</span><span class="r">' + esc(s.rate) + "</span></div>";
+      }
       if (!s) return '<div class="cb-sr none"><span class="n">' + (i + 1) + "</span><b>–</b><span class=\"g\">–</span><span class=\"r\">–</span></div>";
       const gw = widthOf(s.games, 32, {});
       return '<div class="cb-sr"><span class="n">' + (i + 1) + "</span><b" + px(fit(s.name, 32, 454 - 20 - 28 - 62 - 34 - gw, { min: 16 })) + ">" + esc(s.name) + "</b>" +
@@ -254,7 +274,7 @@ const MoonwalkCards = (function () {
     const pos = pc.css ? "--hx:160px;--hy:262px;--hh:1000px" : "--hx:250px;--hy:360px;--hh:580px";
     const art = src ? '<div class="cc-art" style="' + pos + '"><div class="plate-o"><div class="ht">' + img(src, "") + '<i></i></div></div>' +
       img(src, "cc-duo") + '<div class="plate-k"><div class="ht">' + img(src, "") + "<i></i></div></div></div>" : "";
-    const side = (label, f, em) => "<div><small>" + label + "</small><strong" + px(f.size) + ">" + lines(f) + "</strong>" +
+    const side = (label, f, em, bg) => "<div" + (bg ? ' class="cc-stage"' : "") + ">" + (bg || "") + "<small>" + label + "</small><strong" + px(f.size) + ">" + lines(f) + "</strong>" +
       (em ? "<em" + px(fit(em, 20, 236, { weight: 500, family: MONO, min: 12 })) + ">" + esc(em) + "</em>" : "") + "</div>";
     const two = (t, cap) => fitLines(String(t).toUpperCase(), 48, 236, { min: 22, two: 40, twoMax: cap || 44 });
     const st = vm.stages[0], sk = vm.streak, lg = vm.longest;
@@ -279,7 +299,7 @@ const MoonwalkCards = (function () {
       '<p class="cc-vert cc-yr"' + px(fit(yearUp(vm), 140, 420, { min: 50 })) + ">" + esc(yearUp(vm)) + "</p>" +
       '<div class="cc-side cc-l">' +
       side("TOP CHARACTER", cName, c ? c.games + " · " + c.rate : "") +
-      side("TOP STAGE", sName, st ? st.games + " · " + st.rate : "") + "</div>" +
+      side("TOP STAGE", sName, st ? st.games + " · " + st.rate : "", stageBg(stagePic(p, "top").card, "cc-sp")) + "</div>" +
       '<div class="cc-side cc-r">' + side("BEST STREAK", { size: 48, lines: [sk ? sk.wins : "0"] }, sk ? sk.date : "") +
       side("LONGEST GAME", { size: 48, lines: [lg ? lg.clock : "–"] }, lg ? lg.stage : "") + "</div>" +
       '<div class="cc-dates"><div class="cc-col">' + ms.slice(0, half).map(month).join("") + '</div><div class="cc-col">' + ms.slice(half).map(month).join("") + "</div>" +
@@ -303,7 +323,7 @@ const MoonwalkCards = (function () {
     const footW = widthOf(footLine, 20, { weight: 500, family: MONO, ls: 0.12 }) + 26 + widthOf("RECORD", 18, { weight: 500, family: MONO, ls: 0.12 }) + 14 + 24;
     const st = vm.stages[0], sk = vm.streak, lg = vm.longest, bm = vm.busiest;
     // the label, the value, and the value's note on a line of its own (cut with an ellipsis)
-    const cell = (label, v, em, acc) => "<div" + (acc ? ' class="acc"' : "") + "><p>" + label + "</p><strong" + px(fit(v, 44, 324, { min: 22 })) + ">" + esc(v) + "</strong>" +
+    const cell = (label, v, em, acc, bg) => "<div" + (acc ? ' class="acc"' : bg ? ' class="cd-stage"' : "") + ">" + (bg || "") + "<p>" + label + "</p><strong" + px(fit(v, 44, 324, { min: 22 })) + ">" + esc(v) + "</strong>" +
       "<em>" + (em ? esc(em) : "") + "</em></div>";
     const sparks = [[52, 150, 64], [962, 96, 84], [990, 1000, 56], [30, 1120, 72]]
       .map(([x, y, z]) => '<i class="cd-spark" style="--x:' + x + "px;--y:" + y + "px;--z:" + z + 'px"></i>').join("");
@@ -313,7 +333,7 @@ const MoonwalkCards = (function () {
       '<div class="tcx-type"><span>' + (pc.stock ? img(pc.stock, "") : "") + "<span" + px(fit(name, 32, 700 - typeW, { weight: 600, family: SANS, min: 18 })) + ">" + esc(name) + "</span></span>" +
       '<span class="num">' + esc(typeNum) + "</span></div>" +
       '<div class="tcx-panel">' + cell("WIN RATE", vm.rate, "", true) + cell("HOURS", vm.hours, "") +
-      cell("TOP STAGE", st ? st.name : "–", st ? st.games + " · " + st.rate : "") + cell("BEST STREAK", sk ? sk.wins : "0", sk ? sk.date : "") +
+      cell("TOP STAGE", st ? st.name : "–", st ? st.games + " · " + st.rate : "", false, stageBg(stagePic(p, "top").card, "cd-sp")) + cell("BEST STREAK", sk ? sk.wins : "0", sk ? sk.date : "") +
       cell("LONGEST GAME", lg ? lg.clock : "–", lg ? lg.stage : "") + cell("BUSIEST MONTH", bm ? bm.label : "–", bm ? bm.games : "") + "</div>" +
       '<div class="tcx-foot"><b' + px(fit(vm.record, 104, 728 - footW - 30, { italic: true, min: 36 })) + ">" + esc(vm.record) + "<small>RECORD</small></b>" +
       "<span><i></i>" + esc(footLine) + "</span></div></div></div></div>" + sparks +
@@ -345,8 +365,14 @@ const MoonwalkCards = (function () {
     return face(vm, "TOP CHARACTER", "No. " + (i + 1), '<div class="hl-win">' + art + "</div>",
       '<div class="hl-name"' + px(n.size) + ">" + lines(n) + "</div>" + cells([["GAMES", c.games], ["WIN RATE", c.rate, true], ["RECORD", c.record]]));
   }
-  function highlightStage(vm) {
-    const s = vm.stages[0];
+  function highlightStage(vm, p) {
+    const s = vm.stages[0], src = stagePic(p, "top").card;
+    if (src) {
+      // the picture fills the window; the name under it, as a character's card has it
+      const n = fitLines(s.name.toUpperCase(), 110, 700, { ls: -0.01, min: 46, two: 76, twoMax: 84 });
+      return face(vm, "TOP STAGE", "No. 1", '<div class="hl-win cool hl-stagewin">' + img(src, "mwc-stage hl-sp") + "</div>",
+        '<div class="hl-name"' + px(n.size) + ">" + lines(n) + "</div>" + cells([["GAMES", s.games], ["WIN RATE", s.rate, true], ["RECORD", s.record]]), true);
+    }
     return face(vm, "TOP STAGE", "No. 1", '<div class="hl-win cool">' + big(s.name, "", 220) + "</div>",
       cells([["GAMES", s.games], ["WIN RATE", s.rate, true], ["RECORD", s.record]]), true);
   }
@@ -360,7 +386,9 @@ const MoonwalkCards = (function () {
     const lg = vm.longest;
     const icon = p.longest.stock ? img(p.longest.stock, "hl-icon") : "";
     const n = fitLines(lg.stage.toUpperCase(), 110, 700, { ls: -0.01, min: 46, two: 76, twoMax: 84 });
-    return face(vm, "LONGEST GAME", "", '<div class="hl-win cool">' + big(lg.clock, lg.date, 360) + icon + "</div>",
+    // the stage's picture, dimmed, behind the clock
+    const bg = stageBg(stagePic(p, "longest").card, "hl-sp dim");
+    return face(vm, "LONGEST GAME", "", '<div class="hl-win cool">' + bg + big(lg.clock, lg.date, 360) + icon + "</div>",
       '<div class="hl-name"' + px(n.size) + ">" + lines(n) + "</div>", true);
   }
 
@@ -369,7 +397,7 @@ const MoonwalkCards = (function () {
   function highlights(vm, p) {
     const out = [];
     for (let i = 0; i < Math.min(3, vm.chars.length); i++) out.push({ kind: "char", html: highlightChar(vm, p, i) });
-    if (vm.stages.length) out.push({ kind: "stage", html: highlightStage(vm) });
+    if (vm.stages.length) out.push({ kind: "stage", html: highlightStage(vm, p) });
     if (vm.streak) out.push({ kind: "streak", html: highlightStreak(vm) });
     if (vm.longest) out.push({ kind: "longest", html: highlightLongest(vm, p) });
     return out;

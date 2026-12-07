@@ -6,6 +6,11 @@
 //! With a pack, the ladder's pages and overlays carry the manifest in a JSON data block
 //! (`#ab-art`, read by `site.js`), their policy's `img-src` gains `'self'`, and `/art/…` serves
 //! the pictures.
+//!
+//! Stage pictures ride along: `<root>/stages/<external stage id>/card.webp` (the card crop) and
+//! `full.webp` (the wide render), or the same beside the pack (`<dir>/stages/…`, when `dir` is the
+//! pack's parent). The manifest block lists the stages that have a `card.webp` (`"stages":[…]`);
+//! no folder, no list, and the cards keep the stage's name as type.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -35,6 +40,29 @@ impl ArtConfig {
         }
         self.dir.clone()
     }
+
+    /// The folder of the stage pictures: `<root>/stages`, else `<dir>/stages`, if either is one.
+    pub fn stages(&self) -> Option<PathBuf> {
+        [self.root().join("stages"), self.dir.join("stages")].into_iter().find(|d| d.is_dir())
+    }
+}
+
+/// The external stage ids (Game Start's, as `site.js`'s `STAGES`) that have a card picture.
+fn stage_ids(dir: Option<&Path>) -> Vec<u32> {
+    let Some(dir) = dir else { return Vec::new() };
+    let mut ids: Vec<u32> = std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.filter_map(Result::ok)
+                .filter_map(|e| {
+                    let name = e.file_name().into_string().ok()?;
+                    let id = name.parse::<u32>().ok().filter(|_| name.len() <= 3 && name.bytes().all(|b| b.is_ascii_digit()))?;
+                    e.path().join("card.webp").is_file().then_some(id)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    ids.sort_unstable();
+    ids
 }
 
 /// Where the art's credit links (the spec's approved credit). It rides in the manifest block, so
@@ -77,13 +105,14 @@ struct Char {
     costumes: Vec<u8>,
 }
 
-/// The manifest of the pack at `root` as JSON (`{"version":1,"chars":{"<id>":{"costumes":[…]}},
-/// "credit_url":"…","v":"<pack version>"}`),
+/// The manifest of the pack at `art` as JSON (`{"version":1,"chars":{"<id>":{"costumes":[…]}},
+/// "stages":[…],"credit_url":"…","v":"<pack version>"}`),
 /// or `None` when it is missing or unreadable (then the pages show no art).
-fn manifest(root: &Path) -> Option<Arc<str>> {
+fn manifest(art: &ArtConfig) -> Option<Arc<str>> {
+    let root = art.root();
     let mut cache = MANIFESTS.lock().unwrap_or_else(|e| e.into_inner());
     cache
-        .entry(root.to_owned())
+        .entry(root.clone())
         .or_insert_with(|| {
             let path = root.join("manifest.json");
             let text = std::fs::read_to_string(&path).ok()?;
@@ -97,7 +126,11 @@ fn manifest(root: &Path) -> Option<Arc<str>> {
             };
             let mut v = serde_json::to_value(&m).ok()?;
             v["credit_url"] = serde_json::Value::String(CREDIT_URL.to_owned());
-            v["v"] = serde_json::Value::String(pack_version(&text, modified));
+            let stages = stage_ids(art.stages().as_deref());
+            // the stage list joins the version: a pack that gains stage pictures gets new addresses
+            let version = pack_version(&format!("{text}{stages:?}"), modified);
+            v["stages"] = serde_json::to_value(&stages).ok()?;
+            v["v"] = serde_json::Value::String(version);
             Some(Arc::from(serde_json::to_string(&v).ok()?))
         })
         .clone()
@@ -106,7 +139,7 @@ fn manifest(root: &Path) -> Option<Arc<str>> {
 /// The data block a page carries when art is on: the manifest, with `<`, `>` and `&` escaped
 /// so it can close no tag. Not script: the policy's hashes are unchanged.
 pub fn head(state: &AppState) -> Option<String> {
-    let json = manifest(&state.cfg.art.as_ref()?.root())?;
+    let json = manifest(state.cfg.art.as_ref()?)?;
     let json = json.replace('<', "\\u003c").replace('>', "\\u003e").replace('&', "\\u0026");
     Some(format!("<script type=\"application/json\" id=\"ab-art\">{json}</script>\n"))
 }
@@ -145,15 +178,18 @@ pub const WIPE_JSON: &str = "wipe/wipe.json";
 /// requests, its own inline styles (its frames' animation) only.
 pub const SVG_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
 
-/// Whether `rest` (after `/art/`) names a file of a pack: `manifest.json`, the wipe's two files, or
-/// `<id>/<costume>/css.png` / `stock.png` with ids of at most three digits. Nothing else is
-/// ever read, so no path leaves the pack.
+/// Whether `rest` (after `/art/`) names a file of a pack: `manifest.json`, the wipe's two files,
+/// `<id>/<costume>/css.png` / `stock.png`, or `stages/<id>/card.webp` / `full.webp`, with ids of
+/// at most three digits. Nothing else is ever read, so no path leaves the pack.
 fn allowed(rest: &str) -> bool {
     if rest == "manifest.json" || rest == WIPE_SVG || rest == WIPE_JSON {
         return true;
     }
     let parts: Vec<&str> = rest.split('/').collect();
     let num = |s: &str| !s.is_empty() && s.len() <= 3 && s.bytes().all(|b| b.is_ascii_digit());
+    if parts.len() == 3 && parts[0] == "stages" {
+        return num(parts[1]) && (parts[2] == "card.webp" || parts[2] == "full.webp");
+    }
     parts.len() == 3 && num(parts[0]) && num(parts[1]) && (parts[2] == "css.png" || parts[2] == "stock.png")
 }
 
@@ -201,7 +237,10 @@ pub async fn serve(
     let if_none = headers.clone();
     // `None`: not modified (the tag matched); `Some`: the bytes.
     let read = tokio::task::spawn_blocking(move || -> std::io::Result<(String, Option<Vec<u8>>)> {
-        let file = art.root().join(&path);
+        let file = match path.strip_prefix("stages/") {
+            Some(stage) => art.stages().ok_or(std::io::ErrorKind::NotFound)?.join(stage),
+            None => art.root().join(&path),
+        };
         let meta = std::fs::metadata(&file)?;
         if !meta.is_file() {
             return Err(std::io::ErrorKind::NotFound.into());
@@ -218,6 +257,8 @@ pub async fn serve(
     let (tag, bytes) = read;
     let kind = if rest.ends_with(".png") {
         "image/png"
+    } else if rest.ends_with(".webp") {
+        "image/webp"
     } else if rest.ends_with(".svg") {
         "image/svg+xml"
     } else {
@@ -244,13 +285,18 @@ mod tests {
 
     #[test]
     fn only_pack_files_are_allowed() {
-        for ok in ["manifest.json", "wipe/wipe.svg", "wipe/wipe.json", "0/0/css.png", "26/5/stock.png", "100/12/css.png"] {
+        for ok in [
+            "manifest.json", "wipe/wipe.svg", "wipe/wipe.json", "0/0/css.png", "26/5/stock.png", "100/12/css.png",
+            "stages/32/card.webp", "stages/2/full.webp",
+        ] {
             assert!(allowed(ok), "{ok}");
         }
         for bad in [
             "", "../x", "0/0/../../secret.png", "0/0/css.PNG", "0/css.png", "a/0/css.png", "0/0/0/css.png",
             "1000/0/css.png", "0//css.png", "CREDITS.txt", "/etc/passwd", "0/0/css.png/",
             "wipe/wipe.placeholder.svg", "wipe/x.svg", "wipe/../manifest.json", "wipe/wipe.svg/",
+            "stages/32/card.png", "stages/32/full.png", "stages/x/card.webp", "stages/1000/card.webp",
+            "stages/32/../../secret.webp", "stages/32/card.webp/", "stages/card.webp", "stages/32/0/card.webp",
         ] {
             assert!(!allowed(bad), "{bad}");
         }
@@ -259,7 +305,7 @@ mod tests {
 
 /// The pack's version (the manifest's `v`), when a readable pack is configured.
 pub fn version(art: &ArtConfig) -> Option<String> {
-    let json = manifest(&art.root())?;
+    let json = manifest(art)?;
     let v: serde_json::Value = serde_json::from_str(&json).ok()?;
     v["v"].as_str().map(str::to_owned)
 }
@@ -273,7 +319,7 @@ const INTERNAL: [u8; 26] = [2, 3, 1, 24, 4, 5, 6, 17, 0, 18, 16, 8, 9, 12, 10, 1
 pub fn picture(art: &ArtConfig, main: (i64, i64), kind: &str) -> Option<PathBuf> {
     let id = *INTERNAL.get(usize::try_from(main.0).ok()?)?;
     let root = art.root();
-    let json = manifest(&root)?;
+    let json = manifest(art)?;
     let m: serde_json::Value = serde_json::from_str(&json).ok()?;
     let costumes: Vec<i64> =
         m["chars"][id.to_string()]["costumes"].as_array()?.iter().filter_map(serde_json::Value::as_i64).collect();

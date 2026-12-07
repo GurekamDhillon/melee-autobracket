@@ -305,6 +305,18 @@ const AB = (function () {
     img.src = "/art/" + id + "/" + costume + "/" + file + ".png" + v;
     return img;
   }
+  // A stage's picture from the pack (`kind` "card", the crop, or "full", the wide render), by its
+  // external id; null without art or when the pack has none for that stage.
+  function stageArt(id, kind, cls) {
+    if (!ART || !Array.isArray(ART.stages) || !ART.stages.includes(Number(id))) return null;
+    const img = el("img", "ab-stage" + (cls ? " " + cls : ""));
+    img.alt = "";
+    img.decoding = "async";
+    const v = typeof ART.v === "string" ? "?v=" + encodeURIComponent(ART.v) : "";
+    const file = kind === "full" ? kind : "card";
+    img.src = "/art/stages/" + Number(id) + "/" + file + ".webp" + v;
+    return img;
+  }
   // The art's source, shown wherever its pictures are.
   function artCredit(cls) {
     const p = el("p", "ab-credit" + (cls ? " " + cls : ""));
@@ -1180,7 +1192,7 @@ const AB = (function () {
     slotEntrant, doneWinner, isHidden, sideRounds, liveSetLines,
     statusTag, nextUp,
     fmtWhen, fmtDate, knownTime, eventDate, eventHref, playerHref,
-    poll, markNav, spark, showQueue, charName, stageName, CHARS, STAGES,
+    poll, markNav, spark, showQueue, charName, stageName, CHARS, STAGES, stageArt,
     ART, art, artCredit, creditIfArt,
     signed, stat, errorLabel, shortWhen,
     TIERS, tierOf, tradingCard, broadcast, bcStocks,

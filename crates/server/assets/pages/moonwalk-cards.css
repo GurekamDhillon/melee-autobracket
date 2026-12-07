@@ -341,4 +341,27 @@
 .mwc.hl .mwc-credit { z-index: 3; left: 26px; right: 26px; bottom: 36px; text-align: center; color: #6b7280; font-size: 13px; }
 .mwc.hl .hl-foot { padding-bottom: 44px; }
 .mwc.hl .grain { mix-blend-mode: overlay; opacity: .35; }
+/* Stage pictures (the pack's stages/<id>/card.webp, when there is one): behind each style's
+   stage text, in the style's own treatment; without one the text stands alone, as before. */
+.mwc img.mwc-stage { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; pointer-events: none; }
+.mwc .ca-cells div.ca-stage { position: relative; overflow: hidden; margin: -16px 0 0 -4px; padding: 16px 12px 12px; }
+.mwc .ca-cells div.ca-stage > * { position: relative; z-index: 1; }
+.mwc .ca-cells div.ca-stage > img.ca-sp { position: absolute; z-index: 0; filter: saturate(1.15) contrast(1.05); }
+.mwc .ca-cells div.ca-stage::after { content: ""; position: absolute; inset: 0; z-index: 0;
+  background: linear-gradient(90deg, rgba(20,10,8,.86) 0%, rgba(20,10,8,.6) 55%, rgba(20,10,8,.25) 100%); }
+.mwc .ca-cells div.ca-stage small, .mwc .ca-cells div.ca-stage strong { z-index: 1; text-shadow: 0 2px 6px rgba(0,0,0,.6); }
+.mwc .cb-sr.cb-sr1 { position: relative; overflow: hidden; margin: 0 -10px; padding: 7px 10px 0; border-radius: 4px; box-shadow: inset 0 0 0 1px rgba(232,195,106,.5); }
+.mwc .cb-sr.cb-sr1 > span, .mwc .cb-sr.cb-sr1 > b { position: relative; z-index: 1; text-shadow: 0 2px 4px rgba(0,0,0,.8); }
+.mwc .cb-sr.cb-sr1 > img.cb-sp { z-index: 0; opacity: .5; filter: sepia(.55) saturate(1.2) brightness(.8); }
+.mwc .cc-side div.cc-stage { position: relative; overflow: hidden; background: var(--ink, #1b1b1b); }
+.mwc .cc-side div.cc-stage > * { position: relative; z-index: 1; }
+.mwc .cc-side div.cc-stage > img.cc-sp { position: absolute; z-index: 0; filter: grayscale(.35) contrast(1.15) brightness(.55); }
+.mwc .cc-side div.cc-stage small, .mwc .cc-side div.cc-stage em { color: rgba(255,246,234,.8); }
+.mwc .cc-side div.cc-stage strong { color: var(--paper, #f3ead8); }
+.mwc .tcx-panel > div.cd-stage { position: relative; overflow: hidden; }
+.mwc .tcx-panel > div.cd-stage > * { position: relative; z-index: 1; text-shadow: 0 2px 6px rgba(0,0,0,.7); }
+.mwc .tcx-panel > div.cd-stage > img.cd-sp { position: absolute; z-index: 0; opacity: .55; filter: saturate(1.3); }
+.mwc .hl-win > img.hl-sp { z-index: 0; }
+.mwc .hl-win.hl-stagewin > img.hl-sp { filter: saturate(1.1) contrast(1.04); }
+.mwc .hl-win > img.hl-sp.dim { filter: brightness(.42) saturate(.85) blur(1px); }
 /* mwc:end */

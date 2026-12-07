@@ -237,6 +237,54 @@ async fn many_pictures_at_once_all_load() {
     assert_eq!(res.headers()[header::CACHE_CONTROL], ART_CACHE);
 }
 
+/// Stage pictures: `stages/<id>/card.webp` in the pack (or beside it) is listed in the manifest
+/// block and served as WebP; without the folder the block lists none and the route has nothing.
+#[tokio::test]
+async fn stage_pictures_are_listed_and_served() {
+    let c = reqwest::Client::new();
+    let block = |body: &str| -> serde_json::Value {
+        let start = body.find(r#"id="ab-art">"#).unwrap() + r#"id="ab-art">"#.len();
+        let end = start + body[start..].find("</script>").unwrap();
+        serde_json::from_str(&body[start..end]).unwrap()
+    };
+    // no stages folder: an empty list, no picture
+    let dir = tempfile::tempdir().unwrap();
+    test_pack(dir.path());
+    let app = app(Some(dir.path().to_owned())).await;
+    seed(&app.state.db).await;
+    let body = c.get(format!("{}/ladder", app.url)).send().await.unwrap().text().await.unwrap();
+    assert_eq!(block(&body)["stages"], serde_json::json!([]));
+    let res = c.get(format!("{}/art/stages/32/card.webp", app.url)).send().await.unwrap();
+    assert_eq!(res.status(), 404);
+
+    // beside the pack (the pack's parent configured, `<dir>/art/` and `<dir>/stages/`): stage 31
+    // has no card picture, so it is not listed
+    let parent = tempfile::tempdir().unwrap();
+    test_pack(&parent.path().join("art"));
+    for (id, files) in [(32, &["card.webp", "full.webp"][..]), (2, &["card.webp"][..]), (31, &["full.webp"][..])] {
+        let d = parent.path().join("stages").join(id.to_string());
+        std::fs::create_dir_all(&d).unwrap();
+        for f in files {
+            std::fs::write(d.join(f), format!("RIFF{id}{f}")).unwrap();
+        }
+    }
+    std::fs::write(parent.path().join("stages").join("notes.txt"), "x").unwrap();
+    let app = app_with(parent.path()).await;
+    seed(&app.state.db).await;
+    let body = c.get(format!("{}/ladder", app.url)).send().await.unwrap().text().await.unwrap();
+    assert_eq!(block(&body)["stages"], serde_json::json!([2, 32]));
+    let res = c.get(format!("{}/art/stages/32/card.webp", app.url)).send().await.unwrap();
+    assert_eq!(res.status(), 200);
+    assert_eq!(res.headers()[header::CONTENT_TYPE], "image/webp");
+    assert_eq!(res.bytes().await.unwrap().as_ref(), b"RIFF32card.webp");
+    let res = c.get(format!("{}/art/stages/32/full.webp", app.url)).send().await.unwrap();
+    assert_eq!(res.status(), 200);
+    for path in ["/art/stages/2/full.webp", "/art/stages/notes.txt", "/art/stages/32/card.png", "/art/stages/32/..%2F..%2Fart%2Fmanifest.json"] {
+        let res = c.get(format!("{}{path}", app.url)).send().await.unwrap();
+        assert_eq!(res.status(), 404, "{path}");
+    }
+}
+
 async fn app_with(dir: &Path) -> TestApp {
     app(Some(dir.to_owned())).await
 }

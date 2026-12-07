@@ -59,7 +59,7 @@ check("top six", many.stages.length, 6);
 check("last twelve months", many.months.length, 12);
 check("no busy month", many.busiest, null);
 check("streak", many.streak, { wins: "9", date: "May 13" });
-check("longest", many.longest, { clock: "5:10", stage: "Pokémon Stadium", date: "Mar 2", id: 2, costume: 1 });
+check("longest", many.longest, { clock: "5:10", stage: "Pokémon Stadium", stageId: 3, date: "Mar 2", id: 2, costume: 1 });
 
 // An empty summary still makes a card.
 const none = Cards.model({}, 2026, charName, stageName);
@@ -94,4 +94,25 @@ const sealedCases = async () => {
   check("sealed, failed", await Cards.sealedNow({ sealed: null, sealing: Promise.reject(new Error("no WebGL")) }), null);
 };
 await sealedCases();
+
+// Stage pictures: with one, the top stage's card shows it (and no character credit for it);
+// without one (no art pack), the stage's name as type, as before.
+globalThis.document = { createElement: () => ({ getContext: () => ({ font: "", measureText: (t) => ({ width: 24 * String(t).length }) }) }) };
+const shot = "data:image/webp;base64,AAAA";
+const noArt = { chars: [], longest: { css: null, stock: null } };
+const withStage = { ...noArt, stages: { top: { card: shot, full: null }, longest: { card: shot, full: null } } };
+const stageFace = (p) => Cards.highlights(many, p).find((h) => h.kind === "stage").html;
+const longFace = (p) => Cards.highlights(many, p).find((h) => h.kind === "longest").html;
+check("stage, picture", stageFace(withStage).includes('class="mwc-stage hl-sp" src="' + shot + '"'), true);
+check("stage, no credit for it", stageFace(withStage).includes("mwc-credit"), false);
+check("stage, no picture", [stageFace(noArt).includes("<img"), stageFace(noArt).includes("hl-big")], [false, true]);
+check("longest, picture behind", longFace(withStage).includes("hl-sp dim"), true);
+check("longest, no picture", longFace(noArt).includes("<img"), false);
+// The pictures asked for: the top stage's and the longest game's, by external id.
+const asked = [];
+const fake = (id, kind) => { asked.push(id + "/" + kind); return null; };
+const pics = await Cards.pictures(many, () => null, fake);
+check("stage pictures asked", asked.sort(), ["0/card", "0/full", "3/card", "3/full"]);
+check("none found", pics.stages.top, { card: null, full: null });
+check("no stage lookup", (await Cards.pictures(many, () => null)).stages.longest, { card: null, full: null });
 console.log("moonwalk cards js ok");
