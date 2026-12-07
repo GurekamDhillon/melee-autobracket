@@ -66,7 +66,7 @@ fn self_destructs_are_marked() {
     let g = analyse(&fs, None);
     assert_eq!(g.sides[1].lost, vec![300, 900, 700]);
     // 300: hit 10 frames before. 1200: hit 100 frames before. 1900: last hit 800 frames before.
-    assert!(TAKEN_WINDOW < 800 && TAKEN_WINDOW > 100);
+    const { assert!(TAKEN_WINDOW < 800 && TAKEN_WINDOW > 100) };
     assert_eq!(g.sides[1].damaged, vec![true, true, false]);
     assert!(g.sides[0].damaged.is_empty());
 }
