@@ -354,6 +354,9 @@ pub enum CardKind {
 pub struct Silhouette {
     /// `(d, fill-rule)` of each path.
     paths: Vec<(String, Option<String>)>,
+    /// The `id="fx"` paths: the move's effect (the shine's hexagon, a hookshot), drawn over the
+    /// figure in a second colour so it shows inside the silhouette.
+    fx: Vec<(String, Option<String>)>,
     view: (f64, f64, f64, f64),
     /// The impact point as fractions of the square canvas.
     anchor: (f64, f64),
@@ -417,6 +420,7 @@ impl Silhouette {
                     .all(|b| b.is_ascii_alphanumeric() || b" .,-+\n\r\t".contains(&b))
         };
         let mut paths = Vec::new();
+        let mut fx = Vec::new();
         let mut anchor = None;
         let body = &svg[root..];
         for (i, _) in body.match_indices('<') {
@@ -433,7 +437,8 @@ impl Silhouette {
                         .find(|(n, _)| *n == "fill-rule")
                         .map(|(_, v)| *v)
                         .filter(|v| matches!(*v, "evenodd" | "nonzero"));
-                    paths.push((d.to_owned(), rule.map(str::to_owned)));
+                    let is_fx = a.iter().any(|(n, v)| *n == "id" && *v == "fx");
+                    if is_fx { &mut fx } else { &mut paths }.push((d.to_owned(), rule.map(str::to_owned)));
                 }
             } else if let Some(rest) = tag
                 .strip_prefix("circle")
@@ -453,6 +458,7 @@ impl Silhouette {
         }
         let mut s = Silhouette {
             paths,
+            fx,
             view,
             anchor: (0.5, 0.5),
         };
@@ -484,8 +490,12 @@ impl Silhouette {
     }
 
     fn paths_svg(&self) -> String {
+        Self::svg_of(&self.paths)
+    }
+
+    fn svg_of(paths: &[(String, Option<String>)]) -> String {
         let mut s = String::new();
-        for (d, rule) in &self.paths {
+        for (d, rule) in paths {
             let rule = rule
                 .as_deref()
                 .map(|r| format!(r#" fill-rule="{r}""#))
@@ -497,14 +507,25 @@ impl Silhouette {
 
     /// The paths fitted into a `size` square at the origin (as `preserveAspectRatio` meet).
     fn group(&self, size: f64) -> String {
+        self.group_of(size, &self.paths_svg())
+    }
+
+    /// The effect paths, fitted like [`Self::group`]; empty without any.
+    fn fx_group(&self, size: f64) -> String {
+        if self.fx.is_empty() {
+            return String::new();
+        }
+        self.group_of(size, &Self::svg_of(&self.fx))
+    }
+
+    fn group_of(&self, size: f64, inner: &str) -> String {
         let (vx, vy, vw, vh) = self.view;
         let s = (size / vw).min(size / vh);
         let (ox, oy) = ((size - vw * s) / 2.0, (size - vh * s) / 2.0);
         format!(
-            r#"<g transform="translate({ox:.3} {oy:.3}) scale({s:.6}) translate({} {})">{}</g>"#,
+            r#"<g transform="translate({ox:.3} {oy:.3}) scale({s:.6}) translate({} {})">{inner}</g>"#,
             -vx,
             -vy,
-            self.paths_svg()
         )
     }
 }
@@ -764,7 +785,7 @@ fn tint_filter(col: &str) -> String {
         ("", "")
     };
     format!(
-        r#"<filter id="t" x="-12%" y="-12%" width="124%" height="124%" color-interpolation-filters="sRGB">{halo}<feMorphology in="SourceAlpha" operator="dilate" radius="1.7" result="d1"/><feFlood flood-color="{INK}"/><feComposite in2="d1" operator="in" result="rim"/><feFlood flood-color="{col}"/><feComposite in2="SourceAlpha" operator="in" result="fill"/><feOffset in="SourceAlpha" dx="1.3" dy="1.5" result="off"/><feComposite in="SourceAlpha" in2="off" operator="out" result="edge"/><feFlood flood-color="{hi}" flood-opacity=".6"/><feComposite in2="edge" operator="in" result="sheen"/><feMerge>{merge_halo}<feMergeNode in="rim"/><feMergeNode in="fill"/><feMergeNode in="sheen"/></feMerge></filter>"#
+        r#"<filter id="fx" x="-12%" y="-12%" width="124%" height="124%" color-interpolation-filters="sRGB"><feMorphology in="SourceAlpha" operator="dilate" radius="1.2" result="d1"/><feFlood flood-color="{INK}"/><feComposite in2="d1" operator="in" result="rim"/><feFlood flood-color="{FX_COLOUR}"/><feComposite in2="SourceAlpha" operator="in" result="fill"/><feMerge><feMergeNode in="rim"/><feMergeNode in="fill"/></feMerge></filter><filter id="t" x="-12%" y="-12%" width="124%" height="124%" color-interpolation-filters="sRGB">{halo}<feMorphology in="SourceAlpha" operator="dilate" radius="1.7" result="d1"/><feFlood flood-color="{INK}"/><feComposite in2="d1" operator="in" result="rim"/><feFlood flood-color="{col}"/><feComposite in2="SourceAlpha" operator="in" result="fill"/><feOffset in="SourceAlpha" dx="1.3" dy="1.5" result="off"/><feComposite in="SourceAlpha" in2="off" operator="out" result="edge"/><feFlood flood-color="{hi}" flood-opacity=".6"/><feComposite in2="edge" operator="in" result="sheen"/><feMerge>{merge_halo}<feMergeNode in="rim"/><feMergeNode in="fill"/><feMergeNode in="sheen"/></feMerge></filter>"#
     )
 }
 
@@ -861,10 +882,21 @@ fn placeholder(character: &str, mv: &str) -> (String, (f64, f64)) {
 
 /// The figure in its 94 box at the origin: the silhouette tinted (or the placeholder), and
 /// where its impact point is.
+/// The colour of a silhouette's effect paths (`id="fx"`).
+const FX_COLOUR: &str = "#e9f6ff";
+
 fn figure(face: &MoveFace, sil: Option<&Silhouette>) -> (String, (f64, f64)) {
     match sil {
         Some(s) => (
-            format!(r#"<g filter="url(#t)">{}</g>"#, s.group(94.0)),
+            format!(
+                r#"<g filter="url(#t)">{}</g>{}"#,
+                s.group(94.0),
+                // the effect over the figure: light, with the ink rim, so a shine reads inside Fox
+                match s.fx_group(94.0) {
+                    g if g.is_empty() => g,
+                    g => format!(r#"<g filter="url(#fx)">{g}</g>"#),
+                }
+            ),
             (s.anchor.0 * 94.0, s.anchor.1 * 94.0),
         ),
         None => placeholder(&face.character, &face.mv),
@@ -1530,8 +1562,6 @@ pub fn render_badge(
 // ---- the data ----------------------------------------------------------------------------------
 
 /// `account`'s season with `character`'s `mv` (`moves::for_account`, design part 2).
-// wired at merge: `crate::moves` (the per-game rows and season stats) lands on another branch;
-// until then no face has data, so every route answers 404.
 async fn face_data(
     state: &AppState,
     account: i64,
@@ -1539,8 +1569,30 @@ async fn face_data(
     character: &str,
     mv: &str,
 ) -> Option<MoveFace> {
-    let _ = (state, account, season, character, mv);
-    None
+    // a projectile or tether card (`laser`, `hookshot`) shows the stats of the move that makes it
+    let source = projectile_source(character, mv).unwrap_or(mv);
+    let mut conn = state.db.acquire().await.ok()?;
+    let rows = crate::moves::for_account(&mut conn, account, season).await.ok()?;
+    let m = rows.into_iter().find(|m| m.character == character && m.mv == source)?;
+    Some(MoveFace {
+        account: m.account,
+        season: m.season,
+        character: m.character,
+        mv: mv.to_owned(),
+        hits: m.hits,
+        whiffs: m.whiffs,
+        kills: m.kills,
+        vals: m.vals,
+        kill_idx: m.kill_idx,
+        whiff_vals: m.whiff_vals,
+        whiff_streak: m.whiff_streak,
+        angle: m.angle,
+        best: m.best,
+        holds: m.holds,
+        share: m.share,
+        tier: m.tier,
+        shine: m.shine,
+    })
 }
 
 /// A `card_moments` row with its player's season with the move (design part 5).
@@ -1897,6 +1949,16 @@ mod tests {
     }
 
     #[test]
+    fn an_effect_path_is_kept_apart_and_drawn_over_the_figure() {
+        let svg = SIL.replace("<circle", r##"<path id="fx" fill="#000" d="M500 500 L600 500 L550 600 Z"/><circle"##);
+        let s = Silhouette::parse(&svg).expect("usable");
+        assert_eq!((s.paths.len(), s.fx.len()), (1, 1));
+        assert!(s.fx_group(94.0).contains("M500 500"));
+        assert!(!s.group(94.0).contains("M500 500"), "the effect is not part of the tinted figure");
+        assert!(Silhouette::parse(SIL).unwrap().fx_group(94.0).is_empty());
+    }
+
+    #[test]
     fn the_silhouette_is_read_with_its_impact_point() {
         let s = Silhouette::parse(SIL).expect("usable");
         assert_eq!(s.paths.len(), 1);
@@ -1956,7 +2018,9 @@ mod tests {
 
     #[test]
     fn each_card_is_drawn_the_same_every_time() {
-        let sil = Silhouette::parse(SIL).unwrap();
+        // MOVECARDS_PREVIEW_SIL=<file.svg>: draw the previews with a real silhouette
+        let alt = std::env::var("MOVECARDS_PREVIEW_SIL").ok().and_then(|p| std::fs::read_to_string(p).ok());
+        let sil = Silhouette::parse(alt.as_deref().unwrap_or(SIL)).unwrap();
         let mut shine = face();
         shine.shine = true;
         let mut fox = face();
