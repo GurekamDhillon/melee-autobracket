@@ -158,7 +158,15 @@ pub async fn ingest(
     let damage_of = |port| facts.finals.iter().find(|f| f.port == port).map(|f| f64::from(f.percent));
     let winner_side = winner(cfg, &facts).map(|p| i64::from(p != port_a));
     let link = super::bracket::link_of(&mut tx, set_id).await?;
-    let rejected = super::bracket::check(cfg, link.as_ref(), &facts).err();
+    let mut rejected = super::bracket::check(cfg, link.as_ref(), &facts).err();
+    // A bracket set's procedure (procedure.rs): the chosen stage and the declared fighters.
+    let proc_check =
+        super::procedure::check_game(&mut tx, set_id, facts.stage, [char_of(port_a), char_of(port_b)]).await?;
+    if rejected.is_none() {
+        if let Some(ws) = &proc_check.wrong_stage {
+            rejected = Some(super::bracket::Rejected::Replay(ws.clone()));
+        }
+    }
     let excluded = rejected.as_ref().map(super::bracket::Rejected::reason);
     let key = game_key(&facts, port_a, port_b);
     let sha = hex::encode(Sha256::digest(bytes));
@@ -178,6 +186,7 @@ pub async fn ingest(
         i64::from(side == Side::B),
         i64::from(side == Side::Unknown),
     );
+    let new_game = existing.is_none();
     let game_id = match existing {
         Some((id, game_state, w, sa, sb, stage)) => {
             sqlx::query(
@@ -269,6 +278,9 @@ pub async fn ingest(
         .execute(&mut *tx)
         .await?;
     super::bracket::touch(&mut tx, set_id, now).await?;
+    if new_game && rejected.as_ref().is_none_or(|r| matches!(r, super::bracket::Rejected::Replay(_))) {
+        super::procedure::after_game(&mut tx, set_id, game_id, &proc_check).await?;
+    }
     settle(&mut tx, cfg, set_id, now).await?;
     let game_state: String = sqlx::query_scalar("SELECT state FROM ladder_games WHERE id = ?")
         .bind(game_id)
@@ -669,6 +681,9 @@ pub async fn settle(
         .bind(set_id)
         .execute(&mut *conn)
         .await?;
+    // A bracket set's procedure: a new counted game starts the next game's steps.
+    super::procedure::advance(conn, set_id, counted.len(), now).await?;
+    super::procedure::review_counted(conn, set_id).await?;
     // A bracket set's (bracket.rs): its score, best of and end are the bracket's.
     let (bracket_set, best_of): (Option<i64>, i64) =
         sqlx::query_as("SELECT event_id, best_of FROM ladder_sets WHERE id = ?")

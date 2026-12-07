@@ -147,5 +147,12 @@
     }
     creditIfArt($("main"));
     $("main").removeAttribute("aria-busy");
+    // A bracket set the viewer plays: its procedure panel (ladder-procedure.js), with the
+    // opponent's code from the queue status.
+    if (mine && s.event && !done) {
+      getJson("/ladder/api/queue")
+        .catch(() => null)
+        .then((q) => SetProcedure.mount(s.id, them.name, q && q.set_id === s.id ? q.opponent_code : null));
+    }
   }).catch((e) => setNotice("status", "Error " + (e.status || "–")));
 })();

@@ -37,8 +37,14 @@ pub fn router() -> Router<AppState> {
         .route("/ladder/api/queue", get(queue_status).post(join).delete(leave))
         .route("/ladder/api/sets/{id}/forfeit", post(forfeit))
         .route("/ladder/api/sets/{id}/back", post(back))
+        .route("/ladder/api/sets/{id}/procedure", get(procedure_state))
+        .route("/ladder/api/sets/{id}/procedure/moves", post(procedure_move))
+        .route("/ladder/api/sets/{id}/procedure/offers", post(procedure_offer))
+        .route("/ladder/api/sets/{id}/procedure/offers/{n}/{answer}", post(procedure_answer))
+        .route("/ladder/api/sets/{id}/games/{n}/keep", post(keep_game))
         .route("/ladder/api/presence", post(presence))
         .route("/ladder/api/admin/sets/{id}/resolve", post(resolve))
+        .route("/ladder/api/admin/sets/{id}/procedure", post(admin_procedure))
         .route("/ladder/api/admin/seasons", post(new_season))
         .route("/ladder/api/admin/reports", get(open_reports))
         .route("/ladder/sets/{id}/recap", get(public_recap_page))
@@ -911,7 +917,248 @@ async fn back(
         .bind(id)
         .execute(&mut *tx)
         .await?;
+    // A bracket set's procedure timers run again (procedure.rs).
+    super::procedure::sync_pause(&mut tx, id, now_unix()).await?;
     tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// The longest a procedure long-poll holds (`wait`, seconds).
+const PROC_WAIT_MAX: u64 = 25;
+
+/// The player's slot (0 = side a) in set `id`: 404 for no such set, 403 for an account not
+/// playing it.
+async fn procedure_side(conn: &mut sqlx::SqliteConnection, id: i64, account: i64) -> Result<u8, ApiError> {
+    let row: Option<(i64, i64)> = sqlx::query_as("SELECT a, b FROM ladder_sets WHERE id = ?")
+        .bind(id)
+        .fetch_optional(&mut *conn)
+        .await?;
+    match row {
+        None => Err(ApiError::new(StatusCode::NOT_FOUND, "no such set")),
+        Some((a, _)) if a == account => Ok(0),
+        Some((_, b)) if b == account => Ok(1),
+        Some(_) => Err(ApiError::coded(StatusCode::FORBIDDEN, "not_your_set", "only the set's players see its procedure")),
+    }
+}
+
+/// `ProcedureState` of set `id` for `slot` (404 `no_procedure` for a set without one).
+async fn procedure_view(state: &AppState, id: i64, slot: u8) -> Result<(Value, i64), ApiError> {
+    let site = cfg(state)?.site.clone();
+    let mut conn = state.db.acquire().await?;
+    let Some(l) = super::procedure::load(&mut conn, id).await? else {
+        return Err(ApiError::coded(StatusCode::NOT_FOUND, "no_procedure", "this set has no procedure"));
+    };
+    let st = l
+        .state()
+        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, format!("procedure log: {e}")))?;
+    let keep = super::procedure::keep_offer(&mut conn, id, l.row.game).await?;
+    let playing = state.ladder.relay.following(id);
+    let rev = l.row.rev;
+    Ok((super::procedure::view_json(&l, &st, slot, now_unix(), playing, keep, &site), rev))
+}
+
+/// The capabilities a request announces (`X-Procedure-Steps`).
+fn procedure_caps(headers: &HeaderMap) -> Option<Vec<String>> {
+    headers
+        .get("x-procedure-steps")
+        .and_then(|v| v.to_str().ok())
+        .map(super::procedure::parse_caps)
+}
+
+#[derive(Deserialize)]
+struct ProcedureQuery {
+    rev: Option<i64>,
+    wait: Option<u64>,
+}
+
+/// `GET /ladder/api/sets/{id}/procedure?rev=N&wait=25`: the set's `ProcedureState` for one of its
+/// players, at once when its `rev` is not `N`, else after the next change or `wait` seconds (at
+/// most 25). The request counts as the player's presence (the return window) and records the
+/// `X-Procedure-Steps` it carries.
+async fn procedure_state(
+    State(state): State<AppState>,
+    Query(q): Query<ProcedureQuery>,
+    headers: HeaderMap,
+    LadderUser(user): LadderUser,
+    Path(id): Path<i64>,
+) -> Result<Response, ApiError> {
+    cfg(&state)?;
+    let now = now_unix();
+    let slot = {
+        let mut tx = begin_write(&state.db).await?;
+        let slot = procedure_side(&mut tx, id, user.account_id).await?;
+        super::procedure::presence(&mut tx, id, slot, procedure_caps(&headers), now).await?;
+        tx.commit().await?;
+        slot
+    };
+    let mut rx = state.ladder.procs.subscribe(id);
+    let wait = std::time::Duration::from_secs(q.wait.unwrap_or(PROC_WAIT_MAX).min(PROC_WAIT_MAX));
+    let until = tokio::time::Instant::now() + wait;
+    loop {
+        // Marked seen before the read: a change committed after it wakes the wait below (marked
+        // after, a move landing between the read and the mark would be missed until `wait`).
+        rx.borrow_and_update();
+        let (body, rev) = procedure_view(&state, id, slot).await?;
+        state.ladder.procs.publish(id, rev);
+        if q.rev != Some(rev) || tokio::time::Instant::now() >= until {
+            return Ok(per_viewer(Json(body), true));
+        }
+        match tokio::time::timeout_at(until, rx.changed()).await {
+            Ok(Ok(())) | Err(_) => continue,
+            Ok(Err(_)) => return Ok(per_viewer(Json(body), true)),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct MoveReq {
+    rev: i64,
+    game_no: u8,
+    kind: String,
+    value: i32,
+}
+
+/// The kinds a player sends to `/procedure/moves`.
+const PLAYER_MOVES: [&str; 4] = ["character", "strike", "ban", "pick"];
+
+/// Appends player `slot`'s move to set `id` and answers its new state, or 409 `{code, state}`
+/// with the fresh state (`stale`, `not_your_turn`, `not_in_pool`, `stage_clause`, `done`,
+/// `wrong_kind`).
+async fn procedure_append(
+    state: &AppState,
+    id: i64,
+    account: i64,
+    headers: &HeaderMap,
+    at: Option<(i64, u8)>,
+    kind: bracket::procedure::MvKind,
+    value: i32,
+) -> Result<Response, ApiError> {
+    let now = now_unix();
+    let mut tx = begin_write(&state.db).await?;
+    let slot = procedure_side(&mut tx, id, account).await?;
+    super::procedure::presence(&mut tx, id, slot, procedure_caps(headers), now).await?;
+    // Without `rev` and `game_no` (an offer or an answer to one), the move is for the state as
+    // it is now.
+    let (rev, game_no) = match at {
+        Some(at) => at,
+        None => super::procedure::set_row(&mut tx, id).await?.map_or((0, 0), |r| (r.rev, r.game)),
+    };
+    let mv = bracket::procedure::Mv { seq: 0, slot, kind, value, by: bracket::procedure::By::Player, at: 0 };
+    let r = super::procedure::append(&mut tx, id, rev, game_no, mv, now, None).await?;
+    tx.commit().await?;
+    let (body, new_rev) = procedure_view(state, id, slot).await?;
+    state.ladder.procs.publish(id, new_rev);
+    match r {
+        Ok(_) => Ok(per_viewer(Json(body), true)),
+        Err(e) => {
+            tracing::info!(set = id, slot, code = e.code(), "procedure move refused (P01)");
+            Err(ApiError::coded(StatusCode::CONFLICT, e.code(), e.to_string()).with("state", body))
+        }
+    }
+}
+
+/// `POST /ladder/api/sets/{id}/procedure/moves` `{rev, game_no, kind, value}`: a strike, ban, pick
+/// (a stage id) or character declaration (an external character id).
+async fn procedure_move(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    LadderUser(user): LadderUser,
+    Path(id): Path<i64>,
+    Json(req): Json<MoveReq>,
+) -> Result<Response, ApiError> {
+    cfg(&state)?;
+    let kind = PLAYER_MOVES
+        .contains(&req.kind.as_str())
+        .then(|| bracket::procedure::MvKind::parse(&req.kind))
+        .flatten()
+        .ok_or_else(|| ApiError::coded(StatusCode::BAD_REQUEST, "bad_kind", "kind must be character, strike, ban or pick"))?;
+    procedure_append(&state, id, user.account_id, &headers, Some((req.rev, req.game_no)), kind, req.value).await
+}
+
+#[derive(Deserialize)]
+struct OfferReq {
+    /// A stage id to agree on, or
+    stage: Option<u16>,
+    /// `"clause"`: to waive the stage clause.
+    waive: Option<String>,
+    rev: Option<i64>,
+    game_no: Option<u8>,
+}
+
+/// `POST /ladder/api/sets/{id}/procedure/offers` `{stage}` or `{waive: "clause"}` (and optionally
+/// `rev`, `game_no`): a gentleman's offer to the opponent; one open offer per player, a new one
+/// replaces theirs. The state, or 409 as a move (`not_in_pool` for a stage not in the event's
+/// list, `wrong_kind` when the procedure allows no such offer, `done` once the stage is chosen).
+async fn procedure_offer(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    LadderUser(user): LadderUser,
+    Path(id): Path<i64>,
+    Json(req): Json<OfferReq>,
+) -> Result<Response, ApiError> {
+    use bracket::procedure::MvKind;
+    cfg(&state)?;
+    let (kind, value) = match (req.stage, req.waive.as_deref()) {
+        (Some(stage), None) => (MvKind::Offer, i32::from(stage)),
+        (None, Some("clause")) => (MvKind::Waive, 0),
+        _ => return Err(ApiError::coded(StatusCode::BAD_REQUEST, "bad_offer", "stage, or waive: clause")),
+    };
+    let at = req.rev.zip(req.game_no);
+    procedure_append(&state, id, user.account_id, &headers, at, kind, value).await
+}
+
+#[derive(Deserialize, Default)]
+struct AnswerReq {
+    rev: Option<i64>,
+    game_no: Option<u8>,
+}
+
+/// `POST /ladder/api/sets/{id}/procedure/offers/{n}/{accept|decline}`: the answer to the
+/// opponent's offer `n`. Accepting a stage ends the stage steps on it; accepting a waiver drops
+/// the stage clause for the game. 409 `stale` when there is no such open offer, `not_your_turn`
+/// for one's own.
+async fn procedure_answer(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    LadderUser(user): LadderUser,
+    Path((id, n, answer)): Path<(i64, i32, String)>,
+    body: Option<Json<AnswerReq>>,
+) -> Result<Response, ApiError> {
+    use bracket::procedure::MvKind;
+    cfg(&state)?;
+    let kind = match answer.as_str() {
+        "accept" => MvKind::Accept,
+        "decline" => MvKind::Decline,
+        _ => return Err(ApiError::new(StatusCode::NOT_FOUND, "no such route")),
+    };
+    let req = body.map(|b| b.0).unwrap_or_default();
+    procedure_append(&state, id, user.account_id, &headers, req.rev.zip(req.game_no), kind, n).await
+}
+
+/// `POST /ladder/api/sets/{id}/games/{n}/keep`: the player keeps procedure game `n`'s game that was
+/// played on another stage than the chosen one; once both have, it counts. 204; 404 `no_keep`
+/// when there is no such game to keep.
+async fn keep_game(
+    State(state): State<AppState>,
+    LadderUser(user): LadderUser,
+    Path((id, n)): Path<(i64, u8)>,
+) -> Result<StatusCode, ApiError> {
+    let cfg = cfg(&state)?;
+    let now = now_unix();
+    let mut tx = begin_write(&state.db).await?;
+    let slot = procedure_side(&mut tx, id, user.account_id).await?;
+    super::procedure::presence(&mut tx, id, slot, None, now).await?;
+    let kept = super::procedure::keep(&mut tx, cfg, id, n, slot, now).await?;
+    tx.commit().await?;
+    if !kept {
+        return Err(ApiError::coded(StatusCode::NOT_FOUND, "no_keep", "no game of this set to keep"));
+    }
+    if let Some(rev) = {
+        let mut conn = state.db.acquire().await?;
+        super::procedure::set_row(&mut conn, id).await?.map(|r| r.rev)
+    } {
+        state.ladder.procs.publish(id, rev);
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1000,6 +1247,80 @@ pub(crate) async fn resolve_set(
     )
     .await?;
     tx.commit().await?;
+    Ok(())
+}
+
+/// An organiser's override of a set's procedure: `action` and its argument.
+#[derive(Deserialize)]
+pub(crate) struct ProcedureOverride {
+    /// `undo`, `set_stage` (`stage`), `set_first` (`side`: `"a"` or `"b"`), `restart_game`,
+    /// `pause`, `resume` or `extend` (`secs`, 1 to 600).
+    pub action: String,
+    pub stage: Option<u16>,
+    pub side: Option<String>,
+    pub secs: Option<u32>,
+}
+
+/// `POST /ladder/api/admin/sets/{id}/procedure {action, ...}`: an organiser's override.
+async fn admin_procedure(
+    State(state): State<AppState>,
+    admin: AdminUser,
+    Path(id): Path<i64>,
+    Json(req): Json<ProcedureOverride>,
+) -> Result<StatusCode, ApiError> {
+    procedure_override(&state, &crate::audit::Actor::from(&admin.0), id, &req).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Applies an organiser's override to ladder set `id`'s procedure, audited. 400 `bad_action`
+/// for an unknown action or a missing argument; 404 `no_procedure` for a set without one; 409
+/// with the engine's code when it refuses (`not_in_pool`, `done`, ...). Shared by the ladder's
+/// admin route and the organiser page.
+pub(crate) async fn procedure_override(
+    state: &AppState,
+    actor: &crate::audit::Actor,
+    id: i64,
+    req: &ProcedureOverride,
+) -> Result<(), ApiError> {
+    use super::procedure::OrgAction;
+    cfg(state)?;
+    let bad = || ApiError::coded(StatusCode::BAD_REQUEST, "bad_action", "unknown action or missing argument");
+    let action = match req.action.as_str() {
+        "undo" => OrgAction::Undo,
+        "set_stage" => OrgAction::SetStage(req.stage.ok_or_else(bad)?),
+        "set_first" => OrgAction::SetFirst(match req.side.as_deref() {
+            Some("a") => 0,
+            Some("b") => 1,
+            _ => return Err(bad()),
+        }),
+        "restart_game" => OrgAction::RestartGame,
+        "pause" => OrgAction::Pause,
+        "resume" => OrgAction::Resume,
+        "extend" => OrgAction::Extend(req.secs.filter(|s| (1..=600).contains(s)).ok_or_else(bad)?),
+        _ => return Err(bad()),
+    };
+    let now = now_unix();
+    let mut tx = begin_write(&state.db).await?;
+    if super::procedure::load(&mut tx, id).await?.is_none() {
+        return Err(ApiError::coded(StatusCode::NOT_FOUND, "no_procedure", "no set with a procedure"));
+    }
+    if let Err(e) = super::procedure::organiser(&mut tx, id, action, now).await? {
+        return Err(ApiError::coded(StatusCode::CONFLICT, e.code(), e.to_string()));
+    }
+    crate::audit::record(
+        &mut tx,
+        actor,
+        "ladder.set.procedure",
+        Some(&id.to_string()),
+        Some(json!({"action": req.action, "stage": req.stage, "side": req.side, "secs": req.secs})),
+    )
+    .await?;
+    let rev = super::procedure::set_row(&mut tx, id).await?.map(|r| r.rev);
+    tx.commit().await?;
+    if let Some(rev) = rev {
+        state.ladder.procs.publish(id, rev);
+    }
+    tracing::info!(set = id, action = req.action, "procedure override by an organiser");
     Ok(())
 }
 

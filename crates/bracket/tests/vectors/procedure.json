@@ -1,0 +1,1142 @@
+[
+  {
+    "name": "game1_blind_picks_and_strikes_1_2_1",
+    "def": {
+      "preset": "melee-standard",
+      "version": 1,
+      "pools": {
+        "starters": [
+          31,
+          8,
+          28,
+          32,
+          2
+        ],
+        "counterpicks": [
+          3
+        ]
+      },
+      "first_mover": "coin",
+      "game1": [
+        {
+          "step": "character",
+          "who": "both",
+          "blind": true
+        },
+        {
+          "step": "strike",
+          "pool": "starters",
+          "pattern": [
+            1,
+            2,
+            1
+          ],
+          "first": "first_mover"
+        }
+      ],
+      "later": [
+        {
+          "step": "ban",
+          "who": "prev_winner",
+          "pool": "all",
+          "count": {
+            "bo3": 1,
+            "bo5": 0
+          }
+        },
+        {
+          "step": "pick",
+          "who": "prev_loser",
+          "pool": "all",
+          "clause": "any_won"
+        },
+        {
+          "step": "character",
+          "who": "prev_winner",
+          "blind": false
+        },
+        {
+          "step": "character",
+          "who": "prev_loser",
+          "blind": false
+        }
+      ],
+      "agreements": {
+        "stage": true,
+        "waive_clause": true
+      },
+      "timers": {
+        "move": 20,
+        "character": 60,
+        "rejoin": 120
+      },
+      "on_timeout": "random"
+    },
+    "facts": {
+      "best_of": 3,
+      "game_no": 1,
+      "score": [
+        0,
+        0
+      ],
+      "prev_winner": null,
+      "won_on": [
+        [],
+        []
+      ],
+      "last_chars": [
+        null,
+        null
+      ],
+      "first_mover": null,
+      "since": 0
+    },
+    "moves": [
+      {
+        "move": {
+          "seq": 0,
+          "slot": 0,
+          "kind": "coin",
+          "value": 1,
+          "by": "auto",
+          "at": 0
+        }
+      },
+      {
+        "move": {
+          "seq": 1,
+          "slot": 0,
+          "kind": "character",
+          "value": 2,
+          "by": "player",
+          "at": 0
+        }
+      },
+      {
+        "move": {
+          "seq": 2,
+          "slot": 0,
+          "kind": "character",
+          "value": 3,
+          "by": "player",
+          "at": 0
+        },
+        "refused": "not_your_turn"
+      },
+      {
+        "move": {
+          "seq": 2,
+          "slot": 0,
+          "kind": "strike",
+          "value": 31,
+          "by": "player",
+          "at": 0
+        },
+        "refused": "wrong_kind"
+      },
+      {
+        "move": {
+          "seq": 2,
+          "slot": 1,
+          "kind": "character",
+          "value": 9,
+          "by": "player",
+          "at": 0
+        }
+      },
+      {
+        "move": {
+          "seq": 3,
+          "slot": 0,
+          "kind": "strike",
+          "value": 31,
+          "by": "player",
+          "at": 0
+        },
+        "refused": "not_your_turn"
+      },
+      {
+        "move": {
+          "seq": 3,
+          "slot": 1,
+          "kind": "strike",
+          "value": 31,
+          "by": "player",
+          "at": 0
+        }
+      },
+      {
+        "move": {
+          "seq": 4,
+          "slot": 0,
+          "kind": "strike",
+          "value": 3,
+          "by": "player",
+          "at": 0
+        },
+        "refused": "not_in_pool"
+      },
+      {
+        "move": {
+          "seq": 4,
+          "slot": 0,
+          "kind": "strike",
+          "value": 8,
+          "by": "player",
+          "at": 0
+        }
+      },
+      {
+        "move": {
+          "seq": 4,
+          "slot": 0,
+          "kind": "strike",
+          "value": 28,
+          "by": "player",
+          "at": 0
+        },
+        "refused": "stale"
+      },
+      {
+        "move": {
+          "seq": 5,
+          "slot": 0,
+          "kind": "strike",
+          "value": 28,
+          "by": "player",
+          "at": 0
+        }
+      },
+      {
+        "move": {
+          "seq": 6,
+          "slot": 1,
+          "kind": "strike",
+          "value": 32,
+          "by": "player",
+          "at": 0
+        }
+      },
+      {
+        "move": {
+          "seq": 7,
+          "slot": 1,
+          "kind": "strike",
+          "value": 2,
+          "by": "player",
+          "at": 0
+        },
+        "refused": "done"
+      }
+    ],
+    "end": {
+      "game_no": 1,
+      "step": null,
+      "first_mover": 1,
+      "stages": [
+        {
+          "id": 31,
+          "cell": {
+            "state": "struck",
+            "by": 1
+          }
+        },
+        {
+          "id": 8,
+          "cell": {
+            "state": "struck",
+            "by": 0
+          }
+        },
+        {
+          "id": 28,
+          "cell": {
+            "state": "struck",
+            "by": 0
+          }
+        },
+        {
+          "id": 32,
+          "cell": {
+            "state": "struck",
+            "by": 1
+          }
+        },
+        {
+          "id": 2,
+          "cell": {
+            "state": "chosen"
+          }
+        },
+        {
+          "id": 3,
+          "cell": {
+            "state": "out_of_pool"
+          }
+        }
+      ],
+      "chars": [
+        {
+          "state": "open",
+          "character": 2
+        },
+        {
+          "state": "open",
+          "character": 9
+        }
+      ],
+      "chosen_stage": 2,
+      "missed": [
+        0,
+        0
+      ],
+      "done": true,
+      "clause_dropped": false,
+      "clause_waived": false,
+      "offers": [],
+      "last_auto": null,
+      "by_organiser": false,
+      "char_order": [
+        0,
+        1
+      ]
+    }
+  },
+  {
+    "name": "game2_ban_pick_characters_in_order",
+    "def": {
+      "preset": "melee-standard",
+      "version": 1,
+      "pools": {
+        "starters": [
+          31,
+          8,
+          28,
+          32,
+          2
+        ],
+        "counterpicks": [
+          3
+        ]
+      },
+      "first_mover": "coin",
+      "game1": [
+        {
+          "step": "character",
+          "who": "both",
+          "blind": true
+        },
+        {
+          "step": "strike",
+          "pool": "starters",
+          "pattern": [
+            1,
+            2,
+            1
+          ],
+          "first": "first_mover"
+        }
+      ],
+      "later": [
+        {
+          "step": "ban",
+          "who": "prev_winner",
+          "pool": "all",
+          "count": {
+            "bo3": 1,
+            "bo5": 0
+          }
+        },
+        {
+          "step": "pick",
+          "who": "prev_loser",
+          "pool": "all",
+          "clause": "any_won"
+        },
+        {
+          "step": "character",
+          "who": "prev_winner",
+          "blind": false
+        },
+        {
+          "step": "character",
+          "who": "prev_loser",
+          "blind": false
+        }
+      ],
+      "agreements": {
+        "stage": true,
+        "waive_clause": true
+      },
+      "timers": {
+        "move": 20,
+        "character": 60,
+        "rejoin": 120
+      },
+      "on_timeout": "random"
+    },
+    "facts": {
+      "best_of": 3,
+      "game_no": 2,
+      "score": [
+        0,
+        1
+      ],
+      "prev_winner": 1,
+      "won_on": [
+        [],
+        [
+          2
+        ]
+      ],
+      "last_chars": [
+        null,
+        null
+      ],
+      "first_mover": 0,
+      "since": 0
+    },
+    "moves": [
+      {
+        "move": {
+          "seq": 0,
+          "slot": 0,
+          "kind": "ban",
+          "value": 31,
+          "by": "player",
+          "at": 0
+        },
+        "refused": "not_your_turn"
+      },
+      {
+        "move": {
+          "seq": 0,
+          "slot": 1,
+          "kind": "ban",
+          "value": 31,
+          "by": "player",
+          "at": 0
+        }
+      },
+      {
+        "move": {
+          "seq": 1,
+          "slot": 0,
+          "kind": "pick",
+          "value": 31,
+          "by": "player",
+          "at": 0
+        },
+        "refused": "not_in_pool"
+      },
+      {
+        "move": {
+          "seq": 1,
+          "slot": 0,
+          "kind": "pick",
+          "value": 3,
+          "by": "player",
+          "at": 0
+        }
+      },
+      {
+        "move": {
+          "seq": 2,
+          "slot": 0,
+          "kind": "character",
+          "value": 0,
+          "by": "player",
+          "at": 0
+        },
+        "refused": "not_your_turn"
+      },
+      {
+        "move": {
+          "seq": 2,
+          "slot": 1,
+          "kind": "character",
+          "value": 20,
+          "by": "player",
+          "at": 0
+        }
+      },
+      {
+        "move": {
+          "seq": 3,
+          "slot": 0,
+          "kind": "character",
+          "value": 0,
+          "by": "player",
+          "at": 0
+        }
+      }
+    ],
+    "end": {
+      "game_no": 2,
+      "step": null,
+      "first_mover": 0,
+      "stages": [
+        {
+          "id": 31,
+          "cell": {
+            "state": "banned",
+            "by": 1
+          }
+        },
+        {
+          "id": 8,
+          "cell": {
+            "state": "open"
+          }
+        },
+        {
+          "id": 28,
+          "cell": {
+            "state": "open"
+          }
+        },
+        {
+          "id": 32,
+          "cell": {
+            "state": "open"
+          }
+        },
+        {
+          "id": 2,
+          "cell": {
+            "state": "open"
+          }
+        },
+        {
+          "id": 3,
+          "cell": {
+            "state": "chosen"
+          }
+        }
+      ],
+      "chars": [
+        {
+          "state": "open",
+          "character": 0
+        },
+        {
+          "state": "open",
+          "character": 20
+        }
+      ],
+      "chosen_stage": 3,
+      "missed": [
+        0,
+        0
+      ],
+      "done": true,
+      "clause_dropped": false,
+      "clause_waived": false,
+      "offers": [],
+      "last_auto": null,
+      "by_organiser": false,
+      "char_order": [
+        1,
+        0
+      ]
+    }
+  },
+  {
+    "name": "game3_stage_clause_any_won",
+    "def": {
+      "preset": "melee-standard",
+      "version": 1,
+      "pools": {
+        "starters": [
+          31,
+          8,
+          28,
+          32,
+          2
+        ],
+        "counterpicks": [
+          3
+        ]
+      },
+      "first_mover": "coin",
+      "game1": [
+        {
+          "step": "character",
+          "who": "both",
+          "blind": true
+        },
+        {
+          "step": "strike",
+          "pool": "starters",
+          "pattern": [
+            1,
+            2,
+            1
+          ],
+          "first": "first_mover"
+        }
+      ],
+      "later": [
+        {
+          "step": "ban",
+          "who": "prev_winner",
+          "pool": "all",
+          "count": {
+            "bo3": 1,
+            "bo5": 0
+          }
+        },
+        {
+          "step": "pick",
+          "who": "prev_loser",
+          "pool": "all",
+          "clause": "any_won"
+        },
+        {
+          "step": "character",
+          "who": "prev_winner",
+          "blind": false
+        },
+        {
+          "step": "character",
+          "who": "prev_loser",
+          "blind": false
+        }
+      ],
+      "agreements": {
+        "stage": true,
+        "waive_clause": true
+      },
+      "timers": {
+        "move": 20,
+        "character": 60,
+        "rejoin": 120
+      },
+      "on_timeout": "random"
+    },
+    "facts": {
+      "best_of": 3,
+      "game_no": 3,
+      "score": [
+        1,
+        1
+      ],
+      "prev_winner": 1,
+      "won_on": [
+        [
+          31
+        ],
+        [
+          3
+        ]
+      ],
+      "last_chars": [
+        null,
+        null
+      ],
+      "first_mover": 0,
+      "since": 0
+    },
+    "moves": [
+      {
+        "move": {
+          "seq": 0,
+          "slot": 1,
+          "kind": "ban",
+          "value": 32,
+          "by": "player",
+          "at": 0
+        }
+      },
+      {
+        "move": {
+          "seq": 1,
+          "slot": 0,
+          "kind": "pick",
+          "value": 31,
+          "by": "player",
+          "at": 0
+        },
+        "refused": "stage_clause"
+      },
+      {
+        "move": {
+          "seq": 1,
+          "slot": 0,
+          "kind": "pick",
+          "value": 8,
+          "by": "player",
+          "at": 0
+        }
+      }
+    ],
+    "end": {
+      "game_no": 3,
+      "step": {
+        "kind": "character",
+        "slot": 1,
+        "left": 1,
+        "since": 0,
+        "timer_s": 60,
+        "extra": 0
+      },
+      "first_mover": 0,
+      "stages": [
+        {
+          "id": 31,
+          "cell": {
+            "state": "open"
+          }
+        },
+        {
+          "id": 8,
+          "cell": {
+            "state": "chosen"
+          }
+        },
+        {
+          "id": 28,
+          "cell": {
+            "state": "open"
+          }
+        },
+        {
+          "id": 32,
+          "cell": {
+            "state": "banned",
+            "by": 1
+          }
+        },
+        {
+          "id": 2,
+          "cell": {
+            "state": "open"
+          }
+        },
+        {
+          "id": 3,
+          "cell": {
+            "state": "open"
+          }
+        }
+      ],
+      "chars": [
+        {
+          "state": "waiting"
+        },
+        {
+          "state": "waiting"
+        }
+      ],
+      "chosen_stage": 8,
+      "missed": [
+        0,
+        0
+      ],
+      "done": false,
+      "clause_dropped": false,
+      "clause_waived": false,
+      "offers": [],
+      "last_auto": null,
+      "by_organiser": false,
+      "char_order": []
+    }
+  },
+  {
+    "name": "bo5_game2_no_ban",
+    "def": {
+      "preset": "melee-standard",
+      "version": 1,
+      "pools": {
+        "starters": [
+          31,
+          8,
+          28,
+          32,
+          2
+        ],
+        "counterpicks": [
+          3
+        ]
+      },
+      "first_mover": "coin",
+      "game1": [
+        {
+          "step": "character",
+          "who": "both",
+          "blind": true
+        },
+        {
+          "step": "strike",
+          "pool": "starters",
+          "pattern": [
+            1,
+            2,
+            1
+          ],
+          "first": "first_mover"
+        }
+      ],
+      "later": [
+        {
+          "step": "ban",
+          "who": "prev_winner",
+          "pool": "all",
+          "count": {
+            "bo3": 1,
+            "bo5": 0
+          }
+        },
+        {
+          "step": "pick",
+          "who": "prev_loser",
+          "pool": "all",
+          "clause": "any_won"
+        },
+        {
+          "step": "character",
+          "who": "prev_winner",
+          "blind": false
+        },
+        {
+          "step": "character",
+          "who": "prev_loser",
+          "blind": false
+        }
+      ],
+      "agreements": {
+        "stage": true,
+        "waive_clause": true
+      },
+      "timers": {
+        "move": 20,
+        "character": 60,
+        "rejoin": 120
+      },
+      "on_timeout": "random"
+    },
+    "facts": {
+      "best_of": 5,
+      "game_no": 2,
+      "score": [
+        1,
+        0
+      ],
+      "prev_winner": 0,
+      "won_on": [
+        [
+          28
+        ],
+        []
+      ],
+      "last_chars": [
+        null,
+        null
+      ],
+      "first_mover": 0,
+      "since": 0
+    },
+    "moves": [
+      {
+        "move": {
+          "seq": 0,
+          "slot": 0,
+          "kind": "ban",
+          "value": 31,
+          "by": "player",
+          "at": 0
+        },
+        "refused": "wrong_kind"
+      },
+      {
+        "move": {
+          "seq": 0,
+          "slot": 1,
+          "kind": "pick",
+          "value": 32,
+          "by": "player",
+          "at": 0
+        }
+      }
+    ],
+    "end": {
+      "game_no": 2,
+      "step": {
+        "kind": "character",
+        "slot": 0,
+        "left": 1,
+        "since": 0,
+        "timer_s": 60,
+        "extra": 0
+      },
+      "first_mover": 0,
+      "stages": [
+        {
+          "id": 31,
+          "cell": {
+            "state": "open"
+          }
+        },
+        {
+          "id": 8,
+          "cell": {
+            "state": "open"
+          }
+        },
+        {
+          "id": 28,
+          "cell": {
+            "state": "open"
+          }
+        },
+        {
+          "id": 32,
+          "cell": {
+            "state": "chosen"
+          }
+        },
+        {
+          "id": 2,
+          "cell": {
+            "state": "open"
+          }
+        },
+        {
+          "id": 3,
+          "cell": {
+            "state": "open"
+          }
+        }
+      ],
+      "chars": [
+        {
+          "state": "waiting"
+        },
+        {
+          "state": "waiting"
+        }
+      ],
+      "chosen_stage": 32,
+      "missed": [
+        0,
+        0
+      ],
+      "done": false,
+      "clause_dropped": false,
+      "clause_waived": false,
+      "offers": [],
+      "last_auto": null,
+      "by_organiser": false,
+      "char_order": []
+    }
+  },
+  {
+    "name": "game1_timeouts",
+    "def": {
+      "preset": "melee-standard",
+      "version": 1,
+      "pools": {
+        "starters": [
+          31,
+          8,
+          28,
+          32,
+          2
+        ],
+        "counterpicks": [
+          3
+        ]
+      },
+      "first_mover": "coin",
+      "game1": [
+        {
+          "step": "character",
+          "who": "both",
+          "blind": true
+        },
+        {
+          "step": "strike",
+          "pool": "starters",
+          "pattern": [
+            1,
+            2,
+            1
+          ],
+          "first": "first_mover"
+        }
+      ],
+      "later": [
+        {
+          "step": "ban",
+          "who": "prev_winner",
+          "pool": "all",
+          "count": {
+            "bo3": 1,
+            "bo5": 0
+          }
+        },
+        {
+          "step": "pick",
+          "who": "prev_loser",
+          "pool": "all",
+          "clause": "any_won"
+        },
+        {
+          "step": "character",
+          "who": "prev_winner",
+          "blind": false
+        },
+        {
+          "step": "character",
+          "who": "prev_loser",
+          "blind": false
+        }
+      ],
+      "agreements": {
+        "stage": true,
+        "waive_clause": true
+      },
+      "timers": {
+        "move": 20,
+        "character": 60,
+        "rejoin": 120
+      },
+      "on_timeout": "random"
+    },
+    "facts": {
+      "best_of": 3,
+      "game_no": 1,
+      "score": [
+        0,
+        0
+      ],
+      "prev_winner": null,
+      "won_on": [
+        [],
+        []
+      ],
+      "last_chars": [
+        null,
+        null
+      ],
+      "first_mover": null,
+      "since": 0
+    },
+    "moves": [
+      {
+        "move": {
+          "seq": 0,
+          "slot": 0,
+          "kind": "coin",
+          "value": 0,
+          "by": "auto",
+          "at": 0
+        }
+      },
+      {
+        "move": {
+          "seq": 1,
+          "slot": 0,
+          "kind": "character",
+          "value": -1,
+          "by": "auto",
+          "at": 61
+        }
+      },
+      {
+        "move": {
+          "seq": 2,
+          "slot": 1,
+          "kind": "character",
+          "value": -1,
+          "by": "auto",
+          "at": 61
+        }
+      },
+      {
+        "move": {
+          "seq": 3,
+          "slot": 0,
+          "kind": "strike",
+          "value": 28,
+          "by": "auto",
+          "at": 61
+        }
+      }
+    ],
+    "end": {
+      "game_no": 1,
+      "step": {
+        "kind": "strike",
+        "slot": 1,
+        "left": 2,
+        "since": 61,
+        "timer_s": 20,
+        "extra": 0
+      },
+      "first_mover": 0,
+      "stages": [
+        {
+          "id": 31,
+          "cell": {
+            "state": "open"
+          }
+        },
+        {
+          "id": 8,
+          "cell": {
+            "state": "open"
+          }
+        },
+        {
+          "id": 28,
+          "cell": {
+            "state": "struck",
+            "by": 0
+          }
+        },
+        {
+          "id": 32,
+          "cell": {
+            "state": "open"
+          }
+        },
+        {
+          "id": 2,
+          "cell": {
+            "state": "open"
+          }
+        },
+        {
+          "id": 3,
+          "cell": {
+            "state": "out_of_pool"
+          }
+        }
+      ],
+      "chars": [
+        {
+          "state": "timed_out"
+        },
+        {
+          "state": "timed_out"
+        }
+      ],
+      "chosen_stage": null,
+      "missed": [
+        2,
+        1
+      ],
+      "done": false,
+      "clause_dropped": false,
+      "clause_waived": false,
+      "offers": [],
+      "last_auto": {
+        "kind": "strike",
+        "slot": 0
+      },
+      "by_organiser": false,
+      "char_order": []
+    }
+  }
+]

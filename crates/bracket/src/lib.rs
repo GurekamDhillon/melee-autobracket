@@ -65,7 +65,7 @@ pub enum BracketError {
 }
 
 pub mod glicko;
-pub mod stages;
+pub mod procedure;
 
 mod double;
 mod seed;

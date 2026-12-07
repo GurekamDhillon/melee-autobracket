@@ -40,6 +40,8 @@ pub fn router() -> Router<AppState> {
         .route("/admin/api/queue/{id}/resolve", post(resolve_item))
         .route("/admin/api/ladder/disputes", get(disputes))
         .route("/admin/api/ladder/sets/{id}/resolve", post(resolve_set))
+        .route("/admin/api/ladder/sets/{id}/procedure", post(procedure_override))
+        .route("/admin/api/ladder/procedures", get(procedures))
         .route("/admin/api/ladder/replays/{set}/{file}", get(replay))
         .route("/admin/api/ladder/seasons", get(seasons).post(start_season))
         .route("/admin/api/ladder/reports", get(reports))
@@ -595,6 +597,51 @@ async fn resolve_set(
 ) -> Result<StatusCode, ApiError> {
     crate::ladder::routes::resolve_set(&state, &actor(&admin), id, &req.outcome).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /admin/api/ladder/sets/{id}/procedure {action, ...}`, as the ladder's admin route.
+async fn procedure_override(
+    State(state): State<AppState>,
+    admin: AdminUser,
+    Path(id): Path<i64>,
+    Json(req): Json<crate::ladder::routes::ProcedureOverride>,
+) -> Result<StatusCode, ApiError> {
+    crate::ladder::routes::procedure_override(&state, &actor(&admin), id, &req).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /admin/api/ladder/procedures`: the live bracket sets with a procedure, for the Review
+/// panel's overrides: the ladder set, its event and bracket set, the players' names, the game,
+/// the step, the chosen stage, whether an organiser paused it, and the stage ids it may be set
+/// to. Empty without the ladder.
+async fn procedures(State(state): State<AppState>, _admin: AdminUser) -> Result<Json<Value>, ApiError> {
+    if state.cfg.ladder.is_none() {
+        return Ok(Json(json!({ "sets": [] })));
+    }
+    let mut conn = state.db.acquire().await?;
+    let ids: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM ladder_sets WHERE event_id IS NOT NULL AND state = 'active' AND proc_game > 0 ORDER BY id",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut out = Vec::new();
+    for id in ids {
+        let Some(l) = crate::ladder::procedure::load(&mut conn, id).await? else { continue };
+        let Ok(st) = l.state() else { continue };
+        out.push(json!({
+            "id": id,
+            "event_id": l.link.event_id,
+            "set": l.link.set,
+            "a": crate::ladder::display_name(&mut conn, l.row.a).await?,
+            "b": crate::ladder::display_name(&mut conn, l.row.b).await?,
+            "game_no": l.row.game,
+            "step": st.step.map(|s| s.kind.as_str()),
+            "chosen_stage": st.chosen_stage,
+            "paused": l.row.org_pause,
+            "stages": st.stages.iter().map(|s| s.id).collect::<Vec<_>>(),
+        }));
+    }
+    Ok(Json(json!({ "sets": out })))
 }
 
 /// `GET /admin/api/ladder/replays/{set}/{sha}.slp`: a stored copy of a ladder game, as a

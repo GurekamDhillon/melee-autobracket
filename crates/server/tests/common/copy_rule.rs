@@ -92,6 +92,24 @@ pub const LABELS: &[&str] = &[
     // the players binder's own collection (pending owner OK)
     "Mine",
     "Season",
+    // the set page's procedure panel (scratch/bracket-strikes-plan.md S7): labels, and the plan's
+    // drafted wording, approved by the owner Dec 7 ("Ok to all"): these, "Coin toss: <name>
+    // strikes first", "<name> is striking / banning / picking", and the panel's and the admin
+    // Review panel's buttons and chips (Your turn · Strike / Ban / Pick, Accept, Decline,
+    // Offered · <stage>, Waive clause, Stage clause, Paused, Review, Won here, Organiser, You,
+    // Undo, +30s, Pause, Resume, First · <name>, Set stage, Restart game, Ladder set, Step)
+    "Set procedure",
+    "Keep this game",
+    "Hidden until both pick",
+    "Play on Slippi: Direct, code",
+    "When Slippi asks for the stage, pick",
+    "Coin toss: you strike first",
+    "Time's up: random strike",
+    "Time's up: random ban",
+    "Time's up: random pick",
+    "Changed by organiser",
+    "Paused by organiser",
+    "Offer this stage",
     // names
     "Mr. Game & Watch",
     "Fountain of Dreams",

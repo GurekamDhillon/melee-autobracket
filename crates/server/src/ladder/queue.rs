@@ -73,6 +73,11 @@ pub enum Status {
         /// next game (ingest.rs `settle`); absent when no wait is on.
         #[serde(skip_serializing_if = "Option::is_none")]
         rejoin: Option<Rejoin>,
+        /// A bracket set's procedure (ladder/procedure.rs): its preset and version, so a client
+        /// knows before it connects; absent for a ladder set (its stage stays random) and for a
+        /// bracket set without one.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        procedure: Option<ProcRef>,
     },
     /// Paired, but the opponent's client has not been seen again yet (it may be finishing an online
     /// game): the set starts when both are seen, or is dropped at `until` (unix seconds) and both
@@ -87,6 +92,13 @@ pub enum Status {
     Cooldown {
         until: i64,
     },
+}
+
+/// The status' `procedure`: `{"preset": "melee-standard", "version": 1}`.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct ProcRef {
+    pub preset: String,
+    pub version: u16,
 }
 
 /// The between-games wait: until when (unix seconds), and who dropped: `me` or `opponent`.
@@ -344,6 +356,14 @@ pub async fn status(state: &AppState, account: i64, now: i64) -> Result<Status, 
         let rejoin = wait.map(|(until, side)| Rejoin { until, side: if side == mine { "me" } else { "opponent" } });
         if let Some(link) = super::bracket::link_of(&mut conn, id).await? {
             let r = &link.ruleset;
+            let started: i64 = sqlx::query_scalar("SELECT proc_game FROM ladder_sets WHERE id = ?")
+                .bind(id)
+                .fetch_one(&mut *conn)
+                .await?;
+            let procedure = (started > 0).then(|| {
+                let p = r.procedure();
+                ProcRef { preset: p.preset, version: p.version }
+            });
             return Ok(Status::Matched {
                 opponent_main: None,
                 set_id: id,
@@ -364,6 +384,7 @@ pub async fn status(state: &AppState, account: i64, now: i64) -> Result<Status, 
                     direct: super::bracket::direct_ok(r),
                 }),
                 rejoin,
+                procedure,
             });
         }
         let opponent_main = super::mains(&mut conn, super::MainsOf::Season(season))
@@ -373,6 +394,7 @@ pub async fn status(state: &AppState, account: i64, now: i64) -> Result<Status, 
         return Ok(Status::Matched {
             event: None,
             rejoin,
+            procedure: None,
             opponent_main,
             set_id: id,
             opponent: super::display_name(&mut conn, opp).await?,
@@ -522,6 +544,8 @@ pub async fn tick(state: &AppState, now: i64) -> Result<(), sqlx::Error> {
     {
         let mut tx = begin_write(&state.db).await?;
         super::bracket::sync(&mut tx, now).await?;
+        // A new bracket set's procedure starts with its row, coin included (procedure.rs).
+        super::procedure::start_new(&mut tx, cfg, now).await?;
         tx.commit().await?;
     }
     pair(state, now).await?;
@@ -532,12 +556,18 @@ pub async fn tick(state: &AppState, now: i64) -> Result<(), sqlx::Error> {
     )
     .fetch_all(&state.db)
     .await?;
+    let live: Vec<i64> = active.iter().map(|r| r.0).collect();
     for (id, a, b, code_a, code_b, created, last, bracket_set) in active {
         let mut tx = begin_write(&state.db).await?;
         super::ingest::settle(&mut tx, cfg, id, now).await?;
         if bracket_set {
             // No ladder no-show or abandoned voiding: the bracket's stalled-set check decides.
+            // The procedure: due moves, pauses, and the revision to its long-polls.
+            let rev = super::procedure::tick_set(&mut tx, cfg, id, now).await?;
             tx.commit().await?;
+            if let Some(rev) = rev {
+                state.ladder.procs.publish(id, rev);
+            }
             continue;
         }
 
@@ -596,6 +626,8 @@ pub async fn tick(state: &AppState, now: i64) -> Result<(), sqlx::Error> {
         }
         tx.commit().await?;
     }
+    // The procedure long-polls' watches of sets no longer active, with no one waiting.
+    state.ladder.procs.prune(&live);
     Ok(())
 }
 

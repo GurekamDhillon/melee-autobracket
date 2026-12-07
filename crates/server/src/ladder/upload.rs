@@ -458,6 +458,17 @@ async fn record(
         "desync" => (None, None, Some(super::bracket::Rejected::Replay("hard desync; replay it".to_string()))),
         _ => (winner(cfg, &facts).map(|p| i64::from(p != port_a)), None, rules(&facts)),
     };
+    // A bracket set's procedure (procedure.rs): the chosen stage and the declared fighters. A
+    // desync is replayed anyway.
+    let proc_check = if end == "desync" {
+        super::procedure::GameCheck::default()
+    } else {
+        super::procedure::check_game(&mut tx, sg.set_id, facts.stage, [char_of(port_a), char_of(port_b)]).await?
+    };
+    let rejected = match rejected {
+        None => proc_check.wrong_stage.clone().map(super::bracket::Rejected::Replay),
+        r => r,
+    };
     let excluded = rejected.as_ref().map(super::bracket::Rejected::reason);
     // The copy is written only once the game is recorded (after the commit below): a refused or
     // rolled-back upload leaves no file behind.
@@ -472,6 +483,7 @@ async fn record(
     .await?;
     let (up_a, up_b) = (i64::from(side == 0), i64::from(side == 1));
     let mut verify = false;
+    let new_game = existing.is_none();
     let game_id = match existing {
         Some((id, game_state, w, sa, sb, stage, kind)) => {
             let dup: Option<i64> = sqlx::query_scalar("SELECT id FROM ladder_uploads WHERE game_id = ? AND side = ?")
@@ -636,6 +648,9 @@ async fn record(
         .bind(sg.set_id)
         .execute(&mut *tx)
         .await?;
+    if new_game && rejected.as_ref().is_none_or(|r| matches!(r, super::bracket::Rejected::Replay(_))) {
+        super::procedure::after_game(&mut tx, sg.set_id, game_id, &proc_check).await?;
+    }
     super::ingest::settle(&mut tx, cfg, sg.set_id, now).await?;
     let (st, held): (String, i64) = sqlx::query_as("SELECT state, held FROM ladder_games WHERE id = ?")
         .bind(game_id)

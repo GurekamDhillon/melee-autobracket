@@ -436,11 +436,12 @@ request: an omitted or null field clears it, as does an empty or all-whitespace 
 | `allowed_gecko` | [string] | permitted Gecko code lists, lowercase hex SHA-256 |
 | `any_client` | boolean | any-client mode (default false; README, "Any client mode"): uploads agree on their derived outcome instead of identical `raw` bytes, and a diverging re-simulation is `UnverifiedForeign`; left out of responses when false |
 | `starter_stages` | [integer], optional | the stages game 1's strikes are over, each one of `legal_stages`; absent or `[]` (the default) means all of `legal_stages` |
-| `stage_bans` | integer, optional | stages the winner of a game bans before the loser picks the next game's stage; absent means 2; a value given must be fewer than `legal_stages` has (unless there is only one); either way at most one fewer than `legal_stages` has are banned, so a stage is left to pick |
+| `stage_bans` | integer, optional | stages the winner of a game bans before the loser picks the next game's stage; absent means 1 in a best of 3 (or less) and 0 in a best of 5 (or more), as Melee rulesets do; a value given must be fewer than `legal_stages` has (unless there is only one); either way at most one fewer than `legal_stages` has are banned, so a stage is left to pick |
+| `procedure` | object, optional | the set procedure for bracket sets played from the site (stage strikes, bans, picks under the stage clause, character order; [set-procedure.md](set-procedure.md)); absent means the `melee-standard` preset built from `legal_stages`, `starter_stages` and `stage_bans`; one given must keep its stages inside `legal_stages` |
 
 In a request every field is optional (missing ones take the defaults shown here).
 
-`starter_stages` and `stage_bans` are the exception to "struct fields are always present": a
+`starter_stages`, `stage_bans` and `procedure` are the exception to "struct fields are always present": a
 response leaves them out while they are at their defaults (empty, absent), so a ruleset
 without stage selection reads exactly as it did before they existed, including to older
 clients, which refuse unknown `Ruleset` fields. An event that sets either needs a client from
@@ -513,6 +514,7 @@ and no page's HTML carries the URL (it reaches the page through this route).
 | `summary` | `EventSummary` | |
 | `ruleset` | `Ruleset` | the event's rules |
 | `tags` | [string] | entrants' tags in seed order; an entrant id is an index into this list |
+| `accounts` | [integer or null] | the web account each entrant (by seed, as `tags`) belongs to: the account that owns its player; null for a player no account owns, or an anonymised account. Servers before it leave it out, read as `[]` |
 | `bracket` | `Bracket` or null | null until the event starts |
 | `scores` | [[set id, [wins slot 0, wins slot 1]]] | one entry per set that has become ready (is being played or is decided) |
 | `decided_by` | [[set id, how]] | sets decided other than by played games: `"award"`, `"dq"` or `"double-dq"`; their scores count only the games played before |
@@ -545,6 +547,7 @@ and no page's HTML carries the URL (it reaches the page through this route).
     "allowed_gecko": []
   },
   "tags": ["Maple", "Arbour"],
+  "accounts": [7, null],
   "bracket": {
     "format": "SingleElim",
     "entrants": 2,
@@ -776,7 +779,7 @@ strictly higher, so equal ranks share a place (single elimination gives 1, 2, 3,
 | Field | Type | |
 |---|---|---|
 | `summary` | `EventSummary` | `state` is always `"complete"` |
-| `placings` | [`Placing`] | one per entrant: `place` (1-based) and `tag` |
+| `placings` | [`Placing`] | one per entrant: `place` (1-based), `tag` and `account_id` (the account that owns the player, as `EventView` `accounts`; null for none; servers before it leave it out) |
 
 <!-- checked: EventResult -->
 ```json
@@ -791,10 +794,10 @@ strictly higher, so equal ranks share a place (single elimination gives 1, 2, 3,
     "created_at": 1763200000
   },
   "placings": [
-    {"place": 1, "tag": "Maple"},
-    {"place": 2, "tag": "Arbour"},
-    {"place": 3, "tag": "Zest"},
-    {"place": 3, "tag": "Cody"}
+    {"place": 1, "tag": "Maple", "account_id": 7},
+    {"place": 2, "tag": "Arbour", "account_id": null},
+    {"place": 3, "tag": "Zest", "account_id": null},
+    {"place": 3, "tag": "Cody", "account_id": null}
   ]
 }
 ```

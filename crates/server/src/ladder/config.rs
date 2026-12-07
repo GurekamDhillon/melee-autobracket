@@ -115,7 +115,26 @@ pub struct LadderConfig {
     /// unless the opponent disputes it first; their confirm counts it at once.
     #[serde(default = "default_lone_upload")]
     pub lone_upload_secs: i64,
+    /// The key of bracket set procedures' draws (the coin, random stages, timeout moves:
+    /// HMAC-SHA256, ladder/procedure.rs). At least 32 characters; never in `Debug`. Absent:
+    /// bracket sets are played without a procedure, as before.
+    #[serde(default)]
+    pub procedure_secret: Option<ProcedureSecret>,
 }
+
+/// [`LadderConfig::procedure_secret`]: shown as `<redacted>` in `Debug`.
+#[derive(Deserialize, Clone, PartialEq, Eq)]
+#[serde(transparent)]
+pub struct ProcedureSecret(pub String);
+
+impl std::fmt::Debug for ProcedureSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
+/// Shortest accepted `ladder.procedure_secret`.
+pub const MIN_PROCEDURE_SECRET_CHARS: usize = 32;
 
 /// Where the ladder's live games come from.
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -322,6 +341,11 @@ impl LadderConfig {
     pub fn validate(&self) -> anyhow::Result<()> {
         if self.verify_sample_pct > 100 {
             bail!("ladder.verify_sample_pct must be 0 to 100");
+        }
+        if let Some(secret) = &self.procedure_secret {
+            if secret.0.chars().count() < MIN_PROCEDURE_SECRET_CHARS {
+                bail!("ladder.procedure_secret must be at least {MIN_PROCEDURE_SECRET_CHARS} characters");
+            }
         }
         if self.upload_skew_secs < 30 || self.upload_max_bytes < 1024 || self.max_client_keys < 1 {
             bail!("ladder.upload_skew_secs must be at least 30, upload_max_bytes 1024, max_client_keys 1");

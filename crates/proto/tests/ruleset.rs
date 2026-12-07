@@ -60,23 +60,27 @@ fn old_ruleset_json_still_decodes() {
     }"#;
     let r: Ruleset = serde_json::from_str(old).unwrap();
     assert_eq!(r.stage_bans, None);
-    assert_eq!(r.effective_stage_bans(), 2);
+    assert_eq!(r.effective_stage_bans(3), 1);
+    assert_eq!(r.effective_stage_bans(5), 0);
     assert!(r.starter_stages.is_empty());
+    assert!(r.procedure.is_none());
     assert_eq!(r, Ruleset::default());
 }
 
-/// `stage_bans` left out is 2, or fewer when there are not enough legal stages to leave one to
-/// pick; only an explicit value is checked against the legal stages, and only when there is
-/// more than one.
+/// `stage_bans` left out is 1 in a best of 3 and 0 in a best of 5 (Melee rulesets), or fewer
+/// when there are not enough legal stages to leave one to pick; only an explicit value is
+/// checked against the legal stages, and only when there is more than one.
 #[test]
 fn stage_bans_default_fits_the_legal_stages() {
-    for (legal, bans) in [(vec![32], 0), (vec![31, 32], 1), (vec![8, 31, 32], 2)] {
+    for (legal, bans) in [(vec![32], 0), (vec![31, 32], 1), (vec![8, 31, 32], 1)] {
         let r = Ruleset {
             legal_stages: legal.clone(),
             ..Ruleset::default()
         };
         r.validate().unwrap();
-        assert_eq!(r.effective_stage_bans(), bans, "{legal:?}");
+        assert_eq!(r.effective_stage_bans(3), bans, "{legal:?}");
+        assert_eq!(r.effective_stage_bans(1), bans, "{legal:?}");
+        assert_eq!(r.effective_stage_bans(5), 0, "{legal:?}");
     }
     let one = Ruleset {
         legal_stages: vec![32],
@@ -85,13 +89,21 @@ fn stage_bans_default_fits_the_legal_stages() {
     };
     one.validate().unwrap();
     // Clamped so a stage is always left to pick.
-    assert_eq!(one.effective_stage_bans(), 0);
+    assert_eq!(one.effective_stage_bans(3), 0);
     let three = Ruleset {
         legal_stages: vec![8, 31, 32],
         stage_bans: Some(1),
         ..Ruleset::default()
     };
-    assert_eq!(three.effective_stage_bans(), 1);
+    assert_eq!(three.effective_stage_bans(3), 1);
+    // An explicit value holds in a best of 5 too, and still clamps.
+    assert_eq!(three.effective_stage_bans(5), 1);
+    let many = Ruleset {
+        legal_stages: vec![8, 31, 32],
+        stage_bans: Some(2),
+        ..Ruleset::default()
+    };
+    assert_eq!(many.effective_stage_bans(5), 2);
     let two = Ruleset {
         legal_stages: vec![31, 32],
         stage_bans: Some(2),
@@ -164,4 +176,27 @@ fn default_ruleset_encodes_as_before() {
     assert!(json.contains(r#""starter_stages":[31,32]"#), "{json}");
     assert!(json.contains(r#""stage_bans":1"#), "{json}");
     assert_eq!(serde_json::from_str::<Ruleset>(&json).unwrap(), r);
+}
+
+/// An explicit procedure is encoded, decodes back, and is checked by `validate`.
+#[test]
+fn procedure_field_round_trips_and_is_validated() {
+    let mut p = Ruleset::default().procedure();
+    p.preset = "custom".into();
+    let r = Ruleset {
+        procedure: Some(p.clone()),
+        ..Ruleset::default()
+    };
+    r.validate().unwrap();
+    let json = serde_json::to_string(&r).unwrap();
+    assert!(json.contains(r#""procedure":{"preset":"custom""#), "{json}");
+    assert_eq!(serde_json::from_str::<Ruleset>(&json).unwrap(), r);
+    assert_eq!(r.procedure(), p);
+    p.pools.counterpicks = vec![99];
+    let r = Ruleset {
+        procedure: Some(p),
+        ..Ruleset::default()
+    };
+    let err = r.validate().unwrap_err();
+    assert!(err.starts_with("procedure.pools.counterpicks"), "{err}");
 }

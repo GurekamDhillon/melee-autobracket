@@ -1,0 +1,41 @@
+/* The set page's procedure panel (ladder-procedure.js): six stage cards, the turn line and timer,
+   the characters, the Direct line. On the site's tokens; the ladder panel (.ld-panel) around it. */
+.ld .sp { margin: 28px 0 24px; }
+.sp-turn { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; margin-top: 12px; }
+.sp-line { font-size: 20px; font-weight: 600; }
+.sp-clock { font-size: 28px; }
+.sp-note { margin-top: 6px; }
+.sp-stages { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; margin-top: 14px; }
+.sp-cell {
+  position: relative; display: flex; flex-direction: column; align-items: stretch; gap: 6px;
+  min-width: 0; padding: 8px; text-align: left; color: inherit; font: inherit;
+  background: var(--color-surface); border: 1px solid var(--color-rule); border-radius: 10px;
+}
+.sp-cell:disabled { cursor: default; }
+.sp-act { cursor: pointer; border-color: var(--color-accent); }
+.sp-act:hover, .sp-act:focus-visible { background: var(--accent); }
+.sp-pic { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 6px; }
+.sp-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sp-by { min-height: 1em; }
+.sp-out { opacity: 0.4; }
+.sp-struck, .sp-banned { opacity: 0.55; filter: grayscale(1); }
+.sp-x { position: absolute; top: 8px; right: 10px; pointer-events: none; font-size: 18px; line-height: 1; }
+.sp-struck .sp-name, .sp-banned .sp-name { text-decoration: line-through; }
+.sp-won { border-style: dashed; }
+.sp-chosen { border-color: var(--color-success); box-shadow: 0 0 0 1px var(--color-success) inset; }
+.sp-org { outline: 1px dashed var(--color-rule); outline-offset: 2px; }
+.ld .sp-offers { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
+.sp-offer { display: inline-flex; align-items: center; gap: 6px; }
+.sp-pick { height: 30px; }
+.sp-who { display: flex; gap: 32px; margin: 20px 0 0; }
+.sp-who dd { margin: 2px 0 0; font-weight: 600; }
+.sp-chars { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 6px; margin-top: 12px; }
+.sp-char {
+  display: flex; align-items: center; gap: 6px; padding: 6px 8px; color: inherit; font: inherit; text-align: left;
+  background: var(--color-surface); border: 1px solid var(--color-rule); border-radius: 8px; cursor: pointer;
+}
+.sp-char:hover, .sp-char:focus-visible { border-color: var(--color-accent); }
+.sp-go { display: grid; gap: 6px; margin: 16px 0 12px; font-size: 18px; font-weight: 600; }
+@media (max-width: 900px) {
+  .sp-stages { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
