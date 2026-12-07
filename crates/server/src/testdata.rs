@@ -505,6 +505,8 @@ pub async fn remove(state: &AppState, actor: &Actor) -> Result<Value, ApiError> 
         // ladder
         format!("DELETE FROM game_reports WHERE game_id IN ({lgames}) OR account_id IN ({accounts})"),
         format!("DELETE FROM game_winprob WHERE game_id IN ({lgames})"),
+        format!("DELETE FROM game_moves WHERE game_id IN ({lgames})"),
+        format!("DELETE FROM game_moves_state WHERE game_id IN ({lgames})"),
         format!(
             "DELETE FROM recaps WHERE (scope = 'game' AND subject_id IN ({lgames}))
              OR (scope = 'set' AND subject_id IN ({lsets})) OR account_id IN ({accounts})"

@@ -34,6 +34,7 @@ pub mod link;
 pub mod live;
 pub mod logging;
 pub mod models;
+pub mod moves;
 pub mod net;
 pub mod packs;
 pub mod recap;
@@ -141,6 +142,7 @@ pub async fn build_app(cfg: Config, resim: Arc<dyn Resim>) -> anyhow::Result<(Ro
     let series = tokio::spawn(series::run(st));
     state.tasks.add(series.abort_handle());
     packs::start(&state);
+    moves::start(&state);
     if state.cfg.ladder.is_some() {
         let model = state.cfg.recaps.model_path.as_deref().and_then(|path| {
             winprob::WinProb::load(path)
