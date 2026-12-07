@@ -420,10 +420,14 @@ pub(super) fn finish_check(cfg: &LadderConfig, f: &ReplayFacts) -> Result<(), St
 }
 
 /// Matches the two players' copies of one game: the online match id and game number (Slippi
-/// 3.14+), else the seed and setup.
+/// 3.14+) with the game's random seed, else the seed and setup. Both copies of one game carry the
+/// same seed (it is synced, and the Game Start event holds it), so the seed costs nothing for a
+/// real duplicate; it keeps two different games apart when a client writes the same match id and
+/// game number twice (Dec 6: our client wrote game number 1 for a set's every game, and the second
+/// game was taken for the first one's copy and dropped).
 pub(super) fn game_key(f: &ReplayFacts, port_a: u8, port_b: u8) -> String {
     match (&f.match_id, f.game_number) {
-        (Some(m), Some(n)) => format!("m:{m}#{n}"),
+        (Some(m), Some(n)) => format!("m:{m}#{n}:{:08x}", f.random_seed),
         _ => {
             let ch = |port| f.players.iter().find(|p| p.port == port).map_or(0, |p| p.character);
             format!("s:{:08x}:{}:{}:{}", f.random_seed, f.stage, ch(port_a), ch(port_b))

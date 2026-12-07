@@ -582,3 +582,55 @@ async fn sampled_uploads_go_to_the_verifier_and_a_divergence_disputes() {
     }
     panic!("not disputed after a divergence");
 }
+
+/// Dec 6, the owner's first two-machine set: both games of a Direct set carried match id
+/// `mode.direct-9` game number 1 (a client bug). The second game must be a second game, not the
+/// first one's duplicate, and the upload answer carries the set's score from the uploader's side.
+#[tokio::test]
+async fn two_games_with_one_match_id_and_number_stay_two_games() {
+    let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(ladder_cfg())).await;
+    let set = paired(&app).await;
+    let (k1, k2) = (SigningKey::from_bytes(&[1; 32]), SigningKey::from_bytes(&[2; 32]));
+    let (id1, id2) = (register(&app, "sub-1", &k1).await, register(&app, "sub-2", &k2).await);
+    // game 1 and game 2: the same match id and game number 1, different seeds
+    let g1 = || game(1, 1).seed(11).build();
+    let g2 = || game(1, 1).seed(22).build();
+    let out = Up::new("sub-1", &k1, id1, set, 1, g1()).send(&app).await;
+    assert_eq!(out.0, 200, "{out:?}");
+    assert_eq!(out.1["set"]["state"], "active", "{out:?}");
+    let out = Up::new("sub-2", &k2, id2, set, 1, g1()).send(&app).await;
+    assert_eq!((out.0, &out.1["state"]), (200, &json!("counted")), "{out:?}");
+    // the set score, from each uploader's side (side a won: [1,0] for a, [0,1] for b)
+    assert_eq!(out.1["set"], json!({"state": "active", "wins": [0, 1]}), "{out:?}");
+    let out = Up::new("sub-1", &k1, id1, set, 2, g2()).send(&app).await;
+    assert_eq!(out.0, 200, "{out:?}");
+    let out = Up::new("sub-2", &k2, id2, set, 2, g2()).send(&app).await;
+    assert_eq!(out.1["state"], "counted", "{out:?}");
+    assert_eq!(out.1["set"], json!({"state": "done", "wins": [0, 2]}), "{out:?}");
+    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ladder_games WHERE set_id = ?")
+        .bind(set)
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(n, 2);
+    let s = set_json(&app, "sub-1", set).await;
+    assert_eq!((s["state"].as_str(), &s["wins"]), (Some("done"), &json!([2, 0])), "{s}");
+}
+
+/// The same side sending a different replay under a stored game key is refused loudly, never
+/// answered with the stored game's state; the same copy again is still just answered.
+#[tokio::test]
+async fn a_different_copy_under_a_stored_key_is_refused() {
+    let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(ladder_cfg())).await;
+    let set = paired(&app).await;
+    let k1 = SigningKey::from_bytes(&[1; 32]);
+    let id1 = register(&app, "sub-1", &k1).await;
+    let a = game(1, 1).build();
+    let b = game(1, 1).frame(4001, 1, 2, 41.0).build();
+    assert_ne!(a, b);
+    assert_eq!(Up::new("sub-1", &k1, id1, set, 1, a.clone()).send(&app).await.0, 200);
+    // a re-send of the same bytes (the spool): answered
+    assert_eq!(Up::new("sub-1", &k1, id1, set, 1, a).send(&app).await.0, 200);
+    let out = Up::new("sub-1", &k1, id1, set, 2, b).send(&app).await;
+    assert_eq!((out.0, code(&out)), (409, "game_key_conflict"), "{out:?}");
+}
