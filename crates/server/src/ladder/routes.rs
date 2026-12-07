@@ -28,6 +28,7 @@ pub fn router() -> Router<AppState> {
         .route("/cards/{account}/{file}", get(crate::cards::face))
         .route("/ladder/api/leaderboard", get(leaderboard))
         .route("/ladder/api/players/{id}", get(player))
+        .route("/ladder/api/players/{id}/moves", get(player_moves))
         .route("/ladder/api/sets/{id}", get(set))
         .route("/ladder/api/sets/{id}/frames/{game_no}", get(frames))
         .route("/ladder/api/models", get(models))
@@ -87,6 +88,49 @@ async fn models(State(state): State<AppState>) -> Result<Json<Value>, ApiError> 
         "punish": ids.get("punish"),
         "habits": ids.get("habits"),
     })))
+}
+
+/// The query of [`player_moves`]: the season (the current one when left out).
+#[derive(Deserialize)]
+struct MovesQuery {
+    season: Option<i64>,
+}
+
+/// `GET /ladder/api/players/{account}/moves?season=N`: the player's move stats of the season
+/// (`crate::moves::PlayerMove`), the badges they hold first, rarest first: `{moves: [...]}`. The
+/// numbers come from their replays, so the route follows the recap opt-out: a player who turned
+/// public recaps off is 404 to everybody but themselves (and then never cached). 404 for an
+/// account with no ladder link.
+async fn player_moves(
+    State(state): State<AppState>,
+    Path(account): Path<i64>,
+    Query(q): Query<MovesQuery>,
+    user: Result<WebUser, ApiError>,
+) -> Result<Response, ApiError> {
+    cfg(&state)?;
+    let not_found = || ApiError::new(StatusCode::NOT_FOUND, "no such ladder player");
+    let viewer = viewer(user);
+    let mut conn = state.db.acquire().await?;
+    let public: Option<i64> = sqlx::query_scalar(
+        "SELECT a.recaps_public FROM ladder_links l JOIN accounts a ON a.id = l.account_id WHERE l.account_id = ?",
+    )
+    .bind(account)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let off = match public {
+        None => return Err(not_found()),
+        Some(p) => p == 0,
+    };
+    if off && viewer != Some(account) {
+        return Err(not_found());
+    }
+    let season = match q.season {
+        Some(s) => s,
+        None => current_season(&mut conn, now_unix()).await?,
+    };
+    let moves = crate::moves::for_account(&mut conn, account, season).await?;
+    let cache = if off { "private, no-store" } else { "public, max-age=60" };
+    Ok(per_viewer(([(header::CACHE_CONTROL, HeaderValue::from_static(cache))], Json(json!({"moves": moves}))), off))
 }
 
 /// `GET /ladder/api/sets/{id}/frames/{game_no}`: the counted game's frames as the engine's
