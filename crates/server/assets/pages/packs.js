@@ -100,7 +100,7 @@
       // None to open: a way to the cards they have (the binder opens on its own collection).
       const a = el("a", "btn btn-accent", "No packs to open ▸ Your cards");
       a.href = "/players";
-      const li = el("li");
+      const li = el("li", "pk-empty");
       li.append(a);
       $("pk-list").replaceChildren(li);
     }

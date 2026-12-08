@@ -53,6 +53,11 @@ $("pk-list").replaceChildren();
 await make(async () => ({ packs: [] })).showList();
 oneLink("no packs", "No packs to open ▸ Your cards", "/players");
 
+// A server error is not "no packs": the list stays empty and shows no empty-state link.
+$("pk-list").replaceChildren();
+await make(async () => { throw { status: 500 }; }).showList();
+check("error: list items", $("pk-list").children.length, 0);
+
 await make(async () => ({ packs: [{ id: 1 }, { id: 2 }] })).showList();
 check("two packs", $("pk-list").children.length, 2);
 

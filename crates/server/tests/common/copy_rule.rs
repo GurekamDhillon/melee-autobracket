@@ -120,6 +120,13 @@ pub const LABELS: &[&str] = &[
     "Set ▸",
     // the packs page's empty state (owner OK 2026-12-08)
     "No packs to open ▸ Your cards",
+    // the 404 page, account menu, live view and Moonwalk bar (owner OK 2026-12-08)
+    "Not found",
+    "Home ▸",
+    "Admin",
+    "Event ▸",
+    "Watch ▸",
+    "melee.rs ▸",
     // names
     "Mr. Game & Watch",
     "Fountain of Dreams",
@@ -132,14 +139,7 @@ pub const LABELS: &[&str] = &[
 
 /// Placeholder strings awaiting the owner's OK: (string, where it appears). Accepted like
 /// [`LABELS`] until then.
-pub const PENDING: &[(&str, &str)] = &[
-    ("Not found", "the 404 page: tab, heading"),
-    ("Home ▸", "the 404 page: the way back"),
-    ("Admin", "account menu"),
-    ("Event ▸", "live view"),
-    ("Watch ▸", "live view"),
-    ("melee.rs ▸", "Moonwalk bar"),
-];
+pub const PENDING: &[(&str, &str)] = &[];
 
 /// The words of `s`: whitespace-separated tokens that start with a letter and hold only
 /// letters, an apostrophe or an inner hyphen (`Sign-ups`), once quotes and brackets around them

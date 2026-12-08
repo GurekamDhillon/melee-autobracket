@@ -2,6 +2,7 @@
    cards laid flat once a pack is done. In the overlay (`.pk-embed`) the site's chrome is hidden
    and the stage fills the frame. */
 .pk-list { list-style: none; margin: 24px 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 22px; }
+.pk-list > .pk-empty { grid-column: 1 / -1; }
 .pk-list[hidden], .pk-open[hidden], .pk-done[hidden] { display: none; }
 .pk-wrap { position: relative; display: grid; grid-template-rows: auto 1fr auto; gap: 10px; aspect-ratio: 5 / 8; padding: 18px 16px 14px; border-radius: 10px; overflow: hidden; color: #fff; text-decoration: none;
   background: linear-gradient(160deg, var(--pk-a), var(--pk-b) 55%, var(--pk-c));

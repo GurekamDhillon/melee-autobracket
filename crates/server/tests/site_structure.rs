@@ -340,7 +340,7 @@ async fn live_and_moonwalk_link_onward() {
     assert_eq!(copy_rule::prose_in(&live), Vec::<String>::new());
 
     let mw = browser(&app, "/moonwalk").await.text().await.unwrap();
-    let bar = mw.split(r#"<div class="mw-bar">"#).nth(1).unwrap().split(r#"<div class="mw-controls""#).next().unwrap();
+    let bar = mw.split(r#"<div class="mw-bar">"#).nth(1).expect("mw-bar").split(r#"<div class="mw-controls""#).next().unwrap();
     let hrefs: Vec<&str> = bar
         .split("<a ")
         .skip(1)
