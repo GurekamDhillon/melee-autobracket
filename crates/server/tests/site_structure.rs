@@ -153,6 +153,28 @@ async fn guesses_redirect() {
 }
 
 #[tokio::test]
+async fn account_packs_redirects_with_identity() {
+    use autobracket_server::testkit::TestWeb;
+    let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(base_ladder())).await;
+    let res = plain(&app, "/account/packs?x=1").await;
+    assert_eq!(res.status(), 302);
+    assert_eq!(res.headers()["location"], "/packs?x=1");
+
+    let who = TestWeb::player("sub-packs");
+    let token = app.id_token(&who).expect("a token");
+    let res = client()
+        .get(format!("{}/account/packs", app.url))
+        .header("x-auth-request-user", "sub-packs")
+        .header("x-id-token", format!("Bearer {token}"))
+        .header("x-autobracket-proxy", autobracket_server::testkit::TEST_PROXY_SECRET)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 302);
+    assert_eq!(res.headers()["location"], "/packs");
+}
+
+#[tokio::test]
 async fn phase_one_guesses_are_temporary() {
     // Every GUESSES row but /settings is 302: a cached 301 would fight a later phase's move.
     let app = TestApp::spawn(|_| {}).await;

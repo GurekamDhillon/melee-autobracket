@@ -769,6 +769,7 @@ async fn shell_bar_end_has_the_account_menu_and_live_pill() {
         assert!(end.contains(needle), "{needle}");
     }
     let menu = end.split(r#"role="menu""#).nth(1).unwrap().split("</ul>").next().unwrap();
+    assert!(menu.contains(r#"<li role="none" id="acct-admin" hidden>"#), "the Admin item starts hidden");
     let items: Vec<(&str, &str)> = menu
         .split(r#"<a role="menuitem""#)
         .skip(1)
@@ -978,7 +979,9 @@ async fn documented_routes_exist() {
     );
     // With sign-in configured, so the web routes (8.x) answer 401 rather than not existing.
     let app = TestApp::spawn_identity(|_| {}).await;
-    let client = reqwest::Client::new();
+    // Redirects are not followed: a documented redirect (`/account/packs`) exists when it
+    // answers, whatever its target needs (`/packs` is 404 without `[ladder]`).
+    let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
     // Rows of section 4's table, counted exactly; the section 8.x tables grow with their tasks.
     let mut section_4 = 0;
     let mut in_section_4 = false;
