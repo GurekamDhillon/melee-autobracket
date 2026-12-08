@@ -23,7 +23,7 @@ const IDLE_SLEEP: Duration = Duration::from_secs(10);
 /// Pause after a database error.
 const ERROR_SLEEP: Duration = Duration::from_secs(30);
 /// Swings smaller than this much win% are not stored.
-const SWING_MIN_DELTA: f32 = 0.08;
+pub(crate) const SWING_MIN_DELTA: f32 = 0.08;
 
 /// Runs until the task is aborted. Without a model nothing is processed: the loop logs once
 /// and ends, and recaps are built without win%.

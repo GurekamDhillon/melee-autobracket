@@ -276,7 +276,7 @@ impl Game {
             self.win.get(i).map(|&(_, p)| r3(if port == lower { p } else { 1.0 - p }))
         };
         let swings: Vec<Value> = if self.win.len() > 1 {
-            winprob::swings(&series, &self.frames, crate::routes::overlay::MIN_SWING)
+            winprob::swings(&series, &self.frames, crate::recap::worker::SWING_MIN_DELTA)
                 .into_iter()
                 .filter(|s| s.delta.is_finite())
                 .map(|s| {

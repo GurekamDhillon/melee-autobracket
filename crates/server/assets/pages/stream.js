@@ -444,7 +444,7 @@
   // The rail's swings: this game's, newest first.
   let shownSwings = new Set();
   function drawSwings(d, names) {
-    const list = (d.swings || []).filter((s) => s.delta >= MIN_SWING).slice().reverse();
+    const list = (d.swings || []).slice().reverse();
     $("swings-n").textContent = String(list.length);
     const next = new Set();
     $("swings").replaceChildren(...(list.length ? list.slice(0, 8).map((s) => {
