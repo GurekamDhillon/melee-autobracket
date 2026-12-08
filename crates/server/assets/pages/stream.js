@@ -441,6 +441,23 @@
     lastOpenings = seen;
   }
 
+  // The rail's swings: this game's, newest first.
+  let shownSwings = new Set();
+  function drawSwings(d, names) {
+    const list = (d.swings || []).filter((s) => s.delta >= MIN_SWING).slice().reverse();
+    $("swings-n").textContent = String(list.length);
+    const next = new Set();
+    $("swings").replaceChildren(...(list.length ? list.slice(0, 8).map((s) => {
+      next.add(s.id);
+      const li = el("li", (s.by === 0 ? "a" : "b") + (shownSwings.has(s.id) ? "" : " new"));
+      const who = el("span", "who", names[s.by]);
+      who.append(el("span", null, s.kind === "stock" ? "Stock" : "Hit"));
+      li.append(el("span", "d", "+" + Math.round(s.delta * 100) + "%"), who, el("span", "at", clock(s.from_frame)));
+      return li;
+    }) : [el("li", "sd-empty", dash)]));
+    shownSwings = next;
+  }
+
   function drawDesk() {
     const desk = $("desk");
     const line = featured ? lines.find((l) => keyOf(l.event_id, l.set_id) === featured) : null;
@@ -448,6 +465,8 @@
     desk.classList.toggle("idle", !line || !d);
     if (!line || !d) {
       $("ld-where").textContent = "Stream";
+      $("swings").replaceChildren(el("li", "sd-empty", dash));
+      $("swings-n").textContent = "0";
       return;
     }
     const m = meta(line);
@@ -499,6 +518,7 @@
     }
     swingsPrimed = gameKey;
     if (!popBusy) popNext();
+    drawSwings(d, names);
 
     drawDanger(d, names);
     drawPunish(d, names);

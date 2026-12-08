@@ -77,6 +77,15 @@
 .sd-next .who span { color: var(--color-text-subtle); font-weight: 400; margin-inline: 6px; }
 .sd-next .when { font: 500 12px var(--f-mono); color: var(--color-text-muted); white-space: nowrap; }
 
+.sd-swings { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.sd-swings li { display: grid; grid-template-columns: 64px minmax(0, 1fr) auto; align-items: baseline; gap: 10px; }
+.sd-swings li.new { animation: sd-in 0.4s var(--ease-standard) both; }
+.sd-swings .d { font: italic 700 24px/1 var(--f-display); color: var(--color-text); }
+.sd-swings li.a .d { color: var(--color-accent); }
+.sd-swings .who { font-weight: 600; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sd-swings .who span { font: 500 11px var(--f-mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--color-text-subtle); margin-left: 8px; }
+.sd-swings .at { font: 500 12px var(--f-mono); color: var(--color-text-muted); }
+
 /* ---- the desk: the featured game's live model stats ------------------------------------ */
 .sd-desk { position: relative; margin-top: var(--sd-gap); padding: 16px 22px 18px; border-radius: 14px; overflow: hidden; isolation: isolate;
   background: linear-gradient(100deg, rgba(255, 90, 54, 0.10) 0%, rgba(255, 90, 54, 0) 30%), repeating-linear-gradient(115deg, rgba(255, 255, 255, 0.018) 0 2px, transparent 2px 14px), var(--color-surface-raised);
@@ -210,5 +219,5 @@
   .sd-bar-n { font-size: 24px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .sd-offair-cut, .sd-offair-word .ld-num, .sd-desk-tag .lv-dot, .sd-last li.new { animation: none; }
+  .sd-offair-cut, .sd-offair-word .ld-num, .sd-desk-tag .lv-dot, .sd-last li.new, .sd-swings li.new { animation: none; }
 }
