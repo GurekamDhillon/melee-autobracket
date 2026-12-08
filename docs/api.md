@@ -19,6 +19,7 @@ Contents:
 6. [What a player's client does](#6-what-a-players-client-does)
 7. [Round names](#7-round-names)
 8. [Accounts and in-game client](#8-accounts-and-in-game-client)
+9. [Card pages and clips](#9-card-pages-and-clips)
 
 ## 1. Conventions
 
@@ -1507,3 +1508,110 @@ This continues the route table of [section 4](#4-routes).
 
 | Method | Path | Who | Request body | Success | Other statuses |
 |---|---|---|---|---|---|
+
+## 9. Card pages and clips
+
+The card inspect page and the moment clips (`crates/server/src/card_view.rs`,
+`crates/server/src/clips.rs`; the operator's view is `docs/ladder.md`, "Card pages and clips").
+Every route here is a ladder route: 404 without `[ladder]`. They are listed in their own table,
+with the method in the Route cell, because the route tables above are checked against a test
+server that has no ladder.
+
+Who may call: **public**; **clip worker** (`Authorization: Bearer cw_<64 lowercase hex>`, a
+live key of `clip_worker_keys`; anything else, including an organiser signature, is 401
+`{"error"}`); **organiser key** (signed, as in [section 2](#2-signing-a-request); a worker key
+alone is 401). Refusals with a `code` answer `{"error", "code"}`.
+
+| Route | Who | Request body | Success | Other statuses |
+|---|---|---|---|---|
+| `GET /cards/view/{kind}/{account}/{season}`, `GET /cards/view/{kind}/{account}/{season}/{card_ref}` | public | none | 200 HTML card page, CSP with `media-src 'self'`; only the address is checked | 404 not a canonical card address |
+| `GET /cards/api/view/{kind}/{account}/{season}`, `GET /cards/api/view/{kind}/{account}/{season}/{card_ref}` | public (signed in: `owned`) | none | 200 the card (below) | 404 not canonical, no such card, anonymised player |
+| `GET /cards/clip/{moment}.mp4` | public, recap rule | none; `Range` (one range), `If-Range` | 200 or 206 `video/mp4` | 404 not `ready`, hidden, unknown, malformed; 416 range past the end |
+| `POST /v1/clips/claim` | clip worker | `{engine, slots, caps}` | 200 `{jobs: [...]}` | 400 `bad_request` |
+| `POST /v1/clips/heartbeat` | clip worker | `{jobs: [moment...], engine, slots, caps}` | 200 `{held, lost}` | 400 `bad_request` (also more than 32 jobs) |
+| `GET /v1/clips/{moment}/replay` | clip worker, lease holder | none | 200 the `.slp` bytes, `application/octet-stream` | 404 no live lease, replay missing |
+| `PUT /v1/clips/{moment}` | clip worker, lease holder | the mp4; header `X-Clip-Sha256` | 200 `{moment, state: "ready", duplicate}` | 409 `lease`, 413 `too_large`, 400 `not_mp4`, 400 `sha` (in that order) |
+| `POST /v1/clips/{moment}/fail` | clip worker, lease holder | `{reason}`: `not_exact`, `encoder`, `paused` or `error` | 200 `{moment, state, reason, attempts}` | 400 `bad_request`, 409 `lease` |
+| `POST /v1/admin/clips/keys` | organiser key | `{label}` (1 to 40 printable characters, trimmed) | 200 `{id, key}`: `key` is `cw_<64 hex>`, shown this once (`autobracket admin clips key add <label>`) | 400 `bad_label` |
+| `DELETE /v1/admin/clips/keys/{id}` | organiser key | none | 200 `{id, revoked: true}`, again the same (`clips key revoke <id>`) | 404 no such key |
+| `POST /v1/admin/clips/backfill` | organiser key | none | 200 `{queued, windowed, no_replay}`: the sweep, run now (`clips backfill`) | — |
+| `GET /v1/admin/clips/workers` | organiser key | none | 200 `{workers: [...]}` (`clips workers`) | — |
+
+The admin routes are audited (`clips.key.add`, `clips.key.revoke`, `clips.backfill`).
+
+**Card addresses.** `{kind}` is `player`, `move`, `whiff` or `moment`; `{account}` and
+`{season}` are ids in plain decimal (no sign, no leading zero, at most 18 digits). `{card_ref}`
+is empty for a player card; for a move or whiff card `<character>/<move>` or
+`<character>/<move>/<variant>` (a fighter or `any`, a catalog move, `bare` or `fx`; the full card
+names no variant); for a moment card its id in plain decimal. Any other spelling is 404, so each
+card has one address. The collection and pack answers give each card's address as `view`.
+
+**The card** (`GET /cards/api/view/...`):
+
+```json
+{"kind": "moment", "account": 3, "season": 2, "ref": "17", "view": "/cards/view/moment/3/2/17",
+ "name": "P3", "face": "/cards/moment/17.png", "fighter": "falcon", "move": "knee", "title": null,
+ "rarity": "secret", "foil": false, "season_no": 1, "season_name": "Season 1",
+ "owned": null, "player": null,
+ "source": {"set": 12, "game_no": 2, "stage": 31, "frame": 5,
+            "opponent": {"account": 4, "name": "P4"}, "recap": "/ladder/sets/12/recap"},
+ "clip": {"state": "ready", "url": "/cards/clip/17.mp4"}}
+```
+
+- `player`: `{rank, rating}` for a player card (404 when the player has no card that season),
+  else null.
+- Move and whiff cards exist while someone holds that exact key: `rarity` the best held copy's,
+  `foil` whether any held copy is foil, `fighter` null for `any/<move>`, `title` the card's name.
+- Moment cards exist when the moment's account and season are the path's and a pack gave it out
+  or someone holds it; `rarity` is `secret`. `source.frame` is the Slippi frame of the moment;
+  `source.recap` is the set's public recap address as the viewer may see it, or null.
+- `clip.state`: `ready` (with `url`), `queued` (waiting or rendering), `none` (no clip, or no job
+  yet, or hidden). Player, move and whiff cards are always `none`: clips are for moment cards
+  only.
+- `owned`: the viewer's count when signed in and holding the card, else null.
+- **Recap rule.** When either player of the moment's set turned public recaps off, anyone but the
+  set's two players gets `source: null` and `clip: {"state": "none", "url": null}`.
+- Headers: `Vary: Cookie`; `Cache-Control: no-store` signed in and on every error,
+  `no-cache` for a signed-out moment answer.
+
+**Clips** (`GET /cards/clip/{moment}.mp4`): served only while the job is `ready` and the viewer
+passes the recap rule; every other case is 404 (`no-store`). One byte range (`bytes=a-b`,
+`bytes=a-`, `bytes=-n`) gets 206 with `Content-Range`; several ranges or a malformed one get the
+whole file (200); a range wholly past the end gets 416 (`Content-Range: bytes */<len>`,
+`no-store`, no `ETag`). `Range` is honoured on GET only. `ETag` is the clip's SHA-256 (quoted);
+an `If-Range` that is not that tag gets the whole file. Always `Accept-Ranges: bytes`,
+`X-Content-Type-Options: nosniff`, `Cross-Origin-Resource-Policy: same-origin`, `Vary: Cookie`.
+`Cache-Control: public, max-age=300` while neither player opted out, else `private, no-store`.
+
+**Claim.** `engine` 12–64 hex digits (lowercased), `slots` 0–8, `caps` at most 16 names of
+`a-z 0-9 _ -` (repeats dropped). Each job:
+`{moment, game_id, port, from, to, kind: "moment", replay: "/v1/clips/{moment}/replay", lease_secs: 120, heartbeat_secs: 30}`.
+At most `slots` minus the key's live leases are handed out, none without both `gpu` and `nvenc`
+in `caps`. Eligible: `queued` with a window; `rendering` whose lease ran out (taking it over
+counts an attempt; at 3 the job becomes `none`/`failed` and is skipped); `none`/`not_exact` with
+a window and never failed `not_exact` by this `engine`. Order: newest season first, then moment
+id. A claim (and a heartbeat) stores `engine`, `slots`, `caps` and the time on the key.
+
+**Heartbeat.** Every 30 s; a lease lasts 120 s from the claim or the last heartbeat. Each listed
+job the key still holds live is renewed (`held`); every other listed id is `lost` and is never
+revived.
+
+**Upload.** A job already `ready` drops any upload: 200 `duplicate: true`, nothing written or
+changed. Otherwise the checks run in the order of the table; the size limit is the server's
+`[ladder] clip_max_bytes` (default 24 MiB, 1 to 64 MiB; the route reads at most 64 MiB). The mp4
+check is an `ftyp` box at offset 4 that fits the body. A good upload becomes `ready`
+(`duplicate: false`), is stored as `<replay_dir>/ladder-clips/<moment>-<sha[..12]>.mp4`, and any
+older clip file of the moment is deleted.
+
+**Fail.** `not_exact` → `none`/`not_exact`, retried once per new engine build; `paused` →
+`queued`, no attempt counted; `encoder`, `error` → an attempt counted, `queued`, or
+`none`/`failed` at 3.
+
+**Workers.** `{workers: [{id, name, caps, slots, engine, last_heartbeat_at, online, jobs,
+jobs_per_min, done_total, revoked}]}`, every key by id: `name` is the key's label, `online` a
+heartbeat within 60 s, `jobs` the moments it holds a live lease on, `jobs_per_min` its `ready`
+jobs updated in the last 600 s over 10.
+
+**The leaderboard** (`GET /ladder/api/leaderboard`, `docs/ladder.md` "Routes") also carries
+`season_id` beside `season` (the name) and `season_no`: the binder links season cards to
+`/cards/view/player/{account}/{season_id}`.

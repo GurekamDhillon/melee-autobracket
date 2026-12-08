@@ -5,6 +5,11 @@
 //! answer is the same for everyone but two things: copies owned (`owned`, a holder's own count)
 //! and a moment's source and clip, hidden from outsiders when either player of its set turned
 //! public recaps off ([`crate::clips::visible`]). Every route answers 404 without `[ladder]`.
+//!
+//! A card's page exists when its card does: a player's card that season, a move or whiff key
+//! someone holds, a moment a pack gave out or someone holds (under its own account and season
+//! only). Only moment cards have a clip. Routes and fields: `docs/api.md` section 9; the page:
+//! `docs/ladder.md` "Card pages and clips".
 
 use axum::extract::{Path, State};
 use axum::http::{header, HeaderValue, StatusCode};

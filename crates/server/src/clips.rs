@@ -1,12 +1,24 @@
-//! Clips of moment cards (spec `2026-12-07-card-inspect-page-design.md`): one `card_clips` job per
-//! moment card that someone holds or a pack has given out, rendered by a clip worker from the
-//! game's replay.
+//! Clips of moment cards (spec `2026-12-07-card-inspect-page-design.md`; operator notes in
+//! `docs/ladder.md` "Card pages and clips", routes in `docs/api.md` section 9): one `card_clips`
+//! job per moment card that someone holds or a pack has given out, rendered by a clip worker from
+//! the game's replay. Move and whiff cards get no clip.
 //!
-//! [`queue`] adds (or, when the moment changed, resets) a job; [`packs::grant`](crate::packs::grant)
-//! calls it for a pack's moment slot. [`sweep`] runs after each move-stats tick
-//! ([`crate::moments::after_tick`]): it queues every granted or held moment, then reads each new
-//! job's replay for its frame [`window`]; a job whose replay is missing or unreadable waits as
-//! `none`/`no_replay` until the replay is back.
+//! - **Jobs.** [`queue`] adds (or, when the moment changed, resets) a job;
+//!   [`packs::grant`](crate::packs::grant) calls it for a pack's moment slot. [`sweep`] runs after
+//!   each move-stats tick ([`crate::moments::after_tick`]) and on `clips backfill`: it queues every
+//!   granted or held moment, then reads each new job's replay for its frame [`window`]; a job whose
+//!   replay is missing or unreadable waits as `none`/`no_replay` until the replay is back.
+//! - **Worker keys.** [`ClipWorker`] (`Bearer cw_<64 hex>`, `clip_worker_keys`), issued and
+//!   revoked by the organiser ([`add_key_route`], [`revoke_key_route`]); never an organiser key.
+//! - **Worker API** (many machines). [`claim_route`] (slots and caps, newest season first),
+//!   [`heartbeat_route`] (a [`LEASE_SECS`] lease renewed every [`HEARTBEAT_SECS`]),
+//!   [`replay_route`], [`upload_route`] (idempotent once `ready`; written to
+//!   `<replay_dir>/`[`CLIP_DIR`]), [`fail_route`] (`not_exact` retried once per engine build via
+//!   `card_clip_engines`; [`MAX_ATTEMPTS`]), and [`workers_route`] for organisers.
+//! - **Serving.** [`clip_route`] (`/cards/clip/{moment}.mp4`): single byte ranges, `ETag` the
+//!   sha, only while [`visible`] (the recap rule) says so.
+//!
+//! The render worker itself lives in the workspace repo and is pending (plan Tasks 10-11).
 
 use axum::body::{Body, Bytes};
 use axum::extract::rejection::PathRejection;
@@ -391,7 +403,7 @@ pub async fn revoke_key_route(
 
 /// `POST /v1/admin/clips/backfill` (organiser; `autobracket admin clips backfill`): runs [`sweep`]
 /// now → `{"queued", "windowed", "no_replay"}`. Workers claim moment cards of the newest season
-/// first (Task 4's claim order), so a backfill of old seasons waits behind new cards.
+/// first ([`claim_route`]), so a backfill of old seasons waits behind new cards.
 pub async fn backfill_route(
     State(state): State<AppState>,
     _on: LadderOn,
@@ -899,9 +911,10 @@ struct FailReq {
 /// `POST /v1/clips/{moment}/fail {"reason"}` (clip worker; 409 `lease` without the live lease) →
 /// `{"moment", "state", "reason", "attempts"}`. `not_exact`: `none`/`not_exact`, the engine kept
 /// as the last one and added to the job's `card_clip_engines` (in the same transaction), so it is
-/// claimed again only by an engine build that has not found it not exact. `paused` (the owner started playing):
-/// back to `queued`, no attempt counted. `encoder`/`error`: an attempt counted, back to `queued`,
-/// or `none`/`failed` at [`MAX_ATTEMPTS`]. Any other reason → 400.
+/// claimed again only by an engine build that has not found it not exact. `paused` (the worker
+/// handed it back, e.g. the owner started playing): back to `queued`, no attempt counted.
+/// `encoder`/`error`: an attempt counted, back to `queued`, or `none`/`failed` at
+/// [`MAX_ATTEMPTS`]. Any other reason → 400.
 pub async fn fail_route(
     State(state): State<AppState>,
     worker: ClipWorker,

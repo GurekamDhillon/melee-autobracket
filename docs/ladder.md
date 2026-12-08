@@ -370,7 +370,7 @@ Sign-up and check-in stay on the website.
 |---|---|---|---|
 | GET | `/ladder`, `/ladder/queue`, `/ladder/players/{id}`, `/ladder/sets/{id}` | public | pages |
 | GET | `/ladder/api/on` | public | 204 while the ladder is on (the top bar's QUEUE button) |
-| GET | `/ladder/api/leaderboard` | public | season, players, finished sets, players queued, the top 200 rated players plus the signed-in viewer's row (each with rank, last 10, rating trend, last change), latest sets |
+| GET | `/ladder/api/leaderboard` | public | season (`season` its name, `season_id`, `season_no`), players, finished sets, players queued, the top 200 rated players plus the signed-in viewer's row (each with rank, last 10, rating trend, last change), latest sets |
 | GET | `/ladder/api/players/{account}` | public | rating, rank, last change, the season's rating line, history, recent sets (each with change and win% line; the recap `share_id` only for the player themselves, signed in) |
 | GET | `/ladder/api/sets/{id}` | public | set (each player's rating before/after; the signed-in viewer's own recap `share_id`, never the opponent's) and every game with state, reason, client, replay hash |
 | GET | `/ladder/api/sets/{id}/frames/{game_no}` | public | a counted game's frames as the engine's binary blob (no names or codes), for a finished set only; when a player of the set turned public recaps off, only the set's players get it (`no-store`), anyone else 404; `ETag` is the replay's sha, `If-None-Match` gets 304; the parse is kept as `<sha>.frames` next to the replay |
@@ -396,6 +396,11 @@ Sign-up and check-in stay on the website.
 | GET | `/ladder/api/admin/reports` | organiser | the open game reports |
 | POST | `/ladder/api/admin/sets/{id}/resolve` `{"outcome": "a"\|"b"\|"void"}` | organiser | 204 |
 | POST | `/ladder/api/admin/seasons` `{"name"}` | organiser | `{"id"}` |
+| GET | `/cards/view/{kind}/{account}/{season}[/{card_ref}]` | public | the card page (see [Card pages and clips](#card-pages-and-clips)) |
+| GET | `/cards/api/view/{kind}/{account}/{season}[/{card_ref}]` | public | one card's facts as JSON; `owned` only for a signed-in holder |
+| GET | `/cards/clip/{moment}.mp4` | public, recap rule | a moment's clip, with single byte ranges |
+| POST/GET/PUT | `/v1/clips/...` | clip worker key | the clip worker API |
+| POST/DELETE/GET | `/v1/admin/clips/...` | organiser key | worker keys, backfill, workers |
 | POST | `/hooks/zitadel/idp-intent`, `/hooks/zitadel/token` | Zitadel (signed) | spec section 4 |
 
 Every ladder route is 404 when `[ladder]` is not configured.
@@ -465,6 +470,7 @@ provisional_sets = 10
 period_days = 7.0
 members_only = true                      # needs [identity] and [ladder.discord]
 webhook_url_file = "/etc/autobracket/ladder-webhook-url"
+clip_max_bytes = 25165824                # largest moment clip a worker may upload: 1 MiB to 64 MiB (default 24 MiB)
 
 [ladder.viewer]
 source = "slippi-viewer"                 # default; "launcher" = Spectate Remote Control
@@ -603,6 +609,186 @@ Routes:
 - **Never in an overlay:** connect codes, recap `share_id`.
 - **Anonymised opponent:** `player {id}`.
 - **Release 2:** live win% during a game.
+
+## Card pages and clips
+
+Spec: `docs/superpowers/specs/2026-12-07-card-inspect-page-design.md` (its last section, "Calls
+made after the builder check", wins over the rest). Code: `crates/server/src/card_view.rs` (the
+page and its JSON), `crates/server/src/clips.rs` (clip jobs, the worker API, serving),
+`assets/pages/card.{html,js,css}`, `assets/pack/b/card-view.js` and `card-pose.js` (the pack
+opener's renderer showing one card). Tables: `card_clips`, `clip_worker_keys` (migration 0028),
+`card_clip_engines` (0029). Every route here is 404 without `[ladder]`.
+
+Worker: pending (desktop, Tasks 10-11 of `docs/superpowers/plans/2026-12-07-card-inspect-page.md`).
+The server side below is built and tested; nothing renders clips until a worker runs, so every
+moment card's page shows "Clip coming" until then.
+
+### The card page
+
+- **Address.** One page per card key: kind, the player the card is about (`card_account`),
+  season, `card_ref`. `card_view::view_path` spells it, `card_view::parse_key` accepts only that
+  spelling:
+  - `/cards/view/player/{account}/{season}`
+  - `/cards/view/move/{account}/{season}/{character}/{move}[/{variant}]` and the same for
+    `whiff`: `character` a fighter or `any`, `move` a catalog move, `variant` `bare` or `fx` (the
+    full card names none: `fox/shine`, never `fox/shine/full`)
+  - `/cards/view/moment/{account}/{season}/{moment id}`
+  - Ids are plain decimal (no sign, no leading zero, at most 18 digits). Anything else (`..`,
+    extra segments, `017`) is 404, for the page and for the API.
+- **Who sees it.** The page is public and the same for everyone, with two exceptions. `owned`
+  (copies owned) is shown only to a signed-in viewer who holds the card. A moment's source and
+  clip follow the recap rule (below).
+- **When it exists** (the API is 404 otherwise, and for an anonymised player):
+  - player: the player has a card that season (`cards::card`);
+  - move, whiff: someone holds that exact key; rarity is the best held copy's, foil any held foil;
+  - moment: the `card_moments` row's account and season are the path's, and a pack has given it
+    out (`granted = 1`) or someone holds it. Rarity is always `secret`.
+- **The page** (`/cards/view/...`) checks only the address; its fetch of
+  `/cards/api/view/...` (the same path tail) decides the rest. The card turns in the pack
+  opener's viewer (drag to turn); under reduced motion, without WebGL, or when the face does not
+  load, a plain picture of the face. Beside it, labels and numbers only: kind, fighter (none for
+  `any/<move>`), move, rarity, foil, owned, season, then the moment's source (set, game, stage,
+  time, opponent, recap) or the player card's rank, rating and player link. The "what it means"
+  line per kind is an empty stub (`MEANS` in `card.js`) until the owner approves wording.
+- **Clip on the page.** `ready`: a `<video muted autoplay playsinline loop>` with an Unmute
+  button. `queued`: the label "Clip coming". `none`: nothing.
+- **Policy.** The page's CSP is the pack page's plus `media-src 'self'` (`routes/view.rs`
+  `card_csp`); no other page allows media.
+- **Binder.** `/players` links each owned card to its `view` address (the collection and pack
+  answers carry `view`) and each season card to `/cards/view/player/{account}/{season_id}`
+  (the leaderboard's `season_id`). The labels (count, kind, rarity) are off the pictures.
+
+### Visibility
+
+The recap rule (`ladder/routes.rs` `recap_privacy`/`recap_visible`, as for a set's frames): if
+either player of the moment's game turned public recaps off, nobody but the set's two players
+gets the clip or the source block. For anyone else the API answers `"source": null` and
+`"clip": {"state": "none", "url": null}`, and `/cards/clip/{moment}.mp4` is 404. This is read on
+every request, so a late opt-out hides a clip that is already `ready`.
+
+Caching: a clip is `Cache-Control: public, max-age=300` only while neither player opted out, else
+`private, no-store`; a 404 or 416 is `no-store`. The card API is `no-store` for a signed-in
+viewer and for any error, `no-cache` for a signed-out moment answer (revalidated every time, so a
+late opt-out is never answered from a cache). Both carry `Vary: Cookie`.
+
+### Clip jobs
+
+Clips are for moment cards only: a moment card is one exact moment (game, side, frame, move).
+Move and whiff cards get no clip. One `card_clips` row per moment, keyed by the moment id:
+
+- **Queued** when a pack grants the moment (`packs::grant`, in the grant's transaction) and by
+  the sweep that runs after every move-stats tick (`moments::after_tick` → `clips::sweep`): every
+  moment with `granted = 1` or a `card_collection` row gets a job. Idempotent: an existing job is
+  left alone, unless the moment's `(game_id, side, frame)` changed, when it is reset to `queued`
+  with no window, no attempts, no claim, no file and no `card_clip_engines` rows.
+- **Window.** The sweep reads the replay (`<replay_dir>/ladder/<set>/<sha>.slp`) for the hit of
+  the moment's move and stores Slippi frames `from_frame ..= to_frame`:
+  `from = max(start - 60, -123)`, `to = min(hit + 90, from + 480, last_frame)`. That is about 1 s
+  before the move starts to 1.5 s after its hit, at most 8 s, within the game
+  (`clips::{LEAD, TAIL, CAP, FIRST_FRAME}`).
+- **No replay.** A missing or unreadable replay, a game without ports, or a replay without the
+  moment's frame → `none`/`no_replay`. Each sweep tries again; once the replay reads, the job is
+  `queued` with its window.
+- **States.** `queued` (waiting, or waiting for its window), `rendering` (a worker holds the
+  lease), `ready` (the file is stored), `none` with `reason` `no_replay`, `not_exact` or
+  `failed`. The API reports `rendering` as `queued`.
+- **Claim order.** Newest season first, then by moment id. Every job today is kind `moment`; a
+  later full-game kind sorts after every moment job.
+- **Not exact.** A worker that finds the game does not play back exactly fails the job
+  `not_exact`: it becomes `none`/`not_exact`, and its engine build is recorded in
+  `card_clip_engines`. A `none`/`not_exact` job is claimed again only by an engine build not yet
+  listed for that moment: one retry per new build, never a loop on the same one.
+- **Attempts.** `encoder` and `error` failures count an attempt; so does a lease that ran out and
+  is taken over by another claim. At `MAX_ATTEMPTS` (3) the job becomes `none`/`failed` (a
+  claim whose takeover of an expired lease would reach 3 marks the job `failed` instead and moves
+  on to the next one). `paused` (the worker handed the job back without a fault) returns it to
+  `queued` with no attempt counted.
+- **Backfill.** `autobracket admin clips backfill` runs the sweep at once and prints
+  `{queued, windowed, no_replay}`. The claim order puts the newest season's moments first.
+
+### Workers
+
+A clip worker is a machine with a worker key: `Authorization: Bearer cw_<64 hex>`. It is a key
+kind of its own (`clip_worker_keys`, kept as its SHA-256); an organiser key or signature is never
+accepted on worker routes, and a worker key is never accepted on organiser routes.
+
+- **Claim** (`POST /v1/clips/claim`, body `{engine, slots, caps}`): `engine` is the worker's
+  pinned build id (12–64 hex), `slots` 0–8, `caps` its abilities. The advert is stored on the
+  key first, so a claim is also a heartbeat (`slots: 0`, a machine backing off, gets no jobs but
+  still counts as alive). The server hands out at most `slots` minus the live leases the key
+  already holds, and nothing to a worker whose `caps` lack `gpu` or `nvenc`. Each job comes with
+  `moment`, `game_id`, `port`, `from`, `to`, `kind`, `replay` (its download path),
+  `lease_secs` 120 and `heartbeat_secs` 30. Concurrent claims never take the same job (each is
+  taken by a conditional update inside one write transaction).
+- **Lease.** 120 s (`LEASE_SECS`) from the claim or the last heartbeat. A worker sends
+  `POST /v1/clips/heartbeat` every 30 s (`HEARTBEAT_SECS`) with the jobs it is rendering; it gets
+  back `held` (renewed) and `lost` (a lease that ran out or that another worker took: never
+  revived), and stops the lost renders. A silent or crashed worker loses its jobs after 120 s.
+- **Replay.** `GET /v1/clips/{moment}/replay`: the `.slp`, only to the lease holder (else 404).
+- **Upload** (`PUT /v1/clips/{moment}`, the mp4, header `X-Clip-Sha256`). Idempotent: when the
+  job is already `ready`, any upload (from anyone with a live worker key, even one whose lease
+  moved) is dropped with 200 `{"duplicate": true}` and nothing changes. Otherwise refusals, in
+  order: 409 `lease` (this key does not hold the live lease), 413 `too_large` (over
+  `clip_max_bytes`), 400 `not_mp4` (no `ftyp` box at offset 4), 400 `sha` (the header is not the
+  body's SHA-256). A good upload is written to a temporary file and renamed to
+  `<replay_dir>/ladder-clips/<moment>-<sha[..12]>.mp4` inside the write transaction that checks
+  the lease again; the row stores the bare file name, the sha and the size, the key's
+  `done_total` goes up, and every older `<moment>-*.mp4` of that moment (a render from before a
+  re-queue) is deleted.
+- **Fail** (`POST /v1/clips/{moment}/fail`, `{reason}`, lease required): `not_exact`, `encoder`,
+  `paused` or `error`, as under Clip jobs.
+- **Who is connected.** `autobracket admin clips workers` (`GET /v1/admin/clips/workers`):
+  every key with its name (the label), advertised caps, slots and engine, last heartbeat,
+  `online` (a heartbeat within 60 s), the moments it holds, `jobs_per_min` (its `ready` jobs in
+  the last 10 minutes, over 10), `done_total` and `revoked`.
+
+The worker itself (claim, fetch the replay, render with the pinned engine on the GPU with NVENC
+at 1280×720 60 fps h264, sound effects on and music off, below-normal priority, pause while the
+owner plays, upload or fail) is pending: Tasks 10-11, on the desktop.
+
+### Storage
+
+Clips live in `<replay_dir>/ladder-clips/` (created on the first upload), beside the replays,
+and are kept as long as the replays are. A `card_clips` row is deleted with its moment
+(`ON DELETE CASCADE`), but its file is not: there is no clip cleanup yet, so files whose row is
+gone (and the file of a re-queued job until its next upload replaces it) are swept by hand.
+
+`docs/backup.md`: the nightly backup covers the database only. Uploaded replays are not backed
+up, and neither are the clips in `ladder-clips/` (they can be rendered again from the replays).
+The `card_clips` rows are in the database, so a restored database may name clip files that a
+lost disk no longer has; those clips answer 404 until their rows are reset to `queued` by hand.
+
+### Worker keys
+
+```sh
+autobracket admin --server URL --key-file to.key clips key add desktop    # prints {"id", "key"} once
+autobracket admin --server URL --key-file to.key clips key revoke <id>
+autobracket admin --server URL --key-file to.key clips workers
+autobracket admin --server URL --key-file to.key clips backfill
+```
+
+The key (`cw_<64 hex>`) is shown this once and stored only as its SHA-256. Keep it on the
+desktop in `scratch/clips/worker.key`, never in git, and never print it into logs or chat. A
+label is 1 to 40 printable characters (400 `bad_label`). Revoking is at once (the next worker
+request is 401) and audited (`clips.key.add`, `clips.key.revoke`, `clips.backfill`). To replace a
+key, add the new one, put it on the worker, then revoke the old one.
+
+### Staging rollout (for the operator)
+
+Staging first (bracket.gsd.sh); production only together with the rest of the card work.
+
+1. Deploy the build to bracket.gsd.sh (migrations 0028 and 0029 run on start).
+2. Confirm `<replay_dir>/ladder-clips/` is created on the first upload, owned like the replay
+   directory. It is not in the nightly backup (`docs/backup.md` backs up the database only, not
+   `replay_dir`); decide whether staging needs more than that.
+3. Issue the worker key: `autobracket admin ... clips key add desktop`; store it on the desktop in
+   `scratch/clips/worker.key`.
+4. Run `autobracket admin ... clips backfill` and note `{queued, windowed, no_replay}`.
+5. Start the worker on the desktop (pending: Tasks 10-11). Check `clips workers` shows it online
+   with caps `gpu`, `nvenc`.
+6. Check one moment card page end to end: the card turns, the clip autoplays muted, Unmute
+   works, and for a set where a player turned public recaps off, a signed-out viewer gets no clip
+   and no source block.
 
 ## Running the viewer and the server on one Linux box
 
