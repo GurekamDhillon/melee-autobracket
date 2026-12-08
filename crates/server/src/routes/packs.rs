@@ -184,12 +184,14 @@ async fn prompt(
 
 /// What every card answer says of a card besides its counts: `kind` (`player`, `move`, `whiff`,
 /// `moment`), `ref`, the face's address, and for a move or whiff card its `character`, `move`,
-/// `variant` and `title` (the card's name, `Knee Knight`); `null` where they do not apply.
-fn card_fields(kind: CardKind, account: i64, season: i64, card_ref: &str) -> Value {
+/// `variant` and `title` (the card's name, `Knee Knight`); `null` where they do not apply; and
+/// `view`, the card page's address ([`crate::card_view::view_path`]).
+pub(crate) fn card_fields(kind: CardKind, account: i64, season: i64, card_ref: &str) -> Value {
     let face = |which: &str, c: &str, m: &str, v: &str| {
         let q = if v == "full" { String::new() } else { format!("?variant={v}") };
         format!("/cards/{which}/{account}/{season}/{c}/{m}.png{q}")
     };
+    let view = crate::card_view::view_path;
     match (kind, packs::split_ref(card_ref)) {
         (CardKind::Move | CardKind::Whiff, Some((c, m, v))) => {
             let whiff = kind == CardKind::Whiff;
@@ -197,15 +199,18 @@ fn card_fields(kind: CardKind, account: i64, season: i64, card_ref: &str) -> Val
                 "kind": kind, "ref": card_ref, "character": c, "move": m, "variant": v,
                 "title": crate::movecards::card_title(c, m, whiff),
                 "face": face(if whiff { "whiff" } else { "move" }, c, m, v),
+                "view": view(kind, account, season, card_ref),
             })
         }
         (CardKind::Moment, _) => json!({
             "kind": kind, "ref": card_ref, "character": null, "move": null, "variant": null, "title": null,
             "face": format!("/cards/moment/{card_ref}.png"),
+            "view": view(kind, account, season, card_ref),
         }),
         _ => json!({
             "kind": CardKind::Player, "ref": card_ref, "character": null, "move": null, "variant": null, "title": null,
             "face": format!("/cards/{account}/{season}.png"),
+            "view": view(CardKind::Player, account, season, ""),
         }),
     }
 }
@@ -294,6 +299,11 @@ mod tests {
         assert_eq!(f(CardKind::Whiff, "fox/laser")["face"], "/cards/whiff/3/2/fox/laser.png");
         assert_eq!(f(CardKind::Moment, "17")["face"], "/cards/moment/17.png");
         assert_eq!(f(CardKind::Move, "nonsense")["kind"], "player", "an unreadable ref falls back to the player card");
+        assert_eq!(f(CardKind::Player, "")["view"], "/cards/view/player/3/2");
+        assert_eq!(f(CardKind::Move, "fox/shine/fx")["view"], "/cards/view/move/3/2/fox/shine/fx");
+        assert_eq!(f(CardKind::Whiff, "fox/laser")["view"], "/cards/view/whiff/3/2/fox/laser");
+        assert_eq!(f(CardKind::Moment, "17")["view"], "/cards/view/moment/3/2/17");
+        assert_eq!(f(CardKind::Move, "nonsense")["view"], "/cards/view/player/3/2");
     }
 
     #[test]

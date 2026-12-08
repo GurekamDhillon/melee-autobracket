@@ -12,7 +12,7 @@ use axum::body::{Body, Bytes};
 use axum::extract::rejection::PathRejection;
 use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, State};
 use axum::http::request::Parts;
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
@@ -1100,7 +1100,8 @@ const CLIP_CHUNK: usize = 64 << 10;
 /// `GET /cards/clip/{moment}.mp4`: the moment's clip, `video/mp4`, only while its job is `ready`
 /// and the viewer may see it ([`visible`]); otherwise 404 (as for an unknown moment, a malformed
 /// address, or no `[ladder]`). A single byte range is served as 206 with `Content-Range`, one past
-/// the end as 416; `Accept-Ranges: bytes` always. Every answer carries `Vary: Cookie`; a clip is
+/// the end as 416 (`no-store`, no `ETag`); `Accept-Ranges: bytes` always. A `Range` on anything
+/// but GET (a HEAD) is ignored (RFC 9110 §14.2). Every answer carries `Vary: Cookie`; a clip is
 /// `Cache-Control: public, max-age=300` only while neither player opted out of public recaps, else
 /// `private, no-store`, and a 404 is `no-store`. `X-Content-Type-Options: nosniff`,
 /// `Cross-Origin-Resource-Policy: same-origin`.
@@ -1108,10 +1109,12 @@ pub async fn clip_route(
     State(state): State<AppState>,
     file: Result<Path<String>, PathRejection>,
     user: Result<crate::identity::WebUser, ApiError>,
+    method: Method,
     headers: HeaderMap,
 ) -> Response {
     let file = file.map(|Path(f)| f).unwrap_or_default();
-    let mut res = match serve_clip(&state, &file, user.ok().map(|u| u.account_id), &headers).await {
+    let get = method == Method::GET;
+    let mut res = match serve_clip(&state, &file, user.ok().map(|u| u.account_id), get, &headers).await {
         Ok(res) => res,
         Err(e) => {
             let mut res = e.into_response();
@@ -1123,7 +1126,14 @@ pub async fn clip_route(
     res
 }
 
-async fn serve_clip(state: &AppState, file: &str, viewer: Option<i64>, headers: &HeaderMap) -> Result<Response, ApiError> {
+/// `get`: the request is a GET, the only method whose `Range` is honoured.
+async fn serve_clip(
+    state: &AppState,
+    file: &str,
+    viewer: Option<i64>,
+    get: bool,
+    headers: &HeaderMap,
+) -> Result<Response, ApiError> {
     let none = || ApiError::new(StatusCode::NOT_FOUND, "no such clip");
     if state.cfg.ladder.is_none() {
         return Err(off());
@@ -1167,7 +1177,7 @@ async fn serve_clip(state: &AppState, file: &str, viewer: Option<i64>, headers: 
 
     // `If-Range` that is not this file's tag: the whole file (RFC 9110 §13.1.5).
     let if_range_ok = headers.get(header::IF_RANGE).is_none_or(|v| etag.as_deref().is_some_and(|t| v.as_bytes() == t.as_bytes()));
-    let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok()).filter(|_| if_range_ok);
+    let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok()).filter(|_| get && if_range_ok);
     let (status, start, n) = match byte_range(range, len) {
         ByteRange::Whole => (StatusCode::OK, 0, len),
         ByteRange::Part(s, e) => {
@@ -1180,7 +1190,11 @@ async fn serve_clip(state: &AppState, file: &str, viewer: Option<i64>, headers: 
             out.insert(header::CONTENT_RANGE, cr);
             let mut res = ApiError::new(StatusCode::RANGE_NOT_SATISFIABLE, "range not satisfiable").into_response();
             res.headers_mut().extend(out);
-            res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
+            let h = res.headers_mut();
+            h.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
+            // An error answer: never cached, and no tag that would let a cache keep it as the file.
+            h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            h.remove(header::ETAG);
             return Ok(res);
         }
     };

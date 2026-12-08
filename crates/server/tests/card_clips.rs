@@ -1359,7 +1359,23 @@ async fn a_ready_clip_streams_with_ranges() {
         let res = get_clip(&app, &path, Some(&unsatisfiable)).await;
         assert_eq!(res.status(), 416, "{unsatisfiable}");
         assert_eq!(hdr(&res, "content-range"), format!("bytes */{len}"), "{unsatisfiable}");
+        // A 416 is never cached, and carries no tag of the file.
+        assert_eq!(hdr(&res, "cache-control"), "no-store", "{unsatisfiable}");
+        assert_eq!(hdr(&res, "etag"), "", "{unsatisfiable}");
     }
+
+    // `If-Range` with this file's tag keeps the range; any other tag gets the whole file.
+    let tag = format!("\"{}\"", sha_hex(&body));
+    assert_eq!(hdr(&get_clip(&app, &path, None).await, "etag"), tag);
+    let if_range = |t: String| {
+        reqwest::Client::new().get(format!("{}{path}", app.url)).header("range", "bytes=0-9").header("if-range", t).send()
+    };
+    let res = if_range(tag.clone()).await.unwrap();
+    assert_eq!(res.status(), 206);
+    assert_eq!(res.bytes().await.unwrap().as_ref(), &body[..10]);
+    let res = if_range("\"x\"".to_owned()).await.unwrap();
+    assert_eq!(res.status(), 200);
+    assert_eq!(res.bytes().await.unwrap().as_ref(), body.as_slice());
 
     // A range it does not serve (several, another unit, nonsense) gets the whole file.
     for whole in ["bytes=0-1,4-5", "items=0-1", "bytes=x-y", "bytes=5-2"] {
@@ -1373,6 +1389,12 @@ async fn a_ready_clip_streams_with_ranges() {
     assert_eq!(res.status(), 200);
     assert_eq!(hdr(&res, "content-length"), len.to_string());
     assert_eq!(hdr(&res, "accept-ranges"), "bytes");
+
+    // RFC 9110 §14.2: a Range on anything but GET is ignored.
+    let res = reqwest::Client::new().head(format!("{}{path}", app.url)).header("range", "bytes=0-9").send().await.unwrap();
+    assert_eq!(res.status(), 200);
+    assert_eq!(hdr(&res, "content-length"), len.to_string());
+    assert_eq!(hdr(&res, "content-range"), "");
 }
 
 #[tokio::test]

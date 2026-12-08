@@ -22,6 +22,7 @@ pub mod anonymise;
 pub mod art;
 pub mod audit;
 pub mod auth;
+pub mod card_view;
 pub mod cards;
 pub mod clips;
 pub mod config;
