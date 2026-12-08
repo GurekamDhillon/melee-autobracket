@@ -1010,18 +1010,23 @@ mod tests {
         };
         let mut pool: Vec<PoolCard> = (0..50).map(|i| card(i, Rarity::Common)).collect();
         pool.push(card(50, Rarity::Ultra));
-        let common = [Slot::player(1, 1, Rarity::Common, false)];
-        let mut plain = 0;
+        // A rare player card meets the floor, so in the comparison only pity can force the ultra.
+        let rare = [Slot::player(1, 1, Rarity::Common, false), Slot::player(2, 1, Rarity::Rare, false)];
+        let (mut plain, mut unforced) = (0, 0);
         for source in 0..200 {
             let got = roll(&mut Rng::seeded(1, Kind::Collection, source), &pool, &[moment.clone()], 3, true);
             assert_eq!(got.len(), 3);
             assert!(got.iter().all(|s| s.kind == CardKind::Move), "all three from the pool");
             plain += usize::from(got.iter().all(|s| s.rarity == Rarity::Common));
             // Without the moment, pity forces the ultra.
-            let due = roll(&mut Rng::seeded(1, Kind::Collection, source), &pool, &common, 3, true);
+            let due = roll(&mut Rng::seeded(1, Kind::Collection, source), &pool, &rare, 3, true);
             assert!(due.iter().any(|s| s.rarity >= Rarity::Ultra), "{source}");
+            // Not the floor: without pity the same pack mostly has no ultra.
+            let free = roll(&mut Rng::seeded(1, Kind::Collection, source), &pool, &rare, 3, false);
+            unforced += usize::from(free.iter().all(|s| s.rarity < Rarity::Ultra));
         }
         // No forced ultra: most packs stay all common.
         assert!(plain > 100, "{plain}");
+        assert!(unforced > 100, "{unforced}");
     }
 }

@@ -314,15 +314,51 @@ async fn a_moment_counts_toward_pity_and_the_cap() {
     assert!(!packs::grant(&app.state, f.a, Kind::Season, f.season, &players, 100).await.unwrap());
     assert_eq!(granted_flag(db, f.moment).await, 1);
 
-    // With room: a season pack of one player card holds the card, the moment, then four move
-    // slots at most (5 − the moment).
+    // With room: a season pack of one player card holds the card, the moment, then all its move
+    // slots (min(5, the pool)): the moment takes a slot only when the pack would pass MAX_CARDS.
     let one = [Slot::player(f.b, f.season, Rarity::Common, false)];
     sqlx::query("UPDATE card_moments SET granted = 0").execute(db).await.unwrap();
     assert!(packs::grant(&app.state, f.a, Kind::Season, f.season + 1, &one, 100).await.unwrap());
     let roomy = pack(db, f.a, "season", f.season + 1).await;
     assert_eq!(roomy[0]["kind"], "player");
     assert_eq!(roomy[1]["kind"], "moment");
-    assert!(roomy.len() <= 1 + 1 + 4, "{roomy:?}");
+    let is_move = |c: &Value| c["kind"] == "move" || c["kind"] == "whiff";
+    assert!(roomy[2..].iter().all(is_move), "{roomy:?}");
+    assert!(roomy.len() > 2, "the pool has b's shine card: {roomy:?}");
+    // The same pack with no moment ready has as many move cards.
+    assert_eq!(granted_flag(db, f.moment).await, 1);
+    assert!(packs::grant(&app.state, f.a, Kind::Season, f.season + 2, &one, 100).await.unwrap());
+    let plain = pack(db, f.a, "season", f.season + 2).await;
+    assert!(moments_in(&plain).is_empty(), "{plain:?}");
+    assert!(plain[1..].iter().all(is_move), "{plain:?}");
+    assert_eq!(roomy.len() - 2, plain.len() - 1, "{roomy:?} vs {plain:?}");
+    assert!(roomy.len() - 2 <= packs::added_slots(Kind::Season));
+}
+
+#[tokio::test]
+async fn a_full_pack_leaves_the_moment_for_a_later_one() {
+    let art = tempfile::tempdir().unwrap();
+    let app = app(art.path()).await;
+    let db = &app.state.db;
+    let f = fixture(&app).await;
+    import_svg(&app, f.moment).await;
+
+    // Player cards alone fill the pack: no room for the moment (or a move card).
+    let players: Vec<Slot> = (0..MAX_CARDS)
+        .map(|i| Slot::player(if i % 2 == 0 { f.a } else { f.b }, f.season, Rarity::Common, false))
+        .collect();
+    assert!(packs::grant(&app.state, f.a, Kind::Season, f.season, &players, 100).await.unwrap());
+    let full = pack(db, f.a, "season", f.season).await;
+    assert_eq!(full.len(), MAX_CARDS, "{full:?}");
+    assert!(moments_in(&full).is_empty(), "{full:?}");
+    assert!(full.iter().all(|c| c["kind"] == "player"), "{full:?}");
+    assert_eq!(granted_flag(db, f.moment).await, 0, "the moment waits");
+
+    // It goes into the next pack with room.
+    let week = packs::week_start(1);
+    assert_eq!(packs::grant_week(&app.state, week, 100).await.unwrap(), 2);
+    assert_eq!(moments_in(&pack(db, f.a, "collection", week).await).len(), 1);
+    assert_eq!(granted_flag(db, f.moment).await, 1);
 }
 
 #[tokio::test]
