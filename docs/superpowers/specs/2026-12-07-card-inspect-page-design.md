@@ -118,8 +118,7 @@ must not depend on the current face layout.
   ladder client keys. The site side lives in this repo; the worker script in the workspace repo.
 - **Cards without a fighter** (`any/<move>`): the page omits the fighter field. "What it means" lines are stubs
   (labels only) until the owner approves wording.
-- **Which moment a move or whiff card shows** (owner: "IDK", so the recommendation stands). A move card stands for
-  the player's every use of that move in the season, so its clip shows the **best** one: a kill if there is one,
-  else the hit at the opponent's highest percent; ties go to the newest. A whiff card shows the end of the longest
-  whiff streak. Store the chosen event (game id, side, frame) per card key; when a later event beats it, queue a
-  new clip and keep the old one until the new one is ready. Moment cards keep their own exact moment.
+- **Clips are for moment cards only** (owner, Dec 7: "prolly just moment cards"). A moment card is one exact moment
+  (`card_moments`: game, side, frame, move), so its clip is that moment. Move and whiff cards get no clip: their page
+  shows the card and details only. This supersedes every mention above of clips for move or whiff cards and of
+  recording a granting event for move and whiff grants (piece 2's last sentence). Backfill is moment cards only.
