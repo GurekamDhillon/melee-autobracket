@@ -232,6 +232,33 @@ async fn me_redirects_by_what_the_account_has() {
         .unwrap();
     expect(&app, "sub-owner", "/players/Maple%20Leaf").await;
 
+    // Both a linked code and a player row: the ladder profile wins.
+    let both = account(&app, "sub-both").await;
+    sqlx::query("INSERT INTO ladder_links (account_id, code, linked_at) VALUES (?, 'BBB#2', 1)")
+        .bind(both)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO players (key, tag, created_at, account_id) VALUES ('k-both', 'Both', 1, ?)")
+        .bind(both)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    expect(&app, "sub-both", &format!("/ladder/players/{both}")).await;
+
     account(&app, "sub-bare").await;
     expect(&app, "sub-bare", "/account/").await;
+
+    // A disabled account is refused, not bounced to sign-in (the proxy would send it straight back).
+    let off = account(&app, "sub-off").await;
+    sqlx::query("UPDATE accounts SET disabled_at = 1 WHERE id = ?")
+        .bind(off)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    for path in ["/me", "/profile"] {
+        let res = signed_in(&app, "sub-off", path).await;
+        assert_eq!(res.status(), 403, "{path}");
+        assert!(res.headers().get("location").is_none(), "{path}");
+    }
 }

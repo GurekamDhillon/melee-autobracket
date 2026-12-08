@@ -60,6 +60,13 @@ fn not_signed_in() -> ApiError {
     ApiError::new(StatusCode::UNAUTHORIZED, "not signed in")
 }
 
+/// Whether `e` is the plain "no valid session" refusal, not a deleted or disabled account or a
+/// failure of ours: a page may send only the former to sign in.
+pub(crate) fn is_not_signed_in(e: &ApiError) -> bool {
+    let n = not_signed_in();
+    e.0 == n.0 && e.1 == n.1
+}
+
 /// Equal length and bytes, in time that depends only on the lengths.
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {

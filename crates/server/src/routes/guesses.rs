@@ -10,7 +10,7 @@ use axum::Router;
 use super::links::pct_encode;
 use super::not_found::not_found_page;
 use super::ApiError;
-use crate::identity::WebUser;
+use crate::identity::{is_not_signed_in, WebUser};
 use crate::state::AppState;
 
 /// `(from, to, status)`. 302 while the target may move in a later phase; 301 only when final.
@@ -59,13 +59,17 @@ fn redirect(status: StatusCode, to: &str, no_store: bool) -> Response {
 
 /// `GET /me` and `/profile`: to the signed-in account's own page. The ladder profile when
 /// the account has linked a Slippi code, else its player page, else the account page; signed
-/// out, to sign-in and back here. Always 302, never cached; 404 without `[identity]`.
+/// out, to sign-in and back here; a disabled or deleted account gets its own refusal. Always 302, never cached; 404 without `[identity]`.
 async fn me(State(state): State<AppState>, user: Result<WebUser, ApiError>) -> Response {
     if state.cfg.identity.is_none() {
         return not_found_page();
     }
-    let Ok(user) = user else {
-        return redirect(StatusCode::FOUND, "/oauth2/sign_in?rd=%2Fme", true);
+    let user = match user {
+        Ok(user) => user,
+        // Only a missing session goes to sign-in; a deleted or disabled account would loop
+        // back here, and a failure of ours is not "signed out".
+        Err(e) if is_not_signed_in(&e) => return redirect(StatusCode::FOUND, "/oauth2/sign_in?rd=%2Fme", true),
+        Err(e) => return e.into_response(),
     };
     match target_of(&state, user.account_id).await {
         Ok(to) => redirect(StatusCode::FOUND, &to, true),
