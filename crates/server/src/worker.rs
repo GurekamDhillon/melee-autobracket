@@ -561,7 +561,7 @@ async fn judge_claimed(st: &AppState, game_id: i64, claim: Claim) -> anyhow::Res
     let mut files: [Option<Vec<u8>>; 2] = [None, None];
     for (file, path) in files.iter_mut().zip(&claim.paths) {
         let Some(path) = path else { continue };
-        match tokio::fs::read(path).await {
+        match crate::replay_store::read(path).await {
             Ok(bytes) => *file = Some(bytes),
             // A lost file is a missing upload: the game goes to the organiser, never counts.
             Err(e) => warn!(

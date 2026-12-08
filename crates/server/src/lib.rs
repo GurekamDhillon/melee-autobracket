@@ -44,6 +44,7 @@ pub mod moves;
 pub mod net;
 pub mod packs;
 pub mod recap;
+pub mod replay_store;
 pub mod resim;
 pub mod results;
 pub mod review;

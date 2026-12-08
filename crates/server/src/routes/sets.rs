@@ -454,6 +454,8 @@ pub async fn upload(
         let _ = tokio::fs::remove_file(&dest).await;
         return Err(e.into());
     }
+    // Recorded under the `.slp` name; kept as a verified `.slpz` beside it (`replay_store`).
+    crate::replay_store::compress_upload(dest).await;
     tracing::info!(
         event,
         set,

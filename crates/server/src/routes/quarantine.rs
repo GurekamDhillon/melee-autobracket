@@ -58,7 +58,7 @@ pub async fn list(
 }
 
 /// `GET /v1/quarantine/{id}/replay/{slot}`: the `.slp` uploaded for `slot` of the
-/// quarantined game, read from the path the server stored.
+/// quarantined game, read from the path the server stored (kept as `.slp` or `.slpz`).
 pub async fn replay(
     State(state): State<AppState>,
     path: Result<Path<(i64, i64)>, PathRejection>,
@@ -75,7 +75,7 @@ pub async fn replay(
     .fetch_optional(&state.db)
     .await?;
     let stored = stored.ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "no such replay"))?;
-    let bytes = match tokio::fs::read(&stored).await {
+    let bytes = match crate::replay_store::read(std::path::Path::new(&stored)).await {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             tracing::warn!(quarantine = id, path = %crate::logging::detail(&stored), "quarantined replay is missing");

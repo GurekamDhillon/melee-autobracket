@@ -49,7 +49,7 @@ pub async fn claim(State(state): State<AppState>, v: Verifier) -> Result<Respons
     .into_response())
 }
 
-/// `GET /v1/verify/jobs/{id}/replay`: the replay file the job checks.
+/// `GET /v1/verify/jobs/{id}/replay`: the replay file the job checks (kept as `.slp` or `.slpz`).
 pub async fn replay(
     State(state): State<AppState>,
     path: Result<Path<i64>, PathRejection>,
@@ -62,7 +62,7 @@ pub async fn replay(
         .fetch_optional(&state.db)
         .await?;
     let file = file.ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "no such job"))?;
-    let bytes = tokio::fs::read(&file)
+    let bytes = crate::replay_store::read(std::path::Path::new(&file))
         .await
         .map_err(|e| ApiError::internal(format_args!("reading {file} for job {id}: {e}")))?;
     Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response())

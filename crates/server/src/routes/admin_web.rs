@@ -644,7 +644,8 @@ async fn procedures(State(state): State<AppState>, _admin: AdminUser) -> Result<
     Ok(Json(json!({ "sets": out })))
 }
 
-/// `GET /admin/api/ladder/replays/{set}/{sha}.slp`: a stored copy of a ladder game, as a
+/// `GET /admin/api/ladder/replays/{set}/{sha}.slp`: a stored copy of a ladder game (the `.slp`,
+/// decompressed when it is kept as `.slpz`), as a
 /// download. 404 for a name that is not a SHA-256 or a file the server does not hold.
 async fn replay(
     State(state): State<AppState>,
@@ -654,7 +655,7 @@ async fn replay(
     let none = || ApiError::new(StatusCode::NOT_FOUND, "no such replay");
     let sha = file.strip_suffix(".slp").filter(|s| is_sha(s)).ok_or_else(none)?;
     let path = state.cfg.replay_dir.join("ladder").join(set.to_string()).join(format!("{sha}.slp"));
-    let bytes = tokio::fs::read(&path).await.map_err(|_| none())?;
+    let bytes = crate::replay_store::read(&path).await.map_err(|_| none())?;
     let name = format!("attachment; filename=\"set{set}-{}.slp\"", &sha[..12]);
     Ok((
         [

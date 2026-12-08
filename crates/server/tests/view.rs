@@ -1491,6 +1491,12 @@ async fn recap_tabs_hide_game_without_frames() {
         serde_json::json!([format!("/ladder/api/sets/{set}/frames/1"), null])
     );
     assert_eq!(r["ports"], serde_json::json!([1, 1]));
+    // The same once that replay is kept as `.slpz`.
+    std::fs::rename(path.join("a01.slp"), path.join("a01.slpz")).unwrap();
+    assert_eq!(
+        recap_api(&app, &share).await["frames"],
+        serde_json::json!([format!("/ladder/api/sets/{set}/frames/1"), null])
+    );
     // A stored name that is not a hash is never made into a path.
     sqlx::query("UPDATE ladder_games SET replay_sha256 = 'zz01' WHERE game_no = 1").execute(db).await.unwrap();
     std::fs::write(path.join("zz01.slp"), b"synthetic").unwrap();

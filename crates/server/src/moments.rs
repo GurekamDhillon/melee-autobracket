@@ -243,7 +243,7 @@ pub async fn export(state: &AppState) -> Result<Vec<Pending>, sqlx::Error> {
         let path = state.cfg.replay_dir.join("ladder").join(&replay);
         let start = i32::try_from(start).unwrap_or(i32::MAX);
         let p = usize::from(port > other);
-        let hit = match tokio::fs::read(&path).await {
+        let hit = match crate::replay_store::read(&path).await {
             Ok(bytes) => tokio::task::spawn_blocking(move || {
                 replay::frames(&bytes).ok().and_then(|frames| hit_at(&frames, start, p))
             })

@@ -56,6 +56,8 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["s
 resvg = { version = "0.50", default-features = false, features = ["text"] }
 usvg = { version = "0.50", default-features = false, features = ["text"] }
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd", "png-format"] }
+# Stored replays: the Slippi community's slpz format (compressed .slp).
+slpz = "=1.3.0"
 
 # The stats engine ships to browsers as wasm (the recap and Moonwalk): no symbol names in it.
 [profile.release.package.stats_engine]

@@ -200,7 +200,7 @@ async fn frames(
 /// Replay parses for the frames route running at once.
 const FRAMES_PARSES: usize = 2;
 
-/// The frames blob of `<dir>/<sha>.slp`: from `<sha>.frames` when it was made before, else
+/// The frames blob of `<dir>/<sha>.slp` (kept as `.slp` or `.slpz`): from `<sha>.frames` when it was made before, else
 /// parsed (at most [`FRAMES_PARSES`] at once) and kept there. `None`: no replay, or unreadable.
 async fn frames_blob(dir: std::path::PathBuf, sha: String) -> Option<Vec<u8>> {
     static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(FRAMES_PARSES);
@@ -213,7 +213,7 @@ async fn frames_blob(dir: std::path::PathBuf, sha: String) -> Option<Vec<u8>> {
     if let Ok(blob) = tokio::fs::read(&cached).await {
         return Some(blob);
     }
-    let bytes = tokio::fs::read(dir.join(format!("{sha}.slp"))).await.ok()?;
+    let bytes = crate::replay_store::read(&dir.join(format!("{sha}.slp"))).await.ok()?;
     tokio::task::spawn_blocking(move || {
         let blob = stats_engine::blob::to_blob(&replay::frames(&bytes).ok()?);
         let mut nonce = [0u8; 8];
@@ -1659,9 +1659,8 @@ async fn recap_body(state: &AppState, share_id: &str, personal: bool) -> Result<
             let url = match (&g.replay_sha256, g.game_no) {
                 (Some(sha), Some(no)) if i.done && g.counted && is_sha(sha) => {
                     let path = state.cfg.replay_dir.join("ladder").join(i.set_id.to_string()).join(format!("{sha}.slp"));
-                    tokio::fs::try_exists(&path)
+                    crate::replay_store::exists(&path)
                         .await
-                        .unwrap_or(false)
                         .then(|| format!("/ladder/api/sets/{}/frames/{no}", i.set_id))
                 }
                 _ => None,

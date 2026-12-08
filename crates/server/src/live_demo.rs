@@ -65,14 +65,18 @@ async fn stored_games(state: &AppState) -> Vec<(i64, i64, String)> {
     .unwrap_or_default()
 }
 
+/// The relay messages of the stored replay named `path` (kept as `.slp` or `.slpz`).
+async fn messages(path: &std::path::Path) -> Result<Vec<Vec<u8>>, String> {
+    let file = crate::replay_store::read(path).await.map_err(|e| e.to_string())?;
+    let raw = replay::raw_element(&file).map_err(|e| e.to_string())?;
+    Parser::default().take(raw)
+}
+
 async fn replay_game(state: &AppState, set: i64, game_no: i64, path: &std::path::Path) -> Result<(), String> {
     if path.file_stem().and_then(|s| s.to_str()).is_none_or(|s| s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit())) {
         return Err("bad replay name".into());
     }
-    let file = tokio::fs::read(path).await.map_err(|e| e.to_string())?;
-    let raw = replay::raw_element(&file).map_err(|e| e.to_string())?;
-    let mut parser = Parser::default();
-    let messages = parser.take(raw)?;
+    let messages = messages(path).await?;
     let live = state.live.set(DEMO_EVENT, set);
     let generation = live.connect(game_no, crate::db::now_unix());
     let mut cursor = 0u64;
@@ -98,4 +102,23 @@ async fn replay_game(state: &AppState, set: i64, game_no: i64, path: &std::path:
     }
     send("end_game", None)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stored game gives the same messages whether it is kept as `.slp` or `.slpz`.
+    #[tokio::test]
+    async fn messages_from_a_slp_and_a_slpz() {
+        let dir = tempfile::tempdir().unwrap();
+        let slp = dir.path().join(format!("{}.slp", "a".repeat(64)));
+        let bytes = replay::testkit::simple_game(1, "2026-11-15T20:00:00Z");
+        std::fs::write(&slp, &bytes).unwrap();
+        let want = messages(&slp).await.unwrap();
+        assert!(!want.is_empty());
+        crate::replay_store::compress(&slp).unwrap();
+        assert!(!slp.exists());
+        assert_eq!(messages(&slp).await.unwrap(), want);
+    }
 }

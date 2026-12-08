@@ -402,9 +402,10 @@ async fn upload_stores_and_is_idempotent() {
         .join("0")
         .join(game_id.to_string())
         .join("0.slp");
+    // Recorded under its `.slp` name, kept as a verified `.slpz` beside it.
     assert_eq!(PathBuf::from(&path), expected);
-    assert_eq!(std::fs::read(&expected).unwrap(), file);
-    assert_eq!(stored_files(&app), vec![expected]);
+    assert_eq!(stored_files(&app), vec![expected.with_extension("slpz")]);
+    assert_eq!(autobracket_server::replay_store::read_blocking(&expected).unwrap(), file);
 }
 
 /// While the game is being judged, re-sending the same file is still a harmless `200`
@@ -885,7 +886,7 @@ async fn review_for_a_no_show_still_takes_the_played_game() {
         assert!(
             stored_files(&app)
                 .iter()
-                .all(|f| f.extension().is_some_and(|e| e == "slp")),
+                .all(|f| f.extension().is_some_and(|e| e == "slpz")),
             "no temporary files are left behind"
         );
     }
@@ -957,5 +958,5 @@ async fn refused_uploads_leave_no_temporary_files() {
     );
     let files = stored_files(&app);
     assert_eq!(files.len(), 1, "{files:?}");
-    assert!(files[0].ends_with("0.slp"), "{files:?}");
+    assert!(files[0].ends_with("0.slpz"), "{files:?}");
 }

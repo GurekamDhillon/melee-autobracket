@@ -250,9 +250,10 @@ pub async fn sweep(state: &AppState, now: i64) -> Result<SweepReport, ApiError> 
 }
 
 /// The Slippi frame of the hit of the move player `p` (0 the lower port) started on `start`, from
-/// the replay at `path` ([`hit_at`]); `None` when it cannot be read or lacks that frame.
+/// the replay at `path` (kept as `.slp` or `.slpz`, [`hit_at`]); `None` when it cannot be read or
+/// lacks that frame.
 async fn read_hit(path: &std::path::Path, start: i32, p: usize) -> Option<i32> {
-    let bytes = tokio::fs::read(path).await.ok()?;
+    let bytes = crate::replay_store::read(path).await.ok()?;
     tokio::task::spawn_blocking(move || replay::frames(&bytes).ok().and_then(|f| hit_at(&f, start, p)))
         .await
         .ok()
@@ -700,7 +701,8 @@ pub async fn heartbeat_route(
     Ok(Json(json!({ "held": held, "lost": lost })))
 }
 
-/// `GET /v1/clips/{moment}/replay` (clip worker): the job's `.slp`, `application/octet-stream`.
+/// `GET /v1/clips/{moment}/replay` (clip worker): the job's `.slp` (decompressed when it is kept as
+/// `.slpz`), `application/octet-stream`.
 /// 404 unless this key holds the job's live lease (and the replay is on disk).
 pub async fn replay_route(
     State(state): State<AppState>,
@@ -725,7 +727,7 @@ pub async fn replay_route(
         return Err(none());
     }
     let path = state.cfg.replay_dir.join("ladder").join(set_id.to_string()).join(format!("{sha}.slp"));
-    let bytes = tokio::fs::read(&path).await.map_err(|_| none())?;
+    let bytes = crate::replay_store::read(&path).await.map_err(|_| none())?;
     Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response())
 }
 

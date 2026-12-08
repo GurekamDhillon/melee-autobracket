@@ -9,7 +9,7 @@ use autobracket_server::cards::Rarity;
 use autobracket_server::ladder::LadderConfig;
 use autobracket_server::packs::{self, Kind, Slot};
 use autobracket_server::testkit::{TestApp, TestWeb};
-use autobracket_server::{clips, moments, moves};
+use autobracket_server::{clips, moments, moves, replay_store};
 use replay::testkit::SlpBuilder;
 use replay::{PlayerFrame, PlayerKind};
 use serde_json::{json, Value};
@@ -121,14 +121,28 @@ struct Fixture {
     slp: PathBuf,
 }
 
+/// Compresses every stored replay to `.slpz`, as `admin replays compress` does.
+fn compress_all(app: &TestApp) {
+    let b = replay_store::compress_batch(&app.state.cfg.replay_dir, None, 1000).unwrap();
+    assert!(b.compressed > 0 && b.failed.is_empty() && b.next.is_none());
+}
+
 /// a (Falcon) kills b (Fox) at 100 % then 120 %: one moment, on the second game.
 async fn fixture(app: &TestApp) -> Fixture {
+    fixture_with(app, false).await
+}
+
+/// [`fixture`], its replays stored as `.slpz` when `compressed`.
+async fn fixture_with(app: &TestApp, compressed: bool) -> Fixture {
     let db = &app.state.db;
     let s = season(db).await;
     let (a, b) = (account(db, "a").await, account(db, "b").await);
     let set = done_set(db, s, a, b).await;
     game(app, set, 1, &kill_replay(100.0)).await;
     game(app, set, 2, &kill_replay(120.0)).await;
+    if compressed {
+        compress_all(app);
+    }
     while moves::tick(&app.state, 10).await.unwrap() > 0 {}
     assert_eq!(moments::select(db, 20).await.unwrap(), 1);
     let moment: i64 = sqlx::query_scalar("SELECT id FROM card_moments").fetch_one(db).await.unwrap();
@@ -166,10 +180,20 @@ async fn clip(db: &SqlitePool, moment: i64) -> Option<ClipRow> {
 
 #[tokio::test]
 async fn a_held_moment_is_queued_once_with_its_window() {
+    held_moment_window(false).await;
+}
+
+#[tokio::test]
+async fn a_held_moment_is_queued_once_with_its_window_from_a_slpz() {
+    held_moment_window(true).await;
+}
+
+async fn held_moment_window(compressed: bool) {
     let art = tempfile::tempdir().unwrap();
     let app = app(art.path()).await;
     let db = &app.state.db;
-    let f = fixture(&app).await;
+    let f = fixture_with(&app, compressed).await;
+    assert_eq!(f.slp.exists(), !compressed);
     hold(db, &f).await;
 
     let r1 = clips::sweep(&app.state, 100).await.unwrap();
@@ -1169,11 +1193,23 @@ async fn uploads_are_checked() {
 
 #[tokio::test]
 async fn the_replay_goes_only_to_the_lease_holder() {
+    replay_to_the_lease_holder(false).await;
+}
+
+#[tokio::test]
+async fn the_replay_goes_only_to_the_lease_holder_from_a_slpz() {
+    replay_to_the_lease_holder(true).await;
+}
+
+async fn replay_to_the_lease_holder(compressed: bool) {
     let art = tempfile::tempdir().unwrap();
     let app = app(art.path()).await;
     let db = &app.state.db;
     let (s1, set1, _, _, a) = two_seasons(&app).await;
     let m = job(&app, s1, set1, a, 1).await;
+    if compressed {
+        compress_all(&app);
+    }
     let (_, ka) = worker_key(&app, "a").await;
     let (_, kb) = worker_key(&app, "b").await;
     let get = |key: String| {

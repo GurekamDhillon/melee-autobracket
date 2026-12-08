@@ -9,7 +9,7 @@ use autobracket_server::db::now_unix;
 use autobracket_server::ladder::{self, LadderConfig, OneSided};
 use autobracket_server::recap::worker;
 use autobracket_server::recap::{self, Card};
-use autobracket_server::testkit::{TestApp, TestWeb};
+use autobracket_server::testkit::{store_replays_as, Stored, TestApp, TestWeb};
 use ladder_viewer::{Broadcast, Broadcaster};
 use replay::testkit::SlpBuilder;
 use replay::{PlayerFrame, PlayerKind};
@@ -251,8 +251,18 @@ async fn res_etag(app: &TestApp) -> String {
 
 #[tokio::test]
 async fn frames_route_blob_roundtrips() {
+    frames_blob_roundtrips(Stored::Slp).await;
+}
+
+#[tokio::test]
+async fn frames_route_blob_roundtrips_from_a_slpz() {
+    frames_blob_roundtrips(Stored::Slpz).await;
+}
+
+async fn frames_blob_roundtrips(stored: Stored) {
     let app = app().await;
     rated_set(&app).await;
+    store_replays_as(&app.state.cfg.replay_dir, stored);
     let res = get(&app, "/ladder/api/sets/1/frames/1").await;
     assert_eq!(res.status(), StatusCode::OK);
     assert_eq!(res.headers()["cache-control"], "public, max-age=86400");
@@ -302,6 +312,7 @@ async fn frames_route_404s() {
         .await
         .unwrap();
     let path = app.state.cfg.replay_dir.join("ladder").join("1").join(format!("{sha}.slp"));
+    std::fs::remove_file(path.with_extension("slpz")).unwrap();
     std::fs::write(&path, b"not a replay").unwrap();
     assert_eq!(get(&app, "/ladder/api/sets/1/frames/2").await.status(), StatusCode::NOT_FOUND);
     std::fs::remove_file(&path).unwrap();
@@ -321,7 +332,7 @@ async fn frames_route_follows_the_recap_opt_out_and_keeps_the_parse() {
     let dir = app.state.cfg.replay_dir.join("ladder").join("1");
     assert_eq!(get(&app, "/ladder/api/sets/1/frames/1").await.status(), StatusCode::OK);
     assert!(dir.join(format!("{sha}.frames")).exists(), "the parse is kept");
-    std::fs::remove_file(dir.join(format!("{sha}.slp"))).unwrap();
+    std::fs::remove_file(dir.join(format!("{sha}.slpz"))).unwrap();
     assert_eq!(get(&app, "/ladder/api/sets/1/frames/1").await.status(), StatusCode::OK, "served from the kept parse");
 
     sqlx::query("UPDATE accounts SET recaps_public = 0 WHERE id = ?").bind(a).execute(&app.state.db).await.unwrap();
@@ -365,8 +376,18 @@ async fn recap_for(app: &TestApp, viewer: i64) -> (i64, Vec<Card>) {
 
 #[tokio::test]
 async fn worker_stores_game_models_and_rebuilds_recap() {
+    models_and_recap(Stored::Slp).await;
+}
+
+#[tokio::test]
+async fn worker_stores_game_models_and_rebuilds_recap_from_a_slpz() {
+    models_and_recap(Stored::Slpz).await;
+}
+
+async fn models_and_recap(stored: Stored) {
     let app = app().await;
     let (a, b) = rated_set(&app).await;
+    store_replays_as(&app.state.cfg.replay_dir, stored);
     let (v1, before) = recap_for(&app, a).await;
     assert!(before.iter().all(|c| !matches!(c, Card::Opening { .. })));
     assert!(matches!(before[0], Card::Result { set_danger: None, .. }));

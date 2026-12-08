@@ -358,6 +358,20 @@ async fn env_var_is_set() {
     assert_eq!(engine.check(&slp, 5000).await, ResimOutcome::Match);
 }
 
+/// A replay stored as `.slpz` is checked as the `.slp` it was, under its own name: the engine
+/// gets the decompressed bytes (here an own export, so the variable is set too).
+#[tokio::test]
+async fn a_slpz_replay_is_checked_as_its_slp() {
+    let dir = tempfile::tempdir().unwrap();
+    let slp = replay_with(&dir, "envcheck", &built_replay(false));
+    autobracket_server::replay_store::compress(&slp).unwrap();
+    assert!(!slp.exists());
+    let engine = fake(Duration::from_secs(10)).await;
+    assert_eq!(engine.check(&slp, 5000).await, ResimOutcome::Match);
+    let (outcome, _) = engine.check_with_build(&slp, 5000).await.unwrap();
+    assert_eq!(outcome, ResimOutcome::Match);
+}
+
 /// A replay with a Gecko list (Slippi's replay rules apply) runs without the variable.
 #[tokio::test]
 async fn env_var_is_unset_for_gecko_replays() {

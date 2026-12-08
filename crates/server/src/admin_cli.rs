@@ -68,6 +68,20 @@ enum AdminCmd {
     /// Clips of moment cards: render workers' keys and the backfill.
     #[command(subcommand)]
     Clips(ClipsCmd),
+    /// Stored replays.
+    #[command(subcommand)]
+    Replays(ReplaysCmd),
+}
+
+#[derive(Subcommand)]
+enum ReplaysCmd {
+    /// Compress every stored `.slp` to a verified `.slpz` in place, in batches (one request
+    /// each); safe to stop and run again. Prints the totals as JSON.
+    Compress {
+        /// Files per request, 1 to 1000.
+        #[arg(long, default_value_t = 100, value_name = "N", value_parser = clap::value_parser!(u64).range(1..=1000))]
+        batch: u64,
+    },
 }
 
 #[derive(Subcommand)]
@@ -250,6 +264,9 @@ pub async fn run(args: AdminArgs) -> anyhow::Result<()> {
     let sk = read_key(&args.key_file)?;
     if let AdminCmd::Moments(MomentsCmd::Import { dir }) = &args.cmd {
         return import_moments(&sk, &args.server, dir).await;
+    }
+    if let AdminCmd::Replays(ReplaysCmd::Compress { batch }) = &args.cmd {
+        return compress_replays(&sk, &args.server, *batch).await;
     }
     let req = request(args.cmd)?;
     let base = args.server.trim_end_matches('/');
@@ -512,6 +529,9 @@ fn request(cmd: AdminCmd) -> anyhow::Result<Request> {
         AdminCmd::Moments(MomentsCmd::Import { .. }) => {
             anyhow::bail!("moments import sends one request per file")
         }
+        AdminCmd::Replays(ReplaysCmd::Compress { .. }) => {
+            anyhow::bail!("replays compress sends one request per batch")
+        }
         AdminCmd::Clips(ClipsCmd::Key(KeyCmd::Add { label })) => simple(
             Method::POST,
             "/v1/admin/clips/keys".into(),
@@ -604,6 +624,72 @@ async fn import_moments(sk: &SigningKey, server: &str, dir: &Path) -> anyhow::Re
         }
     }
     if refused > 0 {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+/// The body of one `POST /v1/admin/replays/compress`: the batch after `after` (all of them from
+/// the start when `None`).
+fn compress_body(after: Option<&str>, batch: u64) -> anyhow::Result<Vec<u8>> {
+    json(&serde_json::json!({ "after": after, "limit": batch }))
+}
+
+/// `replays compress`: `POST /v1/admin/replays/compress` batch after batch until the server
+/// answers no `next`; a line per batch on stderr, then the totals as JSON. Exits with status 1
+/// when any file could not be compressed (it stays a `.slp`).
+async fn compress_replays(sk: &SigningKey, server: &str, batch: u64) -> anyhow::Result<()> {
+    let base = server.trim_end_matches('/');
+    if let Some(warning) = insecure_server_warning(server) {
+        eprintln!("warning: {warning}");
+    }
+    let client = http_client(CONNECT_TIMEOUT, REPLAY_TIMEOUT)?;
+    let route = "/v1/admin/replays/compress";
+    let (mut compressed, mut before, mut after_bytes, mut removed_tmp) = (0u64, 0u64, 0u64, 0u64);
+    let mut failed: Vec<Value> = Vec::new();
+    let mut after: Option<String> = None;
+    loop {
+        let body = compress_body(after.as_deref(), batch)?;
+        let h = sign_request(sk, "POST", route, now_unix(), &body);
+        let res = client
+            .post(format!("{base}{route}"))
+            .header("x-ab-key", h.key)
+            .header("x-ab-time", h.time)
+            .header("x-ab-nonce", h.nonce)
+            .header("x-ab-sig", h.sig)
+            .header("content-type", "application/json")
+            .body(body)
+            .send()
+            .await
+            .with_context(|| format!("sending request to {base}"))?;
+        let status = res.status();
+        let bytes = res.bytes().await.context("reading the response")?;
+        if !status.is_success() {
+            eprintln!("{status} {}", clean(&String::from_utf8_lossy(&bytes), 200));
+            std::process::exit(1);
+        }
+        let v: Value = serde_json::from_slice(&bytes).context("reading the batch")?;
+        let n = |k: &str| v[k].as_u64().unwrap_or(0);
+        compressed += n("compressed");
+        before += n("bytes_before");
+        after_bytes += n("bytes_after");
+        removed_tmp += n("removed_tmp");
+        failed.extend(v["failed"].as_array().cloned().unwrap_or_default());
+        eprintln!("batch: compressed {}, failed {}", n("compressed"), v["failed"].as_array().map_or(0, Vec::len));
+        match v["next"].as_str() {
+            Some(next) => after = Some(next.to_owned()),
+            None => break,
+        }
+    }
+    let total = serde_json::json!({
+        "compressed": compressed,
+        "bytes_before": before,
+        "bytes_after": after_bytes,
+        "failed": failed,
+        "removed_tmp": removed_tmp,
+    });
+    println!("{}", serde_json::to_string_pretty(&total)?);
+    if !failed.is_empty() {
         std::process::exit(1);
     }
     Ok(())

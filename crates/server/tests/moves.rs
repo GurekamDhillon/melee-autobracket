@@ -152,12 +152,25 @@ async fn settled(db: &SqlitePool, game: i64) -> Option<String> {
 
 #[tokio::test]
 async fn worker_stores_each_side_and_move_once() {
+    worker_stores(false).await;
+}
+
+#[tokio::test]
+async fn worker_stores_each_side_and_move_once_from_a_slpz() {
+    worker_stores(true).await;
+}
+
+async fn worker_stores(compressed: bool) {
     let app = app().await;
     let db = &app.state.db;
     let s = season(db).await;
     let (a, b) = (account(db, "a").await, account(db, "b").await);
     let set = done_set(db, s, a, b).await;
     let g = game(&app, set, 1, (FALCON_EXT, FOX_EXT), 1, Some(&replay(2, 3))).await;
+    if compressed {
+        let b = autobracket_server::replay_store::compress_batch(&app.state.cfg.replay_dir, None, 100).unwrap();
+        assert_eq!((b.compressed, b.failed.len()), (1, 0));
+    }
 
     assert_eq!(moves::tick(&app.state, 10).await.unwrap(), 1);
     assert_eq!(settled(db, g).await.as_deref(), Some("done"));

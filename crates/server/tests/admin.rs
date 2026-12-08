@@ -2,7 +2,7 @@
 //! quarantine corpus, and the `autobracket admin` command line.
 
 use autobracket_server::lifecycle::{apply_verdict, award_set, load_bracket};
-use autobracket_server::testkit::{play_game, TestApp, TestPlayer};
+use autobracket_server::testkit::{play_game, store_replays_as, Stored, TestApp, TestPlayer};
 use autobracket_server::worker::judge_due;
 use bracket::{Format, SetState, Slot};
 use proto::{
@@ -729,6 +729,17 @@ async fn rekey_moves_identity() {
 
 #[tokio::test]
 async fn quarantine_serves_replay_bytes() {
+    quarantine_serves(Stored::Slpz).await;
+}
+
+/// A tournament upload stored before compression (a `.slp` not migrated yet) is judged and
+/// served the same.
+#[tokio::test]
+async fn quarantine_serves_replay_bytes_from_a_slp() {
+    quarantine_serves(Stored::Slp).await;
+}
+
+async fn quarantine_serves(stored: Stored) {
     let app = TestApp::spawn(|_| {}).await;
     let ps = players(&app, 2).await;
     let event = app
@@ -744,6 +755,8 @@ async fn quarantine_serves_replay_bytes() {
         upload(&ps[1], event, 0, 1, guest_file.clone()).await,
         StatusCode::ACCEPTED
     );
+    let changed = store_replays_as(&app.state.cfg.replay_dir, stored);
+    assert_eq!(changed, if stored == Stored::Slp { 2 } else { 0 }, "uploads are stored as .slpz");
     assert_eq!(judge_due(&app.state).await.unwrap(), 1);
 
     let res = app.as_to().get("/v1/quarantine").await;
@@ -1122,6 +1135,65 @@ async fn cli_queue_list_summarises_each_item() {
     assert_eq!(items.len(), 1);
 }
 
+/// `replays compress` turns every stored `.slp` into a verified `.slpz`, batch by batch, prints
+/// the totals and exits 1 for a file it could not compress (kept); run again, it has nothing
+/// left to do. The route is the organiser's only.
+#[tokio::test]
+async fn cli_replays_compress_migrates_in_batches() {
+    let app = TestApp::spawn(|_| {}).await;
+    let root = app.state.cfg.replay_dir.clone();
+    let mut stored = Vec::new();
+    for (i, rel) in ["1/0/7/0.slp", "1/0/7/1.slp", "ladder/3/aa.slp", "ladder/3/bb.slp", "ladder/4/cc.slp"]
+        .into_iter()
+        .enumerate()
+    {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let bytes = simple_game(1 + (i % 2) as u8, if i % 2 == 0 { START_A } else { START_B });
+        std::fs::write(&path, &bytes).unwrap();
+        stored.push((path, bytes));
+    }
+    std::fs::write(root.join("ladder/4/bad.slp"), b"not a replay").unwrap();
+    let before: u64 = stored.iter().map(|(_, b)| b.len() as u64).sum();
+
+    let anon = reqwest::Client::new()
+        .post(format!("{}/v1/admin/replays/compress", app.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(anon.status(), StatusCode::UNAUTHORIZED);
+
+    let out = cli(&app, &["replays", "compress", "--batch", "2"]).await;
+    assert_eq!(out.status.code(), Some(1), "{}", String::from_utf8_lossy(&out.stderr));
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["compressed"], 5);
+    assert_eq!(v["bytes_before"], before);
+    assert!(v["bytes_after"].as_u64().unwrap() < before);
+    assert_eq!(v["failed"], json!(["ladder/4/bad.slp"]));
+    assert_eq!(String::from_utf8_lossy(&out.stderr).matches("batch:").count(), 3);
+    for (path, bytes) in &stored {
+        assert!(!path.exists() && path.with_extension("slpz").exists(), "{path:?}");
+        assert_eq!(&autobracket_server::replay_store::read_blocking(path).unwrap(), bytes);
+    }
+    assert!(root.join("ladder/4/bad.slp").exists());
+    let audited: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_log WHERE action = 'replays.compress'")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(audited, 3);
+
+    // Again: nothing left but the file that is not a replay.
+    std::fs::remove_file(root.join("ladder/4/bad.slp")).unwrap();
+    let out = cli(&app, &["replays", "compress"]).await;
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!((v["compressed"].as_u64(), v["failed"].as_array().map(Vec::len)), (Some(0), Some(0)));
+
+    // A batch size the server does not take is refused before asking it.
+    let out = cli(&app, &["replays", "compress", "--batch", "0"]).await;
+    assert_eq!(out.status.code(), Some(2));
+}
+
 /// `quarantine get ID SLOT --out FILE` saves a quarantined replay, and never overwrites a file.
 #[tokio::test]
 async fn cli_quarantine_get_saves_the_replay() {
@@ -1154,7 +1226,7 @@ async fn cli_quarantine_get_saves_the_replay() {
     );
     assert_eq!(
         std::fs::read(&dest).unwrap(),
-        std::fs::read(&stored).unwrap()
+        autobracket_server::replay_store::read_blocking(std::path::Path::new(&stored)).unwrap()
     );
 
     // The file exists now: refused, and left alone.
@@ -1166,7 +1238,7 @@ async fn cli_quarantine_get_saves_the_replay() {
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(
         std::fs::read(&dest).unwrap(),
-        std::fs::read(&stored).unwrap()
+        autobracket_server::replay_store::read_blocking(std::path::Path::new(&stored)).unwrap()
     );
     // No such slot: the server's refusal, and no file.
     let missing = app.dir.path().join("none.slp");

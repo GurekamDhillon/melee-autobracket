@@ -488,6 +488,35 @@ async fn disputed_set(app: &TestApp, st: &str, a_sub: &str, b_sub: &str) -> (i64
     (set, a, b)
 }
 
+/// The replay route serves a copy stored as `.slpz` (compressed on upload, or by `admin replays
+/// compress`) as the `.slp` it was, under the same link.
+#[tokio::test]
+async fn ladder_replay_route_serves_a_slpz_as_the_slp() {
+    let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(ladder_cfg())).await;
+    let (one, _, _) = disputed_set(&app, "disputed", "sub-a", "sub-b").await;
+    let slp = replay::testkit::SlpBuilder::new()
+        .player(1, 2, replay::PlayerKind::Human)
+        .player(2, 20, replay::PlayerKind::Human)
+        .frame(-123, 1, 4, 0.0)
+        .frame(-123, 2, 4, 0.0)
+        .frame(600, 1, 2, 40.0)
+        .frame(600, 2, 0, 0.0)
+        .end(2, None)
+        .build();
+    let path = app.state.cfg.replay_dir.join("ladder").join(one.to_string()).join(format!("{}.slp", "b".repeat(64)));
+    std::fs::write(&path, &slp).unwrap();
+    autobracket_server::replay_store::compress(&path).unwrap();
+    assert!(!path.exists());
+    let link = format!("/admin/api/ladder/replays/{one}/{}.slp", "b".repeat(64));
+    let res = app.web(&admin()).get(&link).await;
+    assert_eq!(res.status(), 200);
+    assert!(res.headers()["content-disposition"].to_str().unwrap().ends_with(".slp\""));
+    assert_eq!(res.bytes().await.unwrap().to_vec(), slp);
+    // The `.slpz` name itself is not a route.
+    let z = format!("/admin/api/ladder/replays/{one}/{}.slpz", "b".repeat(64));
+    assert_eq!(app.web(&admin()).get(&z).await.status(), 404);
+}
+
 /// The disputes list shows both copies of the disputed game with links to each replay and the
 /// set's page; an organiser resolves one set to a player and voids another; each is audited.
 /// The replay route serves only a stored SHA-256 name.

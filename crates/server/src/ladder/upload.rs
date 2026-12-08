@@ -515,7 +515,7 @@ async fn record(
                     .await?;
                 drop(tx);
                 // The stored copy itself: written again only if it went missing.
-                store_replay(state, sg.set_id, sha, body);
+                store_replay(state, sg.set_id, sha, body).await;
                 return Ok(Recorded { set_id: sg.set_id, game_id: id, state: st, held: false, verify: false });
             }
             upload_cap(&mut tx, sg.set_id, side, best_of).await?;
@@ -657,7 +657,7 @@ async fn record(
         .fetch_one(&mut *tx)
         .await?;
     tx.commit().await?;
-    store_replay(state, sg.set_id, sha, body);
+    store_replay(state, sg.set_id, sha, body).await;
     tracing::info!(set = sg.set_id, game = game_id, side, end, state = %st, held, "ladder upload");
     Ok(Recorded { set_id: sg.set_id, game_id, state: st, held: held == 1, verify })
 }

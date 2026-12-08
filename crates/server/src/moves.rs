@@ -191,7 +191,7 @@ pub async fn tick(state: &AppState, now: i64) -> Result<usize, sqlx::Error> {
         let outcome: Outcome = match (port_a, port_b, chars) {
             (Some(pa), Some(pb), (Some(_), Some(_))) if pa != pb => {
                 let path = state.cfg.replay_dir.join("ladder").join(set_id.to_string()).join(format!("{sha}.slp"));
-                match tokio::fs::read(&path).await {
+                match crate::replay_store::read(&path).await {
                     Err(e) => Err(format!("replay file unreadable: {e}")),
                     Ok(bytes) => {
                         let lower = pa < pb;

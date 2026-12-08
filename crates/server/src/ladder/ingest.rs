@@ -288,7 +288,7 @@ pub async fn ingest(
         .await?;
     tx.commit().await?;
     // Written once the game is recorded: a rolled-back ingest leaves no file.
-    store_replay(state, set_id, &sha, bytes);
+    store_replay(state, set_id, &sha, bytes).await;
     Ok(IngestOutcome::Recorded {
         set_id,
         game_id,
@@ -459,16 +459,23 @@ fn client_hint(bytes: &[u8], f: &ReplayFacts) -> String {
     format!("slippi-stream (gecko {gecko})")
 }
 
-/// Keeps the copy under `<replay_dir>/ladder/<set>/<sha>.slp` (best effort).
-pub(super) fn store_replay(state: &AppState, set_id: i64, sha: &str, bytes: &[u8]) {
+/// Keeps the copy under `<replay_dir>/ladder/<set>/<sha>.slp`, then compresses it to a verified
+/// `<sha>.slpz` there ([`crate::replay_store`]; on a failure the `.slp` stays). Best effort.
+pub(super) async fn store_replay(state: &AppState, set_id: i64, sha: &str, bytes: &[u8]) {
     let dir = state.cfg.replay_dir.join("ladder").join(set_id.to_string());
     let path = dir.join(format!("{sha}.slp"));
-    if path.exists() {
+    if crate::replay_store::exists(&path).await {
         return;
     }
-    if let Err(e) = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, bytes)) {
+    let written = async {
+        tokio::fs::create_dir_all(&dir).await?;
+        tokio::fs::write(&path, bytes).await
+    };
+    if let Err(e) = written.await {
         tracing::warn!(error = %e, "storing a ladder replay failed");
+        return;
     }
+    crate::replay_store::compress_upload(path).await;
 }
 
 /// The between-games wait: how long a player who dropped has to come back for the next game
@@ -543,7 +550,7 @@ pub async fn sweep_orphans(state: &AppState, min_age: std::time::Duration) -> Re
         };
         for f in files.flatten() {
             let name = f.file_name();
-            let Some(sha) = name.to_str().and_then(|n| n.strip_suffix(".slp")) else {
+            let Some(sha) = name.to_str().and_then(|n| n.strip_suffix(".slp").or_else(|| n.strip_suffix(".slpz"))) else {
                 continue;
             };
             let old = f

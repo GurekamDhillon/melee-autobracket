@@ -31,7 +31,9 @@ Contents:
   `deploy/docker-compose.yml` (see [Limits](#3-limits)).
 - **Bodies.** Request and response bodies are JSON (UTF-8), except a replay upload's request
   body and a replay download's response body, which are the raw `.slp` bytes
-  (`application/octet-stream`). The server does not look at `content-type` on requests.
+  (`application/octet-stream`). The server does not look at `content-type` on requests. It
+  stores replays as `.slpz` (README "Stored replays") and decompresses them for a download, so
+  a download is always the `.slp` that was uploaded, byte for byte.
 - **Paths.** Ids in paths are decimal integers (`{event}`, `{set}`, `{id}`, `{n}`, `{slot}`);
   `{old_key}` is 64 lowercase hex characters; `{tag}` is a player tag, matched in any case
   (tags are unique regardless of case).
@@ -1476,7 +1478,8 @@ open" go to the ladder's Discord webhook when one is configured.
 | POST | `/admin/api/test-data/remove` | organiser | `{confirm: "remove"}` | 200 the counts removed: exactly the test rows | 400 without the confirm |
 | POST | `/v1/admin/test-data/seed` | organiser key | none | as `POST /admin/api/test-data/seed` (`autobracket admin test-data seed`) | 401, 403 `test_data_off`, 409 |
 | POST | `/v1/admin/test-data/remove` | organiser key | none | as `POST /admin/api/test-data/remove` (`autobracket admin test-data remove`) | 401 |
-| GET | `/v1/admin/moments/export` | organiser key | none | 200 `[{id, replay, port, frame, facing, character, move}]`: the moment cards still lacking a figure (`autobracket admin moments export <file>`); `replay` is `<set>/<sha>.slp` under `<replay_dir>/ladder`, `port` 1..4, `frame` the Slippi frame of the hit, `facing` 1 or -1 | 401 |
+| GET | `/v1/admin/moments/export` | organiser key | none | 200 `[{id, replay, port, frame, facing, character, move}]`: the moment cards still lacking a figure (`autobracket admin moments export <file>`); `replay` is `<set>/<sha>.slp` under `<replay_dir>/ladder` (on disk usually `<set>/<sha>.slpz`, the same replay compressed), `port` 1..4, `frame` the Slippi frame of the hit, `facing` 1 or -1 | 401 |
+| POST | `/v1/admin/replays/compress` | organiser key | `{after?, limit?}` (or empty): `after` the `next` of the previous batch, `limit` 1..1000 (default 100) | 200 `{compressed, bytes_before, bytes_after, failed, removed_tmp, next}`: compresses the next `limit` stored `.slp` files (sorted by path under `replay_dir`, dot files skipped) to verified `.slpz` in place; `failed` lists the paths kept as `.slp`; `next` is `null` after the last batch (`autobracket admin replays compress`); audited as `replays.compress` when it changed something | 400 `bad_request`, 401 |
 | POST | `/v1/admin/moments/{id}/svg` | organiser key | the SVG (at most 2 MiB) | 200 `{id, svg_ready: true}`: stored as the art pack's `moments/<id>.svg` (`autobracket admin moments import <dir>`) | 400 not a usable silhouette, 404 no such moment, 409 `no_art_pack` |
 | GET | `/v1/events/{id}/signup` | anyone | none | 200 `{signed_in, entered, player, checkin ({opens_at, closes_at} or null), checked_in}` | |
 | POST | `/v1/events/{id}/checkin` | signed in | none | 204 (again: 204) | 409 `code`: `no_player`, `not_entered`, `no_checkin`, `not_open` |

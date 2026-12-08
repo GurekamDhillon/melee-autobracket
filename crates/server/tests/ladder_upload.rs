@@ -744,7 +744,11 @@ async fn refused_uploads_leave_no_file_and_uploads_per_set_are_capped() {
     let id1 = register(&app, "sub-1", &k1).await;
     let a = game(1, 1).build();
     assert_eq!(Up::new("sub-1", &k1, id1, set, 1, a.clone()).send(&app).await.0, 200);
-    assert_eq!(stored(&app, set), vec![format!("{}.slp", hex::encode(Sha256::digest(&a)))]);
+    // kept as a verified `.slpz` under the copy's name
+    let name = hex::encode(Sha256::digest(&a));
+    assert_eq!(stored(&app, set), vec![format!("{name}.slpz")]);
+    let slp = app.state.cfg.replay_dir.join("ladder").join(set.to_string()).join(format!("{name}.slp"));
+    assert_eq!(autobracket_server::replay_store::read_blocking(&slp).unwrap(), a);
     // a different copy under the stored key: refused, and nothing written
     let b = game(1, 1).frame(4001, 1, 2, 41.0).build();
     let out = Up::new("sub-1", &k1, id1, set, 1, b).send(&app).await;
@@ -763,8 +767,11 @@ async fn refused_uploads_leave_no_file_and_uploads_per_set_are_capped() {
     let out = Up::new("sub-1", &k1, id1, set, 1, game(1, 1).seed(999).build()).send(&app).await;
     assert_eq!((out.0, code(&out)), (409, "too_many_games"), "{out:?}");
     assert_eq!(stored(&app, set).len() as i64, cap);
-    // a re-send of a stored copy is still answered at the cap
+    // a re-send of a stored copy is still answered at the cap, and writes nothing new
     assert_eq!(Up::new("sub-1", &k1, id1, set, 1, a).send(&app).await.0, 200);
+    let files = stored(&app, set);
+    assert_eq!(files.len() as i64, cap);
+    assert!(files.iter().all(|f| f.ends_with(".slpz")), "{files:?}");
 }
 
 /// The sweep removes copies no game or upload names (left by refused uploads before M1).
@@ -778,13 +785,22 @@ async fn the_sweep_removes_orphaned_copies_only() {
     assert_eq!(Up::new("sub-1", &k1, id1, set, 1, a.clone()).send(&app).await.0, 200);
     let dir = app.state.cfg.replay_dir.join("ladder").join(set.to_string());
     std::fs::write(dir.join(format!("{}.slp", "ab".repeat(32))), b"stray").unwrap();
-    assert_eq!(stored(&app, set).len(), 2);
+    std::fs::write(dir.join(format!("{}.slpz", "cd".repeat(32))), b"stray").unwrap();
+    assert_eq!(stored(&app, set).len(), 3);
     // too young: kept
     let n = ladder::ingest::sweep_orphans(&app.state, std::time::Duration::from_secs(3600)).await.unwrap();
     assert_eq!(n, 0);
     let n = ladder::ingest::sweep_orphans(&app.state, std::time::Duration::ZERO).await.unwrap();
-    assert_eq!(n, 1);
-    assert_eq!(stored(&app, set), vec![format!("{}.slp", hex::encode(Sha256::digest(&a)))]);
+    assert_eq!(n, 2);
+    assert_eq!(stored(&app, set), vec![format!("{}.slpz", hex::encode(Sha256::digest(&a)))]);
+    // a named copy not migrated yet (`.slp`) is kept too
+    let name = hex::encode(Sha256::digest(&a));
+    let slp = dir.join(format!("{name}.slp"));
+    std::fs::write(&slp, autobracket_server::replay_store::read_blocking(&slp).unwrap()).unwrap();
+    std::fs::remove_file(dir.join(format!("{name}.slpz"))).unwrap();
+    let n = ladder::ingest::sweep_orphans(&app.state, std::time::Duration::ZERO).await.unwrap();
+    assert_eq!(n, 0);
+    assert_eq!(stored(&app, set), vec![format!("{name}.slp")]);
 }
 
 /// Security audit L5/L6: a small-order (weak) key is refused at registration; a signed time far

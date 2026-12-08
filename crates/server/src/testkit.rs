@@ -723,3 +723,52 @@ impl TestApp {
         }
     }
 }
+
+/// How [`store_replays_as`] leaves the stored replays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stored {
+    /// Plain `.slp`, as before compression (or a file not migrated yet).
+    Slp,
+    /// `.slpz`, as an upload or `admin replays compress` leaves it.
+    Slpz,
+}
+
+/// Turns every replay under `root` (the replay directory, hidden entries skipped) into `how`, so
+/// a test can run a read path on either form. Answers how many files changed; a `.slp` that is
+/// not a replay stays as it is.
+pub fn store_replays_as(root: &Path, how: Stored) -> usize {
+    fn walk(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for e in entries.flatten() {
+            if e.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                walk(&e.path(), out);
+            } else {
+                out.push(e.path());
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(root, &mut files);
+    let mut changed = 0;
+    for f in files {
+        match (how, f.extension().and_then(|e| e.to_str())) {
+            (Stored::Slpz, Some("slp")) => {
+                if matches!(crate::replay_store::compress(&f), Ok(crate::replay_store::Compressed::Done { .. })) {
+                    changed += 1;
+                }
+            }
+            (Stored::Slp, Some("slpz")) => {
+                let slp = f.with_extension("slp");
+                let bytes = crate::replay_store::decode(&std::fs::read(&f).unwrap()).unwrap();
+                std::fs::write(&slp, bytes).unwrap();
+                std::fs::remove_file(&f).unwrap();
+                changed += 1;
+            }
+            _ => {}
+        }
+    }
+    changed
+}

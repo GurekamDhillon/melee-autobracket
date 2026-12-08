@@ -207,12 +207,26 @@ async fn vanilla_spawn(slp: &Path) -> bool {
 }
 
 impl Slpcheck {
-    /// Runs the engine on the replay at `slp`. `Err` when the run could not be set up here
-    /// (no scratch directory, the engine cannot be started): see [`Resim::check_with_build`].
+    /// Runs the engine on the replay named `slp` (kept as `.slp` or `.slpz`). `Err` when the run
+    /// could not be set up here (no scratch directory, the engine cannot be started): see
+    /// [`Resim::check_with_build`].
     pub async fn run(&self, slp: &Path, replay_last_frame: i32) -> anyhow::Result<ResimOutcome> {
         // `--csv` appends and only writes a header to an empty file: every run gets a fresh one.
         let dir = ScratchDir::create().context("creating a scratch directory for the engine")?;
         let csv_path = dir.path().join("slpcheck.csv");
+        // The engine reads a plain `.slp`: a copy in the scratch directory under the replay's own
+        // name, so a stored `.slpz` works and a compression running meanwhile cannot take the
+        // file away. A replay that cannot be read here goes as given; the engine reports it.
+        let copy = match crate::replay_store::read(slp).await {
+            Ok(bytes) => {
+                let name = slp.file_name().unwrap_or(std::ffi::OsStr::new("replay.slp"));
+                let copy = dir.path().join(name);
+                tokio::fs::write(&copy, &bytes).await.context("copying the replay for the engine")?;
+                copy
+            }
+            Err(_) => slp.to_owned(),
+        };
+        let slp = copy.as_path();
 
         let mut command = Command::new(&self.engine);
         if vanilla_spawn(slp).await {

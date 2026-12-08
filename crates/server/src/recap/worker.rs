@@ -133,7 +133,7 @@ pub async fn step(state: &AppState, model: &Arc<WinProb>, now: i64) -> Result<us
             .join("ladder")
             .join(set_id.to_string())
             .join(format!("{sha}.slp"));
-        let outcome = match tokio::fs::read(&path).await {
+        let outcome = match crate::replay_store::read(&path).await {
             Err(e) => Outcome::Unusable(format!("replay file unreadable: {e}")),
             Ok(bytes) => {
                 // The winner's port, when the game has both ports and a winner.
@@ -208,7 +208,7 @@ pub async fn models_step(state: &AppState, models: &Arc<Models>, now: i64) -> Re
         let outcome = if none {
             ModelsOutcome::Unusable("no approved models".into())
         } else {
-            match tokio::fs::read(&path).await {
+            match crate::replay_store::read(&path).await {
             Err(e) => ModelsOutcome::Unusable(format!("replay file unreadable: {e}")),
             Ok(bytes) => {
                 let models = models.clone();

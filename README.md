@@ -634,6 +634,30 @@ root-only `/var/backups/autobracket`, keeping the newest 7. It is a **local** ba
 same disk, with no off-site copy: it covers bad writes and botched migrations, not a lost
 disk. Install, limits and restore steps: [docs/backup.md](docs/backup.md).
 
+### Stored replays (`.slpz`)
+
+The server keeps every uploaded replay as `.slpz` (the Slippi community's compressed replay
+format, lossless; usually around 8x smaller than the `.slp`): a new upload is written as
+`<name>.slp`, compressed to `<name>.slpz` in the same directory, read back, decompressed and
+compared byte for byte, and only then is the `.slp` removed. If compressing fails, the `.slp`
+stays and a warning is logged. The database keeps the `.slp` names; every reader (frames,
+recaps, moves, moments, clips, the verifier, quarantine and admin downloads) takes the `.slpz`
+or a `.slp` not compressed yet, and the downloads still answer the `.slp` bytes.
+
+Replays stored before this are compressed once, in place, by the organiser:
+
+```sh
+autobracket admin --server URL --key-file to.key replays compress            # 100 files a request
+autobracket admin --server URL --key-file to.key replays compress --batch 500
+```
+
+It goes through the replay directory in batches (one signed request each, a line per batch on
+stderr), prints the totals (`compressed`, `bytes_before`, `bytes_after`, `failed`,
+`removed_tmp`) as JSON, and exits 1 if a file could not be compressed (that file stays a
+`.slp`). Each file is verified before its `.slp` is removed and the `.slpz` is written through
+a temporary file, so a run that stops leaves each replay as its `.slp` or a verified `.slpz`;
+run it again to finish (it is safe to repeat, and to run while the server is up).
+
 Keep a private copy of the organiser key (`organiser.key` from `init`) too: whoever holds it
 can run your events. If it is lost or leaks, make a new one with `autobracket keygen` and
 replace the old public key in `to_keys`.

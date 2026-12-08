@@ -3,7 +3,7 @@
 use autobracket_server::db::now_unix;
 use autobracket_server::ladder::{self, LadderConfig, OneSided};
 use autobracket_server::recap::{self, Card};
-use autobracket_server::testkit::TestApp;
+use autobracket_server::testkit::{store_replays_as, Stored, TestApp};
 use ladder_viewer::{Broadcast, Broadcaster};
 use replay::testkit::SlpBuilder;
 use replay::PlayerKind;
@@ -594,8 +594,18 @@ async fn wp_rows(app: &TestApp) -> Vec<(i64, String, Option<String>, Option<Stri
 
 #[tokio::test]
 async fn step_writes_series_and_rebuilds() {
+    series_and_rebuild(Stored::Slp).await;
+}
+
+#[tokio::test]
+async fn step_writes_series_and_rebuilds_from_a_slpz() {
+    series_and_rebuild(Stored::Slpz).await;
+}
+
+async fn series_and_rebuild(stored: Stored) {
     let app = app().await;
     let (a, _b) = rated_long_set(&app).await;
+    store_replays_as(&app.state.cfg.replay_dir, stored);
     let (_, v1, before) = recap_for(&app, 1, a).await;
     assert_eq!(v1, 1);
     assert!(before.iter().all(|c| !matches!(c, Card::Game { series: Some(_), .. })));

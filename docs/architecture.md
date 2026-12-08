@@ -32,7 +32,7 @@ How the pieces of autobracket plug together. Status as of 2026-11-16:
  │    │   │  B3 verifier [live]    both uploads → re-sim with slpcheck       │
  │    │   │     Gecko allow-list    → Verified / Conflicted / ...            │
  │    │   ▼                                                                  │
- │    │  B4 SQLite + replays [live]  (store replays as .slpz [plan], ~8x)    │
+ │    │  B4 SQLite + replays [live]  (replays stored as .slpz [live], ~8x)   │
  │    │      │                                                               │
  │    │      ▼                                                               │
  │    │  B5 nightly backup [live]  /var/backups, keep 7, NO off-site copy    │

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use autobracket_server::db::now_unix;
 use autobracket_server::resim::{ExternalResim, Resim};
-use autobracket_server::testkit::{TestApp, TestPlayer};
+use autobracket_server::testkit::{store_replays_as, Stored, TestApp, TestPlayer};
 use autobracket_server::worker::judge_due;
 use autobracket_server::Config;
 use bracket::Format;
@@ -135,11 +135,22 @@ async fn claim_job(verifier: &Signer) -> VerifyJob {
 
 #[tokio::test]
 async fn job_round_trip() {
+    job_round_trip_stored(Stored::Slpz).await;
+}
+
+/// The job's replay is served the same from an upload stored before compression.
+#[tokio::test]
+async fn job_round_trip_from_a_slp() {
+    job_round_trip_stored(Stored::Slp).await;
+}
+
+async fn job_round_trip_stored(stored: Stored) {
     let vk = SigningKey::generate(&mut OsRng);
     let resim = Arc::new(ExternalResim::new(Duration::from_secs(30)));
     let app = TestApp::spawn_with(external(&vk), resim).await;
     let (host, guest, event) = two_player(&app).await;
     let host_file = upload_pair(&host, &guest, event, |s| simple_game(1, s)).await;
+    store_replays_as(&app.state.cfg.replay_dir, stored);
 
     let st = app.state.clone();
     let judging = tokio::spawn(async move { judge_due(&st).await });

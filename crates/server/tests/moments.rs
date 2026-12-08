@@ -7,7 +7,7 @@ use std::path::Path;
 use autobracket_server::art::ArtConfig;
 use autobracket_server::ladder::LadderConfig;
 use autobracket_server::testkit::TestApp;
-use autobracket_server::{moments, moves};
+use autobracket_server::{moments, moves, replay_store};
 use replay::testkit::SlpBuilder;
 use replay::{PlayerFrame, PlayerKind};
 use reqwest::StatusCode;
@@ -126,6 +126,12 @@ async fn moment_rows(db: &SqlitePool) -> Vec<MomentRow> {
 
 /// a (Falcon) kills b (Fox) with a knee in each of `pcts`' games, one game each, settled.
 async fn fixture(app: &TestApp, pcts: &[f32]) -> (i64, i64, Vec<i64>) {
+    fixture_with(app, pcts, false).await
+}
+
+/// [`fixture`], its replays stored as `.slpz` (as `admin replays compress` leaves them) when
+/// `compressed`.
+async fn fixture_with(app: &TestApp, pcts: &[f32], compressed: bool) -> (i64, i64, Vec<i64>) {
     let db = &app.state.db;
     let s = season(db).await;
     let (a, b) = (account(db, "a").await, account(db, "b").await);
@@ -133,6 +139,10 @@ async fn fixture(app: &TestApp, pcts: &[f32]) -> (i64, i64, Vec<i64>) {
     let mut games = Vec::new();
     for (i, pct) in pcts.iter().enumerate() {
         games.push(game(app, set, i as i64 + 1, 1, &kill_replay(*pct)).await);
+    }
+    if compressed {
+        let b = replay_store::compress_batch(&app.state.cfg.replay_dir, None, 1000).unwrap();
+        assert_eq!((b.compressed, b.failed.len()), (pcts.len() as u64, 0));
     }
     while moves::tick(&app.state, 10).await.unwrap() > 0 {}
     (s, a, games)
@@ -248,6 +258,23 @@ async fn export_import_and_the_card() {
     assert_eq!(res.status(), StatusCode::OK);
     assert_eq!(res.headers()["content-type"], "image/png");
     assert_eq!(reqwest::get(format!("{}/art/moments/{id}.svg", app.url)).await.unwrap().status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn export_reads_the_hit_from_a_slpz() {
+    let art = tempfile::tempdir().unwrap();
+    let app = app(art.path()).await;
+    let db = &app.state.db;
+    let (_s, _a, g) = fixture_with(&app, &[110.0, 120.0], true).await;
+    moments::select(db, 20).await.unwrap();
+    let set: i64 =
+        sqlx::query_scalar("SELECT set_id FROM ladder_games WHERE id = ?").bind(g[1]).fetch_one(db).await.unwrap();
+    let v: Value = to_get(&app, "/v1/admin/moments/export").await.json().await.unwrap();
+    let list = v.as_array().unwrap();
+    assert_eq!(list.len(), 1);
+    // The replay keeps its `.slp` name; the hit is read from the `.slpz`.
+    assert_eq!(list[0]["replay"], format!("{set}/{:064x}.slp", 2));
+    assert_eq!((list[0]["port"].as_i64(), list[0]["frame"].as_i64(), list[0]["facing"].as_i64()), (Some(1), Some(8), Some(-1)));
 }
 
 #[tokio::test]
