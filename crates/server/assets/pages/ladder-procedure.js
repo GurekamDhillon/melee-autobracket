@@ -80,6 +80,12 @@ const SetProcedure = (function () {
     return { mine: all.filter((o) => o.by === "me"), theirs: all.filter((o) => o.by === "opponent") };
   }
 
+  // The stages the offer list names: the open ones only (not struck, banned, won here, chosen
+  // or out of the pool).
+  function offerable(state) {
+    return ((state && state.stages) || []).filter((st) => st.state === "open").map((st) => st.id);
+  }
+
   // Seconds as `0:17`.
   function clock(secs) {
     const s = Math.max(0, Math.floor(secs));
@@ -168,14 +174,14 @@ const SetProcedure = (function () {
         row.append(box);
       }
       for (const o of mine) row.append(el("span", "ld-chip", "Offered · " + what(o)));
-      if (can.stage) {
+      const ids = offerable(state);
+      if (can.stage && ids.length) {
         const group = el("span", "sp-offer-pick");
         const box = el("span", "pick-box");
         const pick = el("select", "sp-pick");
-        for (const st of state.stages) {
-          if (st.state === "out_of_pool") continue;
-          const opt = el("option", null, stageName(st.id));
-          opt.value = String(st.id);
+        for (const id of ids) {
+          const opt = el("option", null, stageName(id));
+          opt.value = String(id);
           pick.append(opt);
         }
         const b = el("button", "btn btn-sm", "Offer this stage");
@@ -229,6 +235,9 @@ const SetProcedure = (function () {
       panel.replaceChildren();
       if (!state) return;
       panel.hidden = false;
+      // The page compacts its portraits while the panel is up (ladder-procedure.css).
+      const main = panel.closest("main");
+      if (main) main.classList.add("sp-on");
       const head = el("div", "ld-panel-head");
       head.append(el("span", "t-label", "Set procedure"),
         el("span", "t-label", "Game " + state.game_no + " · " + state.score[0] + "–" + state.score[1]));
@@ -304,5 +313,5 @@ const SetProcedure = (function () {
     poll();
   }
 
-  return { cellClass, cellBy, turnLine, notes, clock, canAct, canOffer, offerSides, mount };
+  return { cellClass, cellBy, turnLine, notes, clock, canAct, canOffer, offerSides, offerable, mount };
 })();
