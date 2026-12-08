@@ -765,7 +765,9 @@ impl<'a> Machine<'a> {
                         return Err(ProcError::WrongKind);
                     }
                     let id = u16::try_from(mv.value).map_err(|_| ProcError::NotInPool)?;
-                    if self.cell(id).is_none() {
+                    // Only a stage still open: not struck, banned, out of the pool, won
+                    // here, or already chosen.
+                    if self.cell(id) != Some(StageCell::Open) {
                         return Err(ProcError::NotInPool);
                     }
                     Some(id)

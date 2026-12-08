@@ -80,6 +80,12 @@ const SetProcedure = (function () {
     return { mine: all.filter((o) => o.by === "me"), theirs: all.filter((o) => o.by === "opponent") };
   }
 
+  // The stages the offer list names: the open ones only (not struck, banned, won here, chosen
+  // or out of the pool).
+  function offerable(state) {
+    return ((state && state.stages) || []).filter((st) => st.state === "open").map((st) => st.id);
+  }
+
   // Seconds as `0:17`.
   function clock(secs) {
     const s = Math.max(0, Math.floor(secs));
@@ -125,16 +131,26 @@ const SetProcedure = (function () {
       send("/procedure/moves", { rev: state.rev, game_no: state.game_no, kind, value });
     }
 
+    // A stage tile: the stage's picture edge to edge (the card crop, else the wide render, else
+    // the stage select icon on a dark ground, else the name alone), its name over a fade, and
+    // for a struck or banned stage the slash and who did it.
     function stageCard(stage) {
       const b = el("button", cellClass(stage, state));
       b.type = "button";
       b.disabled = !canAct(stage, state);
-      const pic = stageArt(stage.id, "card", "sp-pic");
+      const pic = stageArt(stage.id, "card", "sp-pic") || stageArt(stage.id, "full", "sp-pic") ||
+        stageArt(stage.id, "icon", "sp-pic sp-icon");
       if (pic) b.append(pic);
-      b.append(el("span", "sp-name", stageName(stage.id)));
+      else b.classList.add("sp-noart");
+      const x = stage.state === "struck" || stage.state === "banned";
+      if (x) b.append(el("span", "sp-slash"));
       const by = cellBy(stage, opp);
-      if (by) b.append(el("span", "t-label sp-by", by));
-      if (stage.state === "struck" || stage.state === "banned") b.append(el("span", "sp-x", "✕"));
+      if (by) {
+        const tag = el("span", "sp-by" + (stage.by === "me" ? " sp-by-me" : ""));
+        tag.append(el("i", null, by));
+        b.append(tag);
+      }
+      b.append(el("span", "sp-name", stageName(stage.id)));
       b.addEventListener("click", () => move(state.step.kind, stage.id));
       return b;
     }
@@ -158,18 +174,22 @@ const SetProcedure = (function () {
         row.append(box);
       }
       for (const o of mine) row.append(el("span", "ld-chip", "Offered · " + what(o)));
-      if (can.stage) {
+      const ids = offerable(state);
+      if (can.stage && ids.length) {
+        const group = el("span", "sp-offer-pick");
+        const box = el("span", "pick-box");
         const pick = el("select", "sp-pick");
-        for (const st of state.stages) {
-          if (st.state === "out_of_pool") continue;
-          const opt = el("option", null, stageName(st.id));
-          opt.value = String(st.id);
+        for (const id of ids) {
+          const opt = el("option", null, stageName(id));
+          opt.value = String(id);
           pick.append(opt);
         }
         const b = el("button", "btn btn-sm", "Offer this stage");
         b.type = "button";
         b.addEventListener("click", () => send("/procedure/offers", { stage: Number(pick.value) }));
-        row.append(pick, b);
+        box.append(pick);
+        group.append(box, b);
+        row.append(group);
       }
       if (can.waive) {
         const b = el("button", "btn btn-sm", "Waive clause");
@@ -185,30 +205,46 @@ const SetProcedure = (function () {
       CHARS.forEach((name, i) => {
         const b = el("button", "sp-char");
         b.type = "button";
-        const icon = art([i, 0], "stock");
+        const icon = art([i, 0], "stock", "sp-char-icon");
         if (icon) b.append(icon);
-        b.append(el("span", null, charName(i)));
+        b.append(el("span", "sp-char-name", charName(i)));
         b.addEventListener("click", () => move("character", i));
         grid.append(b);
       });
       return grid;
     }
 
+    // A player's declared fighter: the stock icon and the name, or why there is none yet.
     function fighter(v) {
-      if (v === "hidden") return "Hidden until both pick";
-      if (v === "timed_out" || v === null || v === undefined) return "–";
-      return charName(v);
+      const dd = el("dd", "sp-fighter");
+      if (v === "hidden") {
+        dd.classList.add("sp-hidden");
+        dd.textContent = "Hidden until both pick";
+      } else if (v === "timed_out" || v === null || v === undefined) {
+        dd.classList.add("sp-none");
+        dd.textContent = "–";
+      } else {
+        const icon = art([v, 0], "stock", "sp-fighter-icon");
+        if (icon) dd.append(icon);
+        dd.append(el("span", null, charName(v)));
+      }
+      return dd;
     }
 
     function draw() {
       panel.replaceChildren();
       if (!state) return;
       panel.hidden = false;
+      // The page compacts its portraits while the panel is up (ladder-procedure.css).
+      const main = panel.closest("main");
+      if (main) main.classList.add("sp-on");
       const head = el("div", "ld-panel-head");
       head.append(el("span", "t-label", "Set procedure"),
         el("span", "t-label", "Game " + state.game_no + " · " + state.score[0] + "–" + state.score[1]));
       const turn = el("div", "sp-turn");
-      turn.append(el("span", "sp-line", turnLine(state, opp)));
+      const mine = state.step && state.phase === "procedure" && !state.paused &&
+        (state.step.who === "me" || state.step.who === "both");
+      turn.append(el("span", "ld-num sp-line" + (mine ? " sp-mine" : ""), turnLine(state, opp)));
       const t = el("span", "ld-num sp-clock");
       t.id = "sp-clock";
       turn.append(t);
@@ -220,9 +256,9 @@ const SetProcedure = (function () {
       offerRow();
       // Characters: mine and the opponent's, and the grid on my declaration.
       const chars = el("dl", "sp-who");
-      for (const [label, v] of [["You", state.characters.me], [opp, state.characters.opponent]]) {
-        const box = el("div");
-        box.append(el("dt", "t-label", label), el("dd", null, fighter(v)));
+      for (const [label, v, side] of [["You", state.characters.me, "sp-me"], [opp, state.characters.opponent, "sp-them"]]) {
+        const box = el("div", "sp-side " + side);
+        box.append(el("dt", "t-label", label), fighter(v));
         chars.append(box);
       }
       panel.append(chars);
@@ -277,5 +313,5 @@ const SetProcedure = (function () {
     poll();
   }
 
-  return { cellClass, cellBy, turnLine, notes, clock, canAct, canOffer, offerSides, mount };
+  return { cellClass, cellBy, turnLine, notes, clock, canAct, canOffer, offerSides, offerable, mount };
 })();
