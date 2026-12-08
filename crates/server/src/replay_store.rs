@@ -49,16 +49,25 @@ fn invalid(what: impl std::fmt::Display) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, what.to_string())
 }
 
+/// Runs `f`, a panic in the codec (it indexes malformed input unchecked) becoming `InvalidData`.
+fn guarded(what: &str, f: impl FnOnce() -> io::Result<Vec<u8>>) -> io::Result<Vec<u8>> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| Err(invalid(format_args!("{what}: malformed input"))))
+}
+
 /// `slp` as `.slpz` bytes.
 pub fn encode(slp: &[u8]) -> io::Result<Vec<u8>> {
-    let mut c = slpz::Compressor::new(LEVEL).ok_or_else(|| io::Error::other("zstd compressor"))?;
-    slpz::compress(&mut c, slp).map_err(|e| invalid(format_args!("slpz compress: {e}")))
+    guarded("slpz compress", || {
+        let mut c = slpz::Compressor::new(LEVEL).ok_or_else(|| io::Error::other("zstd compressor"))?;
+        slpz::compress(&mut c, slp).map_err(|e| invalid(format_args!("slpz compress: {e}")))
+    })
 }
 
 /// `.slpz` bytes back as the `.slp` they were made from.
 pub fn decode(slpz: &[u8]) -> io::Result<Vec<u8>> {
-    let mut d = slpz::Decompressor::new().ok_or_else(|| io::Error::other("zstd decompressor"))?;
-    slpz::decompress(&mut d, slpz).map_err(|e| invalid(format_args!("slpz decompress: {e}")))
+    guarded("slpz decompress", || {
+        let mut d = slpz::Decompressor::new().ok_or_else(|| io::Error::other("zstd decompressor"))?;
+        slpz::decompress(&mut d, slpz).map_err(|e| invalid(format_args!("slpz decompress: {e}")))
+    })
 }
 
 /// The replay named `slp`: the `.slp`, else its `.slpz` decompressed. `NotFound` when neither
@@ -197,7 +206,8 @@ pub struct Batch {
 
 /// Compresses up to `limit` of the `.slp` files under `root` whose path (relative, `/`
 /// separated) sorts after `after`, in that order. Hidden files and directories (the upload
-/// staging area, temporary files) are skipped; a temporary `.slpz` older than an hour is removed.
+/// staging area, temporary files) are skipped; a temporary `.slpz` or `.slp` older than an hour is
+/// removed.
 pub fn compress_batch(root: &Path, after: Option<&str>, limit: usize) -> io::Result<Batch> {
     let mut batch = Batch::default();
     let mut found = Vec::new();
@@ -228,20 +238,28 @@ pub fn compress_batch(root: &Path, after: Option<&str>, limit: usize) -> io::Res
 }
 
 /// Collects the `.slp` files under `dir` (as paths relative to the walk's root, `prefix` being
-/// `dir`'s) and removes stale temporary `.slpz` files.
+/// `dir`'s) and removes stale temporary `.slpz` files. Only the root must be readable: an
+/// unreadable subdirectory (e.g. `lost+found`) or entry is logged and skipped.
 fn walk(dir: &Path, prefix: &str, found: &mut Vec<String>, removed_tmp: &mut u64) -> io::Result<()> {
     let entries = match std::fs::read_dir(dir) {
         Ok(e) => e,
         Err(e) if e.kind() == io::ErrorKind::NotFound && prefix.is_empty() => return Ok(()),
-        Err(e) => return Err(e),
+        Err(e) if prefix.is_empty() => return Err(e),
+        Err(e) => {
+            tracing::warn!(path = %detail(prefix), error = %e, "replay directory unreadable; skipped");
+            return Ok(());
+        }
     };
     for entry in entries {
-        let entry = entry?;
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else { continue };
-        let kind = entry.file_type()?;
+        let Ok(entry) = entry else { continue };
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            tracing::warn!(dir = %detail(prefix), "a file name that is not UTF-8; skipped");
+            continue;
+        };
+        let Ok(kind) = entry.file_type() else { continue };
         if name.starts_with('.') {
             let stale = kind.is_file()
-                && name.ends_with(TMP_SUFFIX)
+                && (name.ends_with(TMP_SUFFIX) || name.ends_with(".slp.tmp"))
                 && entry.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age >= STALE_TMP);
             if stale && std::fs::remove_file(entry.path()).is_ok() {
                 *removed_tmp += 1;

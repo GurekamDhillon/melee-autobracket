@@ -134,14 +134,16 @@ the dump are gone; clients then have to sign in again. With `PG_COMPOSE_FILE`, r
 Replays in `replay_dir` are kept as `.slpz` (compressed `.slp`, README "Stored replays"). The
 compressed file has the same name with the `.slpz` extension, in the same directory the `.slp`
 was in: `ladder/<set>/<sha>.slpz` and `<event>/<set>/<game>/<slot>.slpz`. No new directory,
-no index file. A job that copies whatever files are in `replay_dir` keeps working unchanged.
+no index file. This kit does not copy `replay_dir` (see above); an outside job that copies
+whatever files are in it keeps working unchanged.
 
 - Every file there is a replay the server may read, so copy all of them: `*.slpz`, and any
   `*.slp` (a new upload in the moment before it is compressed, one that failed to compress,
   or one stored before `admin replays compress` ran).
-- A file being written is hidden (`.<name>-<random>.slpz.tmp`, and uploads staged in
-  `.incoming/`); skip dot files. The `.slpz` appears by a rename once it is complete and
-  verified.
+- A file being written is hidden (`.<name>-<random>.slpz.tmp` or `.slp.tmp`, and uploads
+  staged in `.incoming/`); skip dot files. The `.slpz` appears by a rename once it is complete
+  and verified. A temporary file left by a crash is removed (once an hour old) by the next
+  `admin replays compress`, which can be rerun at any time for that.
 - After the migration each compressed replay's `.slp` disappears and its `.slpz` appears. An
   archive that never deletes keeps both; they hold the same game.
 - To restore, copy the files back into `replay_dir` as they are (`.slpz`, `.slp`, or both for

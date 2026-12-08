@@ -452,6 +452,7 @@ pub async fn upload(
     if let Err(e) = recorded {
         // Not recorded, so not kept.
         let _ = tokio::fs::remove_file(&dest).await;
+        let _ = tokio::fs::remove_file(crate::replay_store::slpz_path(&dest)).await;
         return Err(e.into());
     }
     // Recorded under the `.slp` name; kept as a verified `.slpz` beside it (`replay_store`).

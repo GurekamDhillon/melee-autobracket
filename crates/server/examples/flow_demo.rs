@@ -422,7 +422,7 @@ async fn shape_win_lines(state: &AppState, set: i64) {
     .expect("games");
     for (id, sha, winner_side, port_a, port_b) in games {
         let path = state.cfg.replay_dir.join("ladder").join(set.to_string()).join(format!("{sha}.slp"));
-        let Ok(bytes) = std::fs::read(&path) else { continue };
+        let Ok(bytes) = autobracket_server::replay_store::read_blocking(&path) else { continue };
         let Ok(frames) = replay::frames(&bytes) else { continue };
         let lead = |f: &replay::FrameState| {
             let (x, y) = (&f.p[0], &f.p[1]);

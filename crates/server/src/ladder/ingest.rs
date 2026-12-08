@@ -459,19 +459,26 @@ fn client_hint(bytes: &[u8], f: &ReplayFacts) -> String {
     format!("slippi-stream (gecko {gecko})")
 }
 
-/// Keeps the copy under `<replay_dir>/ladder/<set>/<sha>.slp`, then compresses it to a verified
-/// `<sha>.slpz` there ([`crate::replay_store`]; on a failure the `.slp` stays). Best effort.
+/// Keeps the copy under `<replay_dir>/ladder/<set>/<sha>.slp` (written to a hidden temporary file
+/// and renamed, so no reader or compression ever sees it half written), then compresses it to a
+/// verified `<sha>.slpz` there ([`crate::replay_store`]; on a failure the `.slp` stays). Best
+/// effort.
 pub(super) async fn store_replay(state: &AppState, set_id: i64, sha: &str, bytes: &[u8]) {
     let dir = state.cfg.replay_dir.join("ladder").join(set_id.to_string());
     let path = dir.join(format!("{sha}.slp"));
     if crate::replay_store::exists(&path).await {
         return;
     }
+    let mut nonce = [0u8; 8];
+    rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut nonce);
+    let tmp = dir.join(format!(".{sha}-{}.slp.tmp", hex::encode(nonce)));
     let written = async {
         tokio::fs::create_dir_all(&dir).await?;
-        tokio::fs::write(&path, bytes).await
+        tokio::fs::write(&tmp, bytes).await?;
+        tokio::fs::rename(&tmp, &path).await
     };
     if let Err(e) = written.await {
+        let _ = tokio::fs::remove_file(&tmp).await;
         tracing::warn!(error = %e, "storing a ladder replay failed");
         return;
     }

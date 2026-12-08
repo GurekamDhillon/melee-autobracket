@@ -684,7 +684,8 @@ Move and whiff cards get no clip. One `card_clips` row per moment, keyed by the 
   moment with `granted = 1` or a `card_collection` row gets a job. Idempotent: an existing job is
   left alone, unless the moment's `(game_id, side, frame)` changed, when it is reset to `queued`
   with no window, no attempts, no claim, no file and no `card_clip_engines` rows.
-- **Window.** The sweep reads the replay (`<replay_dir>/ladder/<set>/<sha>.slp`, kept on disk as `<sha>.slpz`: README "Stored replays") for the hit of
+- **Window.** The sweep reads the replay (`<replay_dir>/ladder/<set>/<sha>.slp`, on disk
+  `<sha>.slpz`: README "Stored replays") for the hit of
   the moment's move and stores Slippi frames `from_frame ..= to_frame`:
   `from = max(start - 60, -123)`, `to = min(hit + 90, from + 480, last_frame)`. That is about 1 s
   before the move starts to 1.5 s after its hit, at most 8 s, within the game

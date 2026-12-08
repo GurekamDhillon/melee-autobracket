@@ -770,5 +770,9 @@ pub fn store_replays_as(root: &Path, how: Stored) -> usize {
             _ => {}
         }
     }
+    let mut left = Vec::new();
+    walk(root, &mut left);
+    let want = if how == Stored::Slp { "slp" } else { "slpz" };
+    assert!(left.iter().any(|f| f.extension().is_some_and(|e| e == want)), "no .{want} replay stored under {root:?}");
     changed
 }

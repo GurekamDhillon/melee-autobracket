@@ -135,6 +135,36 @@ fn a_slpz_that_does_not_match_the_slp_is_rewritten_not_trusted() {
 }
 
 #[test]
+fn malformed_input_is_an_error_not_a_panic() {
+    let z = replay_store::encode(&fixture()).unwrap();
+    for cut in [24, 40, z.len() / 2] {
+        assert!(replay_store::decode(&z[..cut]).is_err());
+    }
+    let mut bad = z.clone();
+    bad[4..20].fill(0xff);
+    assert!(replay_store::decode(&bad).is_err());
+    let mut slp = fixture();
+    slp[15..20].fill(0xff);
+    assert!(replay_store::encode(&slp).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_subdirectory_is_skipped() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("replays");
+    let slp = put(&root.join("ladder/1/aa.slp"), &fixture());
+    let locked = root.join("lost+found");
+    std::fs::create_dir_all(&locked).unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let b = replay_store::compress_batch(&root, None, 10);
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(b.unwrap().compressed, 1);
+    assert!(!slp.exists());
+}
+
+#[test]
 fn reading_prefers_the_slp_while_both_are_there() {
     let dir = tempfile::tempdir().unwrap();
     let all = fixtures();

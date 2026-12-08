@@ -200,8 +200,9 @@ async fn frames(
 /// Replay parses for the frames route running at once.
 const FRAMES_PARSES: usize = 2;
 
-/// The frames blob of `<dir>/<sha>.slp` (kept as `.slp` or `.slpz`): from `<sha>.frames` when it was made before, else
-/// parsed (at most [`FRAMES_PARSES`] at once) and kept there. `None`: no replay, or unreadable.
+/// The frames blob of `<dir>/<sha>.slp` (kept as `.slp` or `.slpz`): from `<sha>.frames` when it
+/// was made before, else parsed (at most [`FRAMES_PARSES`] at once) and kept there. `None`: no
+/// replay, or unreadable.
 async fn frames_blob(dir: std::path::PathBuf, sha: String) -> Option<Vec<u8>> {
     static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(FRAMES_PARSES);
     let cached = dir.join(format!("{sha}.frames"));

@@ -1162,6 +1162,12 @@ async fn cli_replays_compress_migrates_in_batches() {
         .await
         .unwrap();
     assert_eq!(anon.status(), StatusCode::UNAUTHORIZED);
+    let ps = players(&app, 1).await;
+    assert_eq!(
+        ps[0].post_json("/v1/admin/replays/compress", &json!({})).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    assert!(root.join("ladder/3/aa.slp").exists(), "a refused request touches nothing");
 
     let out = cli(&app, &["replays", "compress", "--batch", "2"]).await;
     assert_eq!(out.status.code(), Some(1), "{}", String::from_utf8_lossy(&out.stderr));
