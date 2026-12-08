@@ -13,6 +13,7 @@
 ## Global Constraints
 
 - Copy: labels and numbers only. No sentence of site copy goes in without the owner's OK. Any new 3+-word string must be in `tests/common/copy_rule.rs` `LABELS` with the owner's OK noted. The "what it means" lines stay empty stubs.
+- Worker yields: below-normal priority; backs off whenever a live stream on the same machine drops frames (the stream always wins); moment clips before any full-game render.
 - Rendering: GPU + NVENC (`h264_nvenc`) only. Never CPU or software rendering. Without an NVIDIA GPU and NVENC, fail loudly. No rented GPU (Hostinger).
 - Rollout: staging (bracket.gsd.sh) first; production later, with the rest.
 - Clip format: 1280×720, 60 fps, h264 (NVENC).
@@ -75,6 +76,7 @@ Workspace repo (`E:\Projects\Melee Workspace`):
 | `tools/clips/card_clip_worker.py` | the worker (create) |
 | `tools/clips/test_card_clip_worker.py` | pytest (create) |
 | `tools/clips/README.md` | setup and run (create) |
+| game repo `melee` (separate lane) | `clip --checkpoint-dir/--checkpoint-every/--resume-from` (Task 10 contract only) |
 | `tools/clips/worker.example.toml` | config template, no secrets (create) |
 
 ---
@@ -226,7 +228,7 @@ Claude-Session: https://claude.ai/code/session_01DxRt2Q1QyvKqrUYpX4Sk23
 - Produces:
   - `LadderConfig.clip_max_bytes: usize` (serde default `24 << 20`; `validate` requires ≥ 1 MiB).
   - `pub const LEASE_SECS: i64 = 900; pub const MAX_ATTEMPTS: i64 = 3;`
-  - `POST /v1/clips/claim` `{"engine": "<12–64 hex>"}` → `{"job": null}` or `{"job": {"moment", "game_id", "port", "from", "to", "replay": "/v1/clips/{moment}/replay", "lease_secs": 900}}`. It picks, in one write transaction with a conditional `UPDATE … WHERE state = <seen>`, the first of: `queued` with a window; `rendering` with `claimed_at < now - LEASE_SECS`; `none` with `reason = 'not_exact'` and `engine != :engine`. The order is `season_id DESC, moment_id`. It sets `state = 'rendering', claimed_by, claimed_at = now, engine`.
+  - `POST /v1/clips/claim` `{"engine": "<12–64 hex>"}` → `{"job": null}` or `{"job": {"moment", "game_id", "port", "from", "to", "replay": "/v1/clips/{moment}/replay", "lease_secs": 900, "kind": "moment"}}` (`kind` is always `moment` here; any later full-game job kind sorts after every moment job). It picks, in one write transaction with a conditional `UPDATE … WHERE state = <seen>`, the first of: `queued` with a window; `rendering` with `claimed_at < now - LEASE_SECS`; `none` with `reason = 'not_exact'` and `engine != :engine`. The order is `season_id DESC, moment_id`. It sets `state = 'rendering', claimed_by, claimed_at = now, engine`.
   - `GET /v1/clips/{moment}/replay` → the `.slp` bytes (`application/octet-stream`), 404 unless this key holds the lease.
   - `PUT /v1/clips/{moment}` body = the mp4, header `X-Clip-Sha256`. It refuses: no lease for this key → 409 `lease`; more than `clip_max_bytes` → 413; a body that is not an ISO BMFF with an `ftyp` box at offset 4 → 400 `not_mp4`; a sha mismatch → 400 `sha`. Otherwise it writes `<replay_dir>/ladder-clips/<moment>-<sha[..12]>.mp4` (tmp + rename), removes the previous file, and sets `ready, file, sha256, bytes, reason NULL` → `{"moment", "state": "ready"}`.
   - `POST /v1/clips/{moment}/fail` `{"reason": "not_exact" | "encoder" | "paused" | "error"}` (lease required). `not_exact` → `none`/`not_exact` (engine kept). `paused` → `queued`, attempts unchanged. Others → `attempts + 1`, back to `queued`, or `none`/`failed` once at `MAX_ATTEMPTS`.
@@ -491,7 +493,41 @@ def test_local_files_are_deleted_after_every_outcome():
 - [ ] **Step 4: Run** the same. Expected: PASS. Then by hand on the desktop against a local server with a synthetic job on a real ladder replay you own (nothing committed): one clip renders at below-normal priority, `check_clip` passes, and the upload is `ready`.
 - [ ] **Step 5: Commit** (workspace repo) `tools/clips: card clip worker (claim, NVENC render, owner-play pause)` + trailer.
 
-### Task 10: Staging deploy notes and docs
+### Task 10: Worker checkpoints, stream back-off and job order (after Task 9 works)
+
+Added after the owner discussion on Dec 7. Measured today: a whole game's scan takes ~48 s (~190 fps, mostly CPU), and a render runs ~130 fps per job at 1080p. Target: a moment clip in a few seconds. The engine side lives in the **game repo** (`melee`, the rust-port branch), not in either repo of this plan. This task specifies that side's interface and the worker side here. Start it only once Task 9's worker has rendered a real clip end to end.
+
+**Files:**
+- Game repo (separate lane, its own plan step; listed so the worker has a contract): `melee.exe clip` gains `--checkpoint-dir DIR --checkpoint-every SECS` (scan/verify pass: write a state checkpoint every SECS of game time, named `<replay sha256>/<frame>.ckpt`) and `--resume-from FILE` (render: load that checkpoint, then play to FROM and render FROM..TO). A checkpoint carries the engine build id; a build mismatch is refused (exit 7), never loaded.
+- Workspace repo: modify `tools/clips/card_clip_worker.py`, `tools/clips/test_card_clip_worker.py`, `tools/clips/README.md`, `tools/clips/worker.example.toml`
+
+**Interfaces (worker):**
+- Config: `checkpoint_dir` (default `<work_dir>/checkpoints`), `checkpoint_every_secs = 10`, `checkpoint_max_gb = 5`, `stream_probe` (a command printing JSON `{"live": bool, "dropped": int}`, e.g. the stream tool's status; empty = no stream on this machine), `stream_backoff_secs = 120`.
+- `nearest_checkpoint(dir, replay_sha, from_frame, build) -> Path | None`: the highest `<frame>.ckpt` with `frame <= from_frame - 1`, made by `build` (stored beside it as `build.txt`); `None` otherwise.
+- `clip_command(..., resume: Path | None)` adds `--resume-from` when given; with no checkpoint, the first render of a replay passes `--checkpoint-dir/--checkpoint-every` so later clips of the same game resume.
+- `prune_checkpoints(dir, max_bytes)`: oldest replay folders go first; folders of another build are always removed.
+- `stream_dropping(probe, last) -> tuple[bool, int]`: true when the probe reports `live` and `dropped` rose since the last poll. While true, the worker kills a running render (hands the job back as `paused`, as for owner-play) and claims nothing for `stream_backoff_secs`. **The stream always wins.** Renders still run at below-normal priority (Task 9).
+- Job order: the worker runs moment-clip jobs before any full-game render job it may also hold (a local queue sorted by `kind`, `moment` first), matching the server's claim order (Task 3).
+
+- [ ] **Step 1: Failing tests.**
+
+```python
+def test_nearest_checkpoint_is_the_last_one_before_from(): # ckpts 0,600,1200 (build b) → from 1300 → 1200.ckpt; from 1200 → 600.ckpt; build c → None
+def test_resume_flag_only_with_a_checkpoint(): # clip_command(..., resume=p) has ["--resume-from", str(p)]; None → has "--checkpoint-dir", "--checkpoint-every", "10"
+def test_checkpoints_of_another_build_are_pruned_first_then_the_oldest():
+def test_a_dropping_stream_stops_the_render_and_backs_off(): # probe {"live":true,"dropped":3} then 5 → kill + fail "paused", no claim for 120 s (fake clock)
+def test_a_live_stream_that_does_not_drop_does_not_back_off():
+def test_no_probe_means_no_stream():
+def test_moment_jobs_run_before_full_game_jobs():
+def test_a_refused_checkpoint_falls_back_to_a_full_render(): # exit 7 with --resume-from → rerun without it, checkpoint folder removed
+```
+
+- [ ] **Step 2: Run** `python -m pytest tools/clips -q`. Expected: FAIL.
+- [ ] **Step 3: Implement** the worker side. The engine flags come from the game-repo lane: until its build is pinned in the worker config, `resume` stays off (config `checkpoints = false`) and the worker behaves as in Task 9.
+- [ ] **Step 4: Run.** Expected: PASS. Then by hand with the pinned build that has checkpoints: time one moment clip from a cold game (scan + render) and a second clip of the same game (resume). Record both times in the commit body against the "a few seconds" target, and check that both clips are frame-identical over FROM..TO to a full-replay render (compare decoded frame hashes with `ffmpeg -f framemd5` on the GPU-decoded output). A checkpoint must never change the picture.
+- [ ] **Step 5: Commit** (workspace repo) `tools/clips: resume renders from replay checkpoints; the stream wins` + trailer.
+
+### Task 11: Staging deploy notes and docs
 
 **Files:**
 - Modify: `docs/ladder.md` (new section "Card pages and clips"; "Configuration" gains `clip_max_bytes`), `docs/api.md` (the routes of Tasks 2–5, 7), `crates/server/src/clips.rs` and `card_view.rs` module docs (final pass)
@@ -505,6 +541,6 @@ def test_local_files_are_deleted_after_every_outcome():
 
 ## Self-review notes
 
-- **Coverage:** The spec's pieces map to tasks as follows. 1 Route/page → T5, T7. 2 API → T5. 3 Binder → T8. 4 Clip jobs → T1–T3. 5 Worker → T9. 6 Storage/serving → T4. The calls are covered too: the page identity → T5; visibility → T4, T5; replays and engine retry → T1, T3, T9; content → T7, T9; queueing/backfill → T1, T2; worker keys → T2; `any/<move>` → T5; moment-only clips → T1 (only moments are queued). Move/whiff grants record nothing (superseded).
+- **Coverage:** The spec's pieces map to tasks as follows. 1 Route/page → T5, T7. 2 API → T5. 3 Binder → T8. 4 Clip jobs → T1–T3. 5 Worker → T9, T10 (checkpoints, stream back-off, job order; coordinator addition Dec 7). 6 Storage/serving → T4. The calls are covered too: the page identity → T5; visibility → T4, T5; replays and engine retry → T1, T3, T9; content → T7, T9; queueing/backfill → T1, T2; worker keys → T2; `any/<move>` → T5; moment-only clips → T1 (only moments are queued). Move/whiff grants record nothing (superseded).
 - **Types:** `ClipState`, `window`, `queue`, `sweep`, `visible`, `view_path` and `parse_key` keep the same names and signatures in every task that uses them.
 - **Proportion:** bodies are omitted except where an algorithm is decided here (window, claim order, visibility).
