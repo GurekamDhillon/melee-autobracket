@@ -139,7 +139,14 @@ account's Spectator ID. Its **Spectate Remote Control** feature (Launcher settin
   service user that may read users and write their metadata (the Org User Manager role on the
   players' organisation is enough); it is read at start-up and never logged. A configured file
   that cannot be read stops start-up. `identity.zitadel_api_url` overrides the API origin
-  (default `issuer`; https, or http to a loopback address only).
+  (default `issuer`; https, or http to a loopback address). Zitadel resolves its instance from
+  the `Host` header, so when the API is reached by an internal address (the docker bridge,
+  `http://172.17.0.1:8083`, because the public path is blocked on purpose), set
+  `identity.zitadel_api_host` to the public name (`auth.example.org`): every repair request
+  then sends that `Host` header, and `zitadel_api_url` may also be plain http to a private
+  (RFC 1918) IPv4 address. Without `zitadel_api_host`, plain http stays loopback only; a
+  public address always needs https. Redirects are never followed, so the token cannot leave
+  the configured address.
 - **Members only.** Every `sync_secs`, the server lists the Discord server's members with our
   bot's token (`GET /guilds/{id}/members`, paged), optionally only those holding
   `member_role`, and stores their ids. Players need no extra OAuth scope (no `guilds`). The bot
