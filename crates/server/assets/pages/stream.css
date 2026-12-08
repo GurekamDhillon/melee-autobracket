@@ -9,12 +9,13 @@
 .sd .ld-stats { gap: 28px; }
 .sd .ld-stats dd { font-size: 32px; }
 
-.sd-top { display: grid; grid-template-columns: minmax(0, auto) minmax(var(--sd-rail), 1fr); gap: var(--sd-gap); align-items: start; }
+.sd-top { display: grid; gap: var(--sd-gap); align-items: start;
+  /* The screen gives up height before the desk leaves the viewport (never under 560 px wide);
+     the rail takes the rest. */
+  grid-template-columns: min(calc(100% - var(--sd-rail) - var(--sd-gap)), max(560px, calc((100vh - 600px) * 16 / 9))) minmax(var(--sd-rail), 1fr); }
 
 /* ---- the screen -------------------------------------------------------------------------- */
-/* The screen gives up height before the desk leaves the viewport: at most what leaves room for the
-   desk under it (never under 560 px wide). */
-.sd-screen { min-width: 0; display: flex; flex-direction: column; width: min(100%, max(560px, calc((100vh - 560px) * 16 / 9))); }
+.sd-screen { min-width: 0; display: flex; flex-direction: column; }
 .sd-frame { position: relative; aspect-ratio: 16 / 9; border-radius: 10px; overflow: hidden; background: var(--color-surface); box-shadow: inset 0 0 0 1px var(--color-rule); isolation: isolate; }
 .sd-frame .ld-cover { position: absolute; inset: 0; display: grid; place-items: center; }
 .sd-under { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 10px; min-height: 0; }
@@ -195,7 +196,6 @@
 }
 @media (max-width: 1023px) {
   .sd-top { grid-template-columns: minmax(0, 1fr); }
-  .sd-screen { width: 100%; }
 }
 @media (max-width: 599px) {
   .sd-models { grid-template-columns: minmax(0, 1fr); }
