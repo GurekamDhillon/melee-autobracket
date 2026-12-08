@@ -552,7 +552,7 @@ async fn the_card_page_carries_no_prose() {
     for needle in ["Unmute", "Clip coming", "id=\"cv-means\"", "id=\"cv-stage\"", "/cards/api/view", "/pack/b/card-view.js"] {
         assert!(page.contains(needle), "{needle}");
     }
-    for needle in ["muted", "playsinline", "autoplay", "loop", "requireFace: true", ".muted = false"] {
+    for needle in ["muted", "playsinline", "autoplay", "loop", "requireFace: true", ".muted = false", "if (still()) v.setAttribute(\"controls\", \"\");"] {
         assert!(CARD_JS.contains(needle), "{needle}");
     }
 }

@@ -3,7 +3,7 @@
 // alone allow it); under reduced motion, without WebGL, or when the card's face does not load,
 // its plain picture (or none: never the opener's stand-in card). Beside it, its facts as labels
 // and numbers (`/cards/api/view/...`, the same path tail), a moment's source, and a moment's clip:
-// muted, inline, looping by itself with an Unmute button once rendered, "Clip coming" while it
+// muted, inline, looping by itself (under reduced motion: started from its controls) with an Unmute button once rendered, "Clip coming" while it
 // waits, nothing when there is none.
 (function () {
   const { el, getJson, setNotice, errorLabel, charName, stageName } = AB;
@@ -101,8 +101,11 @@
     }
     if (state !== "ready" || !sameSite(c.clip.url)) return;
     const v = el("video", "cv-video");
-    // Muted, so the browser lets it play by itself; inline on phones; looping.
-    for (const a of ["muted", "autoplay", "playsinline", "loop"]) v.setAttribute(a, "");
+    // Muted, so the browser lets it play by itself; inline on phones; looping. Under reduced motion
+    // it never starts by itself (owner, Dec 8): the player's own controls start it.
+    for (const a of ["muted", "playsinline", "loop"]) v.setAttribute(a, "");
+    if (still()) v.setAttribute("controls", "");
+    else v.setAttribute("autoplay", "");
     v.muted = true;
     v.preload = "metadata";
     // A clip that will not load (a late opt-out answers 404) takes its block with it.

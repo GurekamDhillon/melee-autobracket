@@ -651,7 +651,7 @@ moment card's page shows "Clip coming" until then.
   time, opponent, recap) or the player card's rank, rating and player link. The "what it means"
   line per kind is an empty stub (`MEANS` in `card.js`) until the owner approves wording.
 - **Clip on the page.** `ready`: a `<video muted autoplay playsinline loop>` with an Unmute
-  button. `queued`: the label "Clip coming". `none`: nothing.
+  button; under reduced motion no `autoplay`, the browser's `controls` instead (owner, Dec 8). `queued`: the label "Clip coming". `none`: nothing.
 - **Policy.** The page's CSP is the pack page's plus `media-src 'self'`, with
   `frame-ancestors 'none'` (the pack page allows `'self'` for its overlay; the card page is never
   framed) (`routes/view.rs` `card_csp`); no other page allows media.
