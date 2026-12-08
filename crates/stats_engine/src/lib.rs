@@ -14,6 +14,7 @@ pub mod encoding;
 pub mod gru;
 pub mod habits;
 pub mod mlp;
+pub mod moves;
 #[cfg(feature = "testkit")]
 pub mod testkit;
 #[cfg(feature = "wasm-api")]
@@ -32,4 +33,5 @@ pub use encoding::{
 };
 pub use habits::{habits, shrink, HabitCounts, PopTable, SHRINK_K};
 pub use mlp::{embed, Mlp};
+pub use moves::{move_events, MoveEvent};
 pub use weights::Weights;

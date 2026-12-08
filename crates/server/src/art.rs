@@ -189,7 +189,9 @@ pub const SVG_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; sandbo
 
 /// Whether `rest` (after `/art/`) names a file of a pack: `manifest.json`, the wipe's two files,
 /// `<id>/<costume>/css.png` / `stock.png`, or `stages/<id>/card.webp` / `full.webp` /
-/// `icon.png`, with ids of at most three digits. Nothing else is ever read, so no path leaves the pack.
+/// `icon.png`, with ids of
+/// at most three digits; a move's silhouette `badges/<character|any>/<move>[-whiff|-bare|-fx].svg`
+/// (catalog names only, `crate::movecards`) or a moment's `moments/<id>.svg`. Nothing else is ever read, so no path leaves the pack.
 fn allowed(rest: &str) -> bool {
     if rest == "manifest.json" || rest == WIPE_SVG || rest == WIPE_JSON {
         return true;
@@ -198,6 +200,18 @@ fn allowed(rest: &str) -> bool {
     let num = |s: &str| !s.is_empty() && s.len() <= 3 && s.bytes().all(|b| b.is_ascii_digit());
     if parts.len() == 3 && parts[0] == "stages" {
         return num(parts[1]) && matches!(parts[2], "card.webp" | "full.webp" | "icon.png");
+    }
+    // move silhouettes: badges/<character or any>/<move>[-whiff|-bare|-fx].svg
+    if parts.len() == 3 && parts[0] == "badges" {
+        let Some(stem) = parts[2].strip_suffix(".svg") else { return false };
+        let mv = ["-whiff", "-bare", "-fx"].iter().find_map(|s| stem.strip_suffix(s)).unwrap_or(stem);
+        return (parts[1] == "any" || crate::movecards::is_character(parts[1])) && crate::movecards::is_move(mv);
+    }
+    // moment shapes: moments/<id>.svg
+    if parts.len() == 2 && parts[0] == "moments" {
+        return parts[1]
+            .strip_suffix(".svg")
+            .is_some_and(|id| !id.is_empty() && id.len() <= 12 && id.bytes().all(|b| b.is_ascii_digit()));
     }
     parts.len() == 3 && num(parts[0]) && num(parts[1]) && (parts[2] == "css.png" || parts[2] == "stock.png")
 }
@@ -297,6 +311,10 @@ mod tests {
         for ok in [
             "manifest.json", "wipe/wipe.svg", "wipe/wipe.json", "0/0/css.png", "26/5/stock.png", "100/12/css.png",
             "stages/32/card.webp", "stages/2/full.webp", "stages/31/icon.png",
+            "badges/fox/shine.svg", "badges/fox/shine-whiff.svg", "badges/fox/shine-bare.svg", "badges/fox/shine-fx.svg",
+            "badges/any/ledgedash.svg", "badges/any/tech-whiff.svg", "badges/falcon/knee.svg", "badges/samus/missile.svg",
+            "badges/ganon/dash_attack.svg", "badges/link/hookshot-bare.svg", "badges/samus/zair-fx.svg", "moments/1.svg",
+            "moments/123456789012.svg",
         ] {
             assert!(allowed(ok), "{ok}");
         }
@@ -307,6 +325,10 @@ mod tests {
             "stages/32/card.png", "stages/32/full.png", "stages/32/icon.webp", "stages/32/icon.PNG",
             "stages/x/icon.png", "stages/32/../icon.png","stages/x/card.webp", "stages/1000/card.webp",
             "stages/32/../../secret.webp", "stages/32/card.webp/", "stages/card.webp", "stages/32/0/card.webp",
+            "badges/fox/shine.png", "badges/fox/shine", "badges/fox/idle.svg", "badges/wolf/shine.svg", "badges/fox/../x.svg",
+            "badges/fox/shine-whiff-fx.svg", "badges/fox/shine-glow.svg", "badges/fox/shine.svg/", "badges/shine.svg",
+            "badges/fox/x/shine.svg", "badges/Fox/shine.svg", "badges/any/.svg", "badges/fox/-fx.svg",
+            "moments/x.svg", "moments/.svg", "moments/1.png", "moments/1234567890123.svg", "moments/1/2.svg", "moments/../1.svg",
         ] {
             assert!(!allowed(bad), "{bad}");
         }

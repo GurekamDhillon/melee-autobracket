@@ -226,7 +226,7 @@ const CHARS: [&str; 26] = [
     "Yoshi", "Zelda", "Sheik", "Falco", "Young Link", "Dr. Mario", "Roy", "Pichu", "Ganondorf",
 ];
 
-fn char_name(id: i64) -> String {
+pub(crate) fn char_name(id: i64) -> String {
     usize::try_from(id).ok().and_then(|i| CHARS.get(i)).map_or_else(|| format!("Character {id}"), |s| (*s).to_owned())
 }
 
@@ -564,7 +564,19 @@ pub async fn face(
     let mut conn = state.db.acquire().await?;
     let c = card(&state.db, &mut conn, cfg, account, season).await?.ok_or_else(none)?;
     drop(conn);
-    let tag = format!("\"{}\"", c.digest(&pack));
+    let digest = c.digest(&pack);
+    serve_png(&headers, &digest, move || render(&c, &art)).await
+}
+
+/// Answers a face drawn by `draw`, with `digest` (of everything it shows) as its ETag: 304 when
+/// `If-None-Match` names it, else from the cache or drawn once ([`rendered`]). Same-origin, cached
+/// for five minutes. Shared by every drawn face (player cards, `crate::movecards`), so the cache
+/// and the render slots are shared too.
+pub(crate) async fn serve_png<F>(headers: &HeaderMap, digest: &str, draw: F) -> Result<Response, ApiError>
+where
+    F: FnOnce() -> Result<Vec<u8>, String> + Send + 'static,
+{
+    let tag = format!("\"{digest}\"");
     let head = [
         (header::CACHE_CONTROL, "public, max-age=300".to_owned()),
         (header::ETAG, tag.clone()),
@@ -582,13 +594,16 @@ pub async fn face(
     let cached = CACHE.lock().unwrap_or_else(|e| e.into_inner()).get(&key);
     let png = match cached {
         Some(p) => p,
-        None => rendered(key, c, art).await?,
+        None => rendered(key, draw).await?,
     };
     Ok((head, [(header::CONTENT_TYPE, "image/png".to_owned())], (*png).clone()).into_response())
 }
 
 /// Renders a face once (single flight per face, [`MAX_RENDERS`] at once) and caches it.
-async fn rendered(key: String, c: Card, art: crate::art::ArtConfig) -> Result<Arc<Vec<u8>>, ApiError> {
+async fn rendered<F>(key: String, draw: F) -> Result<Arc<Vec<u8>>, ApiError>
+where
+    F: FnOnce() -> Result<Vec<u8>, String> + Send + 'static,
+{
     static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(MAX_RENDERS);
     let lock = INFLIGHT.lock().unwrap_or_else(|e| e.into_inner()).entry(key.clone()).or_default().clone();
     let _leave = Leave(&key, &lock);
@@ -599,7 +614,7 @@ async fn rendered(key: String, c: Card, art: crate::art::ArtConfig) -> Result<Ar
         return Ok(p);
     }
     let _slot = SLOTS.acquire().await.map_err(ApiError::internal)?;
-    let png = tokio::task::spawn_blocking(move || render(&c, &art))
+    let png = tokio::task::spawn_blocking(draw)
         .await
         .map_err(ApiError::internal)?
         .map_err(ApiError::internal)?;

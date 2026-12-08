@@ -3,7 +3,9 @@
 // /pack/, loaded only here: this page's policy alone allows it). Each kind opens in its own
 // style (`packStyle` event, season or collection) with the event's colours and name, the
 // season's number or the week's on the wrapper. When the last card is shown the cards are laid
-// out flat and they are in the binder. Under reduced motion a Skip ▸ lays them out at once.
+// out flat and they are in the binder. Under reduced motion a Skip ▸ lays them out at once. Move
+// and whiff cards are faces like the player cards (the server draws them), dealt with their
+// rarity.
 //
 // `?embed=1` (the overlay other pages open this in, `AB.packPrompt`): no site chrome, and when
 // the pack is done the page tells its parent (same origin only) so the overlay closes.
@@ -123,12 +125,14 @@
     }
     $("pk-open").hidden = true;
     const items = pack.cards.map((c) => {
+      const move = !!c.kind && c.kind !== "player";
       const li = el("li", "pk-card pk-r-" + c.rarity + (c.foil ? " pk-foil" : ""));
+      const label = move && c.title ? c.name + " · " + c.title : c.name;
       const img = el("img");
       img.src = c.face;
-      img.alt = c.name;
+      img.alt = label;
       img.decoding = "async";
-      img.addEventListener("error", () => img.replaceWith(el("b", "pk-card-name", c.name)));
+      img.addEventListener("error", () => img.replaceWith(el("b", "pk-card-name", label)));
       li.append(img);
       return li;
     });

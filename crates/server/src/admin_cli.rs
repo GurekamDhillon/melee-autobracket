@@ -62,6 +62,21 @@ enum AdminCmd {
     /// Staging test data: clearly marked fake events, players and ladder disputes.
     #[command(subcommand)]
     TestData(TestDataCmd),
+    /// Moment (1-of-1) cards and their figures (`moment_render.py` draws them locally).
+    #[command(subcommand)]
+    Moments(MomentsCmd),
+}
+
+#[derive(Subcommand)]
+enum MomentsCmd {
+    /// Write the moments still lacking a figure to FILE as JSON (`[{id, replay, port, frame,
+    /// facing, character, move}]`, `replay` relative to the server's `<replay_dir>/ladder`).
+    Export {
+        /// File to write; it must not exist yet.
+        out: PathBuf,
+    },
+    /// Send each `<id>.svg` in DIR as moment `id`'s figure (checked here and by the server).
+    Import { dir: PathBuf },
 }
 
 #[derive(Subcommand)]
@@ -207,6 +222,9 @@ fn http_client(connect: Duration, request: Duration) -> anyhow::Result<reqwest::
 /// Runs one admin subcommand.
 pub async fn run(args: AdminArgs) -> anyhow::Result<()> {
     let sk = read_key(&args.key_file)?;
+    if let AdminCmd::Moments(MomentsCmd::Import { dir }) = &args.cmd {
+        return import_moments(&sk, &args.server, dir).await;
+    }
     let req = request(args.cmd)?;
     let base = args.server.trim_end_matches('/');
     if let Some(warning) = insecure_server_warning(&args.server) {
@@ -461,6 +479,13 @@ fn request(cmd: AdminCmd) -> anyhow::Result<Request> {
         AdminCmd::TestData(TestDataCmd::Remove) => {
             simple(Method::POST, "/v1/admin/test-data/remove".into(), Vec::new())
         }
+        AdminCmd::Moments(MomentsCmd::Export { out }) => Request {
+            output: Output::File(out),
+            ..simple(Method::GET, "/v1/admin/moments/export".into(), Vec::new())
+        },
+        AdminCmd::Moments(MomentsCmd::Import { .. }) => {
+            anyhow::bail!("moments import sends one request per file")
+        }
         AdminCmd::Entrant(EntrantCmd::Remove { event, tag }) => simple(
             Method::DELETE,
             path_of(&[
@@ -474,6 +499,74 @@ fn request(cmd: AdminCmd) -> anyhow::Result<Request> {
             Vec::new(),
         ),
     })
+}
+
+/// The figures in `dir` to import: each `<id>.svg` (id all digits) with its id, by id.
+fn moment_files(dir: &Path) -> anyhow::Result<Vec<(i64, PathBuf)>> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
+        let path = entry?.path();
+        let id = path
+            .extension()
+            .filter(|e| *e == "svg")
+            .and(path.file_stem())
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty() && s.len() <= 12 && s.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|s| s.parse().ok());
+        if let Some(id) = id {
+            out.push((id, path));
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// `moments import <dir>`: checks each `<id>.svg` and sends it (`POST /v1/admin/moments/{id}/svg`);
+/// a line per file. Exits with status 1 when any file was refused.
+async fn import_moments(sk: &SigningKey, server: &str, dir: &Path) -> anyhow::Result<()> {
+    let base = server.trim_end_matches('/');
+    if let Some(warning) = insecure_server_warning(server) {
+        eprintln!("warning: {warning}");
+    }
+    let files = moment_files(dir)?;
+    if files.is_empty() {
+        anyhow::bail!("no <id>.svg files in {}", dir.display());
+    }
+    let client = http_client(CONNECT_TIMEOUT, REQUEST_TIMEOUT)?;
+    let mut refused = 0;
+    for (id, path) in files {
+        let svg = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+        if autobracket_server::movecards::Silhouette::parse(&svg).is_none() {
+            eprintln!("moment {id}: {} is not a usable silhouette SVG; skipped", path.display());
+            refused += 1;
+            continue;
+        }
+        let route = format!("/v1/admin/moments/{id}/svg");
+        let h = sign_request(sk, "POST", &route, now_unix(), svg.as_bytes());
+        let res = client
+            .post(format!("{base}{route}"))
+            .header("x-ab-key", h.key)
+            .header("x-ab-time", h.time)
+            .header("x-ab-nonce", h.nonce)
+            .header("x-ab-sig", h.sig)
+            .header("content-type", "image/svg+xml")
+            .body(svg.into_bytes())
+            .send()
+            .await
+            .with_context(|| format!("sending request to {base}"))?;
+        let status = res.status();
+        if status.is_success() {
+            println!("moment {id}: imported");
+        } else {
+            let text = res.text().await.unwrap_or_default();
+            eprintln!("moment {id}: refused ({status}) {}", clean(&text, 200));
+            refused += 1;
+        }
+    }
+    if refused > 0 {
+        std::process::exit(1);
+    }
+    Ok(())
 }
 
 /// A URL path from its segments, each percent-encoded as needed (the server signs and checks
@@ -535,6 +628,24 @@ mod tests {
         assert_eq!(CONNECT_TIMEOUT, Duration::from_secs(10));
         assert_eq!(REQUEST_TIMEOUT, Duration::from_secs(30));
         assert_eq!(REPLAY_TIMEOUT, Duration::from_secs(120));
+    }
+
+    #[test]
+    fn moment_files_are_the_numbered_svgs() {
+        let dir = tempfile::tempdir().unwrap();
+        for f in ["12.svg", "3.svg", "x.svg", "4.png", "5.svg.tmp", ".svg"] {
+            std::fs::write(dir.path().join(f), "<svg/>").unwrap();
+        }
+        let got: Vec<i64> = moment_files(dir.path()).unwrap().into_iter().map(|(id, _)| id).collect();
+        assert_eq!(got, [3, 12]);
+    }
+
+    #[test]
+    fn moments_export_writes_a_file() {
+        let req = request(AdminCmd::Moments(MomentsCmd::Export { out: "m.json".into() })).unwrap();
+        assert_eq!(req.method, Method::GET);
+        assert_eq!(req.path, "/v1/admin/moments/export");
+        assert!(matches!(req.output, Output::File(_)));
     }
 
     #[test]

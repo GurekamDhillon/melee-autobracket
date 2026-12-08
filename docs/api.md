@@ -1475,6 +1475,8 @@ open" go to the ladder's Discord webhook when one is configured.
 | POST | `/admin/api/test-data/remove` | organiser | `{confirm: "remove"}` | 200 the counts removed: exactly the test rows | 400 without the confirm |
 | POST | `/v1/admin/test-data/seed` | organiser key | none | as `POST /admin/api/test-data/seed` (`autobracket admin test-data seed`) | 401, 403 `test_data_off`, 409 |
 | POST | `/v1/admin/test-data/remove` | organiser key | none | as `POST /admin/api/test-data/remove` (`autobracket admin test-data remove`) | 401 |
+| GET | `/v1/admin/moments/export` | organiser key | none | 200 `[{id, replay, port, frame, facing, character, move}]`: the moment cards still lacking a figure (`autobracket admin moments export <file>`); `replay` is `<set>/<sha>.slp` under `<replay_dir>/ladder`, `port` 1..4, `frame` the Slippi frame of the hit, `facing` 1 or -1 | 401 |
+| POST | `/v1/admin/moments/{id}/svg` | organiser key | the SVG (at most 2 MiB) | 200 `{id, svg_ready: true}`: stored as the art pack's `moments/<id>.svg` (`autobracket admin moments import <dir>`) | 400 not a usable silhouette, 404 no such moment, 409 `no_art_pack` |
 | GET | `/v1/events/{id}/signup` | anyone | none | 200 `{signed_in, entered, player, checkin ({opens_at, closes_at} or null), checked_in}` | |
 | POST | `/v1/events/{id}/checkin` | signed in | none | 204 (again: 204) | 409 `code`: `no_player`, `not_entered`, `no_checkin`, `not_open` |
 
