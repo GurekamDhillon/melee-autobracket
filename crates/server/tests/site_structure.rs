@@ -349,3 +349,89 @@ async fn live_and_moonwalk_link_onward() {
     assert!(!hrefs.is_empty() && hrefs.iter().all(|h| h.starts_with('/')), "{bar}");
     assert_eq!(copy_rule::prose_in(&mw), Vec::<String>::new());
 }
+
+/// A rated 2–1 set between two new accounts, with its recaps built; returns (set, a's share id).
+async fn recap_set(app: &TestApp) -> (i64, String) {
+    let db = &app.state.db;
+    let mut ids = Vec::new();
+    for sub in ["a", "b"] {
+        let id: i64 = sqlx::query_scalar("INSERT INTO accounts (sub, created_at, last_seen_at) VALUES (?, 1, 1) RETURNING id")
+            .bind(sub)
+            .fetch_one(db)
+            .await
+            .unwrap();
+        ids.push(id);
+    }
+    let (a, b) = (ids[0], ids[1]);
+    let set: i64 = sqlx::query_scalar(
+        "INSERT INTO ladder_sets (season_id, a, b, code_a, code_b, best_of, state, wins_a, wins_b,
+             winner, reason, created_at, last_activity_at, ended_at)
+         VALUES (1, ?, ?, 'TEST#001', 'TEST#002', 3, 'done', 2, 1, ?, 'played', 1, 1, 1) RETURNING id",
+    )
+    .bind(a)
+    .bind(b)
+    .bind(a)
+    .fetch_one(db)
+    .await
+    .unwrap();
+    for (acc, after) in [(a, 1520.0), (b, 1480.0)] {
+        sqlx::query(
+            "INSERT INTO ladder_rating_history
+                 (account_id, season_id, set_id, rating_before, rd_before, rating_after, rd_after, at)
+             VALUES (?, 1, ?, 1500, 300, ?, 290, 1)",
+        )
+        .bind(acc)
+        .bind(set)
+        .bind(after)
+        .execute(db)
+        .await
+        .unwrap();
+    }
+    for (no, winner_side) in [(1, 1), (2, 0), (3, 0)] {
+        sqlx::query(
+            "INSERT INTO ladder_games (set_id, game_key, game_no, state, first_seen_at, stage, char_a,
+                 char_b, winner_side, stocks_a, stocks_b, last_frame, client, replay_sha256,
+                 damage_a, damage_b, port_a, port_b)
+             VALUES (?, ?, ?, 'counted', 1, 31, 20, 2, ?, 1, 0, 3600, 'test', 'x', 40, 90, 1, 2)",
+        )
+        .bind(set)
+        .bind(format!("k{no}"))
+        .bind(no)
+        .bind(winner_side)
+        .execute(db)
+        .await
+        .unwrap();
+    }
+    let mut c = db.acquire().await.unwrap();
+    autobracket_server::recap::build_set_recaps(&mut c, set, 100).await.unwrap();
+    drop(c);
+    let share: String =
+        sqlx::query_scalar("SELECT share_id FROM recaps WHERE scope = 'set' AND subject_id = ? AND account_id = ?")
+            .bind(set)
+            .bind(a)
+            .fetch_one(db)
+            .await
+            .unwrap();
+    (set, share)
+}
+
+#[tokio::test]
+async fn recap_json_names_its_set() {
+    let app = TestApp::spawn(|cfg| cfg.ladder = Some(base_ladder())).await;
+    let (set, share) = recap_set(&app).await;
+    let v: Value = plain(&app, &format!("/ladder/api/recaps/{share}")).await.json().await.unwrap();
+    assert_eq!(v["set_id"], set, "{v}");
+}
+
+#[tokio::test]
+async fn recap_page_links_back() {
+    let app = TestApp::spawn(|cfg| cfg.ladder = Some(base_ladder())).await;
+    let (_, share) = recap_set(&app).await;
+    let res = browser(&app, &format!("/r/{share}")).await;
+    assert_eq!(res.status(), 200);
+    let page = res.text().await.unwrap();
+    assert!(page.contains(r#"id="rc-set""#), "the Set button");
+    assert!(page.contains(r#""/ladder/sets/" + encodeURIComponent(R.set_id)"#), "the set link");
+    assert!(page.contains(r#""/ladder/players/" + encodeURIComponent("#), "the player links");
+    assert!(page.contains(r#"document.title = title + " · melee.rs""#), "the tab names the site");
+}

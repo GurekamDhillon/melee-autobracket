@@ -116,6 +116,8 @@ pub const LABELS: &[&str] = &[
     "Rare",
     "Ultra",
     "Secret",
+    // the recap's way back to its set (owner OK 2026-12-08)
+    "Set ▸",
     // names
     "Mr. Game & Watch",
     "Fountain of Dreams",

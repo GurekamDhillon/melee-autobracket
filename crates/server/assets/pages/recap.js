@@ -1162,8 +1162,20 @@
       const [w, l] = t.won ? [R.viewer, t.opponent] : [t.opponent, R.viewer];
       const s = t.won ? t.score : [t.score[1], t.score[0]];
       const title = name(w) + " " + scoreText(s) + " " + name(l);
-      document.title = title;
-      $("title").textContent = title;
+      document.title = title + " · melee.rs";
+      // The title row: each name links to its player's ladder page.
+      const who = (id) => {
+        if (typeof id !== "number") return document.createTextNode(name(id));
+        const a = el("a", "tag", name(id));
+        a.href = "/ladder/players/" + encodeURIComponent(id);
+        return a;
+      };
+      $("title").replaceChildren(who(w), " " + scoreText(s) + " ", who(l));
+    }
+    // Set ▸: the set's own page, once the recap names it.
+    if (typeof R.set_id === "number") {
+      $("rc-set").href = "/ladder/sets/" + encodeURIComponent(R.set_id);
+      $("rc-set").hidden = false;
     }
     // The hero: both players' portraits, viewer first, with a pack only.
     const mains = Array.isArray(R.mains) ? R.mains : [];

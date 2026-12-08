@@ -1708,6 +1708,7 @@ async fn recap_body(state: &AppState, share_id: &str, personal: bool) -> Result<
         "viewer": r.viewer,
         "names": names,
         "season": info.as_ref().and_then(|i| i.season.clone()),
+        "set_id": info.as_ref().map(|i| i.set_id),
         "players": info.as_ref().map(|i| [i.players.0, i.players.1]),
         "game_ids": info.as_ref().map(|i| i.game_ids.clone()).unwrap_or_default(),
         "game_frames": info.as_ref().map(|i| i.game_frames.clone()).unwrap_or_default(),
