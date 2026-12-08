@@ -1477,6 +1477,18 @@ fn every_page_carries_no_prose() {
 #[tokio::test]
 async fn ladder_pages_carry_no_prose() {
     let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(base_ladder())).await;
+    // The player and set pages are 404s for ids that do not exist: seed one of each.
+    sqlx::query("INSERT INTO ladder_links (account_id, code, linked_at) VALUES (1, 'TEST#001', 1)")
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO ladder_sets (id, season_id, a, b, code_a, code_b, best_of, state, created_at, last_activity_at)
+         VALUES (1, 1, 1, 2, 'TEST#001', 'TEST#002', 3, 'active', 1, 1)",
+    )
+    .execute(&app.state.db)
+    .await
+    .unwrap();
     for path in ["/ladder", "/ladder/queue", "/ladder/players/1", "/ladder/sets/1"] {
         let html = reqwest::get(format!("{}{path}", app.url)).await.unwrap().text().await.unwrap();
         assert!(html.contains("AB.showQueue();"), "{path}: the page script follows site.js");

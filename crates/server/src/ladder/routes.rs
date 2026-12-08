@@ -23,8 +23,8 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/ladder", get(|s: State<AppState>| page_if(s, "ladder")))
         .route("/ladder/queue", get(|s: State<AppState>| page_if(s, "ladder-queue")))
-        .route("/ladder/players/{id}", get(|s: State<AppState>| page_if(s, "ladder-player")))
-        .route("/ladder/sets/{id}", get(|s: State<AppState>| page_if(s, "ladder-set")))
+        .route("/ladder/players/{id}", get(player_page))
+        .route("/ladder/sets/{id}", get(set_page))
         .route("/cards/{account}/{file}", get(crate::cards::face))
         .route("/cards/move/{account}/{season}/{character}/{file}", get(crate::movecards::move_card))
         .route("/cards/whiff/{account}/{season}/{character}/{file}", get(crate::movecards::whiff_card))
@@ -80,6 +80,34 @@ fn cfg(state: &AppState) -> Result<&super::LadderConfig, ApiError> {
 async fn page_if(State(state): State<AppState>, name: &'static str) -> Result<Response, ApiError> {
     cfg(&state)?;
     Ok(crate::art::with_art(&state, page(name)).await)
+}
+
+/// `GET /ladder/players/{id}`: the player's page; 404 for an account with no ladder link, the
+/// same check as [`player`]. Keep the two in step.
+async fn player_page(State(state): State<AppState>, Path(id): Path<i64>) -> Result<Response, ApiError> {
+    cfg(&state)?;
+    let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM ladder_links WHERE account_id = ?")
+        .bind(id)
+        .fetch_optional(&state.db)
+        .await?;
+    if exists.is_none() {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "no such ladder player"));
+    }
+    Ok(crate::art::with_art(&state, page("ladder-player")).await)
+}
+
+/// `GET /ladder/sets/{id}`: the set's page; 404 where [`set`] is (no such set, or still pending).
+/// Keep the two predicates in step.
+async fn set_page(State(state): State<AppState>, Path(id): Path<i64>) -> Result<Response, ApiError> {
+    cfg(&state)?;
+    let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM ladder_sets WHERE id = ? AND state <> 'pending'")
+        .bind(id)
+        .fetch_optional(&state.db)
+        .await?;
+    if exists.is_none() {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "no such set"));
+    }
+    Ok(crate::art::with_art(&state, page("ladder-set")).await)
 }
 
 /// `GET /ladder/api/models`: the id of each site model the pages may fetch from `/models/`

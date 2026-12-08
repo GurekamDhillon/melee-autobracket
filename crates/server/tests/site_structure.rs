@@ -71,3 +71,59 @@ async fn head_and_the_link_twin_are_unchanged() {
     let body = browser(&app, "/l/zzz").await.text().await.unwrap();
     assert!(body.contains(r#"data-page="link""#), "{body}");
 }
+
+fn base_ladder() -> autobracket_server::ladder::LadderConfig {
+    autobracket_server::ladder::LadderConfig {
+        members_only: false,
+        ..autobracket_server::ladder::LadderConfig::default()
+    }
+}
+
+/// Inserts a set in `state` between two made-up accounts; returns its id.
+async fn insert_set(app: &TestApp, state: &str) -> i64 {
+    sqlx::query_scalar(
+        "INSERT INTO ladder_sets (season_id, a, b, code_a, code_b, best_of, state, created_at, last_activity_at)
+         VALUES (1, 101, 102, 'AAA#1', 'BBB#2', 3, ?, 1, 1) RETURNING id",
+    )
+    .bind(state)
+    .fetch_one(&app.state.db)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn ladder_player_page_404s_for_unknown() {
+    let app = TestApp::spawn(|cfg| cfg.ladder = Some(base_ladder())).await;
+    sqlx::query("INSERT INTO ladder_links (account_id, code, linked_at) VALUES (101, 'AAA#1', 1)")
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    let res = browser(&app, "/ladder/players/101").await;
+    assert_eq!(res.status(), 200);
+    assert!(res.text().await.unwrap().contains(r#"data-page="ladder-player""#));
+    let res = browser(&app, "/ladder/players/999").await;
+    assert_eq!(res.status(), 404);
+    assert!(res.headers()["content-type"].to_str().unwrap().starts_with("text/html"));
+    assert!(res.text().await.unwrap().contains(r#"data-page="not-found""#));
+    let res = plain(&app, "/ladder/players/999").await;
+    assert_eq!(res.status(), 404);
+    assert_eq!(res.headers()["content-type"], "application/json");
+}
+
+#[tokio::test]
+async fn ladder_set_page_matches_its_api() {
+    let app = TestApp::spawn(|cfg| cfg.ladder = Some(base_ladder())).await;
+    let done = insert_set(&app, "done").await;
+    let live = insert_set(&app, "active").await;
+    let pending = insert_set(&app, "pending").await;
+    for (id, found) in [(done, true), (live, true), (pending, false), (999, false)] {
+        let api = plain(&app, &format!("/ladder/api/sets/{id}")).await.status();
+        assert_eq!(api == 404, !found, "api {id}");
+        let page = browser(&app, &format!("/ladder/sets/{id}")).await;
+        assert_eq!(page.status(), if found { 200 } else { 404 }, "page {id}");
+        let body = page.text().await.unwrap();
+        assert_eq!(body.contains(r#"data-page="not-found""#), !found, "page {id}");
+        let plain_page = plain(&app, &format!("/ladder/sets/{id}")).await;
+        assert_eq!(plain_page.status(), if found { 200 } else { 404 }, "plain {id}");
+    }
+}
