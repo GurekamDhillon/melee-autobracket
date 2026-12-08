@@ -433,5 +433,13 @@ async fn recap_page_links_back() {
     assert!(page.contains(r#"id="rc-set""#), "the Set button");
     assert!(page.contains(r#""/ladder/sets/" + encodeURIComponent(R.set_id)"#), "the set link");
     assert!(page.contains(r#""/ladder/players/" + encodeURIComponent("#), "the player links");
+    // The links sit on the names the page shows: the head's "vs" and the hero's labels.
+    assert!(page.contains(r#"$("rd-vs").replaceChildren("vs ", playerLink(r.opponent))"#), "the vs name");
+    assert!(page.contains("label.append(playerLink(who))"), "the hero's names");
+    // The shell's visually hidden h1 stays plain text: no focusable links nobody sees.
+    assert!(page.contains(r#"$("title").textContent = title"#), "the h1 is text");
+    assert!(!page.contains(r#"$("title").replaceChildren"#) && !page.contains(r#"$("title").append"#), "no anchors in the h1");
+    // Set ▸ on the Summary card too, for narrow screens where the head actions are hidden.
+    assert!(page.contains(r#"el("a", "rc-btn", "Set ▸")"#), "the Summary card's Set");
     assert!(page.contains(r#"document.title = title + " · melee.rs""#), "the tab names the site");
 }

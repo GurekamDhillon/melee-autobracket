@@ -51,7 +51,15 @@
     return b;
   }
 
-  // The Summary card's buttons: Share and Queue again.
+  // A shown name: a link to the player's ladder page when the id is known, plain text otherwise.
+  function playerLink(id) {
+    if (typeof id !== "number") return document.createTextNode(name(id));
+    const a = el("a", "who-tag", name(id));
+    a.href = "/ladder/players/" + encodeURIComponent(id);
+    return a;
+  }
+
+  // The Summary card's buttons: Share, Queue again and, once the recap names its set, Set.
   function summaryActions() {
     const sh = el("button", "rc-btn rc-btn-acc", "Share");
     sh.type = "button";
@@ -61,7 +69,10 @@
     });
     const q = el("a", "rc-btn", "Queue again");
     q.href = "/ladder/queue";
-    return [sh, q];
+    if (typeof R.set_id !== "number") return [sh, q];
+    const st = el("a", "rc-btn", "Set ▸");
+    st.href = "/ladder/sets/" + encodeURIComponent(R.set_id);
+    return [sh, q, st];
   }
 
   // ---- the Table ----------------------------------------------------------------------------
@@ -752,7 +763,7 @@
     const r = result();
     $("rd-where").textContent = where() + " · Set recap";
     $("rd-score").textContent = (r.won ? "Won " : "Lost ") + scoreText(r.score);
-    $("rd-vs").textContent = "vs " + name(r.opponent);
+    $("rd-vs").replaceChildren("vs ", playerLink(r.opponent));
     const stats = [["Rating", String(Math.round(r.rating_after))],
       ["Change", signed(Math.round(r.rating_after - r.rating_before)), true]];
     const low = lowPoint();
@@ -1163,14 +1174,7 @@
       const s = t.won ? t.score : [t.score[1], t.score[0]];
       const title = name(w) + " " + scoreText(s) + " " + name(l);
       document.title = title + " · melee.rs";
-      // The title row: each name links to its player's ladder page.
-      const who = (id) => {
-        if (typeof id !== "number") return document.createTextNode(name(id));
-        const a = el("a", "tag", name(id));
-        a.href = "/ladder/players/" + encodeURIComponent(id);
-        return a;
-      };
-      $("title").replaceChildren(who(w), " " + scoreText(s) + " ", who(l));
+      $("title").textContent = title;
     }
     // Set ▸: the set's own page, once the recap names it.
     if (typeof R.set_id === "number") {
@@ -1186,7 +1190,11 @@
       [[pics[0], R.viewer, t && t.won], [pics[1], opp, t && !t.won]].forEach(([pic, who, won]) => {
         const fig = el("div", "ab-hero-side" + (won ? " ab-won" : ""));
         if (pic) fig.append(pic);
-        if (who !== null) fig.append(el("span", "rc-label", name(who)));
+        if (who !== null) {
+          const label = el("span", "rc-label");
+          label.append(playerLink(who));
+          fig.append(label);
+        }
         hero.append(fig);
       });
       $("main").prepend(hero);

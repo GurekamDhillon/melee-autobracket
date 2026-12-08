@@ -555,7 +555,7 @@ Routes:
   size.
 - `GET /ladder/api/recaps/{share_id}`: the recap as JSON.
   - `share_id`, `version`, `viewer` (account id), `names` (account id → name), `season`.
-  - `set_id`: the set's id.
+  - `set_id`: the set's id; `null` when the recap has no set info.
   - `players`: the set's two accounts.
   - `game_ids` and `game_frames`: one per Game card, in card order.
   - `panels`: card indexes, grouped.
