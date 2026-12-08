@@ -20,6 +20,10 @@
 //! from the pack's pool ([`pool`]) with [`ODDS`], a rare-or-better floor and pity at
 //! [`PITY_AT`] packs, by an RNG seeded with the grant's account, kind and source ([`Rng`]), so a
 //! grant is reproducible. They are rolled at the grant and stored with the player cards.
+//!
+//! A moment card (part 5) whose figure is in goes once, as a secret slot, into its own player's
+//! next pack, between the player cards and the move slots ([`moment_slot`]); it takes one of the
+//! move slots when the pack would pass [`MAX_CARDS`], and counts as the pack's ultra for pity.
 
 use std::collections::HashSet;
 
@@ -393,9 +397,28 @@ async fn pack_pool(
     Ok(out)
 }
 
+/// `account`'s own oldest moment whose figure is in (`svg_ready`) and that no pack has taken yet,
+/// as its pack slot (secret, never foil). At most one goes into a pack.
+pub async fn moment_slot(conn: &mut SqliteConnection, account: i64) -> Result<Option<(i64, Slot)>, sqlx::Error> {
+    let row: Option<(i64, i64, i64)> = sqlx::query_as(
+        "SELECT id, account_id, season_id FROM card_moments
+         WHERE account_id = ? AND svg_ready = 1 AND granted = 0 ORDER BY id LIMIT 1",
+    )
+    .bind(account)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(row.map(|(id, a, season)| {
+        let slot =
+            Slot { account: a, season, rarity: Rarity::Secret, foil: false, kind: CardKind::Moment, card_ref: id.to_string() };
+        (id, slot)
+    }))
+}
+
 /// Stores one grant unless the account already has that pack. Returns whether it was new. A
-/// pack with no cards is not stored. The move slots are rolled here ([`roll`]) after `cards`
-/// (the player cards), and the account's pity is counted.
+/// pack with no cards is not stored. After `cards` (the player cards) comes the account's next
+/// ready moment ([`moment_slot`]), if the pack has room, then the move slots, rolled here
+/// ([`roll`]) with the moment among the pack's other cards and never past [`MAX_CARDS`]; the
+/// account's pity is counted.
 pub async fn grant(
     state: &AppState,
     account: i64,
@@ -424,10 +447,23 @@ pub async fn grant(
         .await?
         .unwrap_or(0);
     let mut all = cards.to_vec();
+    if all.len() < MAX_CARDS {
+        if let Some((id, slot)) = moment_slot(&mut tx, account).await? {
+            // A concurrent grant that took it first wins: the slot is dropped.
+            let took = sqlx::query("UPDATE card_moments SET granted = 1 WHERE id = ? AND granted = 0")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            if took.rows_affected() == 1 {
+                all.push(slot);
+            }
+        }
+    }
     let n = added_slots(kind).min(MAX_CARDS.saturating_sub(all.len()));
     if n > 0 {
         let pool = pack_pool(&mut tx, state, account, cards).await?;
-        all.extend(roll(&mut Rng::seeded(account, kind, source), &pool, cards, n, since >= PITY_AT));
+        let rolled = roll(&mut Rng::seeded(account, kind, source), &pool, &all, n, since >= PITY_AT);
+        all.extend(rolled);
     }
     let json = serde_json::to_string(&all).map_err(ApiError::internal)?;
     sqlx::query(
@@ -958,5 +994,34 @@ mod tests {
         assert!(roll(&mut Rng::seeded(1, Kind::Collection, 1), &low, &players, 3, true)
             .iter()
             .all(|s| s.rarity == Rarity::Rare));
+    }
+
+    /// A moment (secret) among the pack's other cards is its ultra-or-better and its rare: pity and
+    /// the floor leave the rolled slots alone.
+    #[test]
+    fn roll_treats_a_moment_as_the_packs_ultra() {
+        let moment = Slot {
+            account: 1,
+            season: 1,
+            rarity: Rarity::Secret,
+            foil: false,
+            kind: CardKind::Moment,
+            card_ref: "17".to_owned(),
+        };
+        let mut pool: Vec<PoolCard> = (0..50).map(|i| card(i, Rarity::Common)).collect();
+        pool.push(card(50, Rarity::Ultra));
+        let common = [Slot::player(1, 1, Rarity::Common, false)];
+        let mut plain = 0;
+        for source in 0..200 {
+            let got = roll(&mut Rng::seeded(1, Kind::Collection, source), &pool, &[moment.clone()], 3, true);
+            assert_eq!(got.len(), 3);
+            assert!(got.iter().all(|s| s.kind == CardKind::Move), "all three from the pool");
+            plain += usize::from(got.iter().all(|s| s.rarity == Rarity::Common));
+            // Without the moment, pity forces the ultra.
+            let due = roll(&mut Rng::seeded(1, Kind::Collection, source), &pool, &common, 3, true);
+            assert!(due.iter().any(|s| s.rarity >= Rarity::Ultra), "{source}");
+        }
+        // No forced ultra: most packs stay all common.
+        assert!(plain > 100, "{plain}");
     }
 }
