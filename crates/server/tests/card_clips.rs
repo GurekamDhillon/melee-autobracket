@@ -8,7 +8,7 @@ use autobracket_server::art::ArtConfig;
 use autobracket_server::cards::Rarity;
 use autobracket_server::ladder::LadderConfig;
 use autobracket_server::packs::{self, Kind, Slot};
-use autobracket_server::testkit::TestApp;
+use autobracket_server::testkit::{TestApp, TestWeb};
 use autobracket_server::{clips, moments, moves};
 use replay::testkit::SlpBuilder;
 use replay::{PlayerFrame, PlayerKind};
@@ -1263,4 +1263,222 @@ async fn worker_routes_are_off_without_the_ladder() {
     assert_eq!(upload(&app, &key, 1, mp4(b"")).await.status(), 404);
     let res = reqwest::Client::new().get(format!("{}/v1/clips/1/replay", app.url)).send().await.unwrap();
     assert_eq!(res.status(), 404);
+}
+
+// --- Serving clips (Task 5) ---
+
+/// As [`app`], with `[identity]` (a fake identity provider), so a request can be signed in.
+async fn app_web(art: &Path) -> TestApp {
+    std::fs::write(art.join("manifest.json"), r#"{"version":1,"chars":{}}"#).unwrap();
+    let dir = art.to_owned();
+    TestApp::spawn_identity(move |cfg| {
+        cfg.ladder = Some(LadderConfig { members_only: false, ..LadderConfig::default() });
+        cfg.art = Some(ArtConfig { dir });
+    })
+    .await
+}
+
+/// Marks `moment`'s job `ready` with `body` on disk, the way an upload leaves it.
+async fn ready_clip(app: &TestApp, moment: i64, body: &[u8]) {
+    let sha = sha_hex(body);
+    let name = format!("{moment}-{}.mp4", &sha[..12]);
+    let dir = app.state.cfg.replay_dir.join("ladder-clips");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(&name), body).unwrap();
+    sqlx::query("UPDATE card_clips SET state = 'ready', file = ?, sha256 = ?, bytes = ? WHERE moment_id = ?")
+        .bind(&name)
+        .bind(&sha)
+        .bind(body.len() as i64)
+        .bind(moment)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+}
+
+/// `GET path`, signed out, with `Range: range` when given.
+async fn get_clip(app: &TestApp, path: &str, range: Option<&str>) -> reqwest::Response {
+    let mut req = reqwest::Client::new().get(format!("{}{path}", app.url));
+    if let Some(r) = range {
+        req = req.header("range", r);
+    }
+    req.send().await.unwrap()
+}
+
+fn hdr<'a>(res: &'a reqwest::Response, name: &str) -> &'a str {
+    res.headers().get(name).map_or("", |v| v.to_str().unwrap())
+}
+
+#[tokio::test]
+async fn a_ready_clip_streams_with_ranges() {
+    let art = tempfile::tempdir().unwrap();
+    let app = app_web(art.path()).await;
+    let (s1, set1, _, _, a) = two_seasons(&app).await;
+    let m = job(&app, s1, set1, a, 1).await;
+    let body = mp4(b"0123456789abcdefghijklmnopqrstuvwxyz");
+    let len = body.len();
+    ready_clip(&app, m, &body).await;
+    let path = format!("/cards/clip/{m}.mp4");
+
+    // [RF 3] Safari/iOS needs byte ranges.
+    let res = get_clip(&app, &path, None).await;
+    assert_eq!(res.status(), 200);
+    assert_eq!(hdr(&res, "accept-ranges"), "bytes");
+    assert_eq!(hdr(&res, "content-type"), "video/mp4");
+    assert_eq!(hdr(&res, "content-length"), len.to_string());
+    assert_eq!(hdr(&res, "cross-origin-resource-policy"), "same-origin");
+    assert_eq!(hdr(&res, "x-content-type-options"), "nosniff");
+    assert_eq!(hdr(&res, "vary"), "Cookie");
+    assert_eq!(hdr(&res, "cache-control"), "public, max-age=300");
+    assert_eq!(res.bytes().await.unwrap().as_ref(), body.as_slice());
+
+    let res = get_clip(&app, &path, Some("bytes=0-9")).await;
+    assert_eq!(res.status(), 206);
+    assert_eq!(hdr(&res, "content-range"), format!("bytes 0-9/{len}"));
+    assert_eq!(hdr(&res, "accept-ranges"), "bytes");
+    assert_eq!(hdr(&res, "content-type"), "video/mp4");
+    assert_eq!(hdr(&res, "content-length"), "10");
+    assert_eq!(res.bytes().await.unwrap().as_ref(), &body[..10]);
+
+    let res = get_clip(&app, &path, Some("bytes=20-")).await;
+    assert_eq!(res.status(), 206);
+    assert_eq!(hdr(&res, "content-range"), format!("bytes 20-{}/{len}", len - 1));
+    assert_eq!(res.bytes().await.unwrap().as_ref(), &body[20..]);
+
+    let res = get_clip(&app, &path, Some("bytes=-5")).await;
+    assert_eq!(res.status(), 206);
+    assert_eq!(hdr(&res, "content-range"), format!("bytes {}-{}/{len}", len - 5, len - 1));
+    assert_eq!(res.bytes().await.unwrap().as_ref(), &body[len - 5..]);
+
+    // An end past the file is cut to it.
+    let res = get_clip(&app, &path, Some("bytes=30-9999")).await;
+    assert_eq!(res.status(), 206);
+    assert_eq!(hdr(&res, "content-range"), format!("bytes 30-{}/{len}", len - 1));
+    assert_eq!(res.bytes().await.unwrap().as_ref(), &body[30..]);
+
+    for unsatisfiable in [format!("bytes={len}-"), format!("bytes={}-{}", len + 5, len + 9), "bytes=-0".to_owned()] {
+        let res = get_clip(&app, &path, Some(&unsatisfiable)).await;
+        assert_eq!(res.status(), 416, "{unsatisfiable}");
+        assert_eq!(hdr(&res, "content-range"), format!("bytes */{len}"), "{unsatisfiable}");
+    }
+
+    // A range it does not serve (several, another unit, nonsense) gets the whole file.
+    for whole in ["bytes=0-1,4-5", "items=0-1", "bytes=x-y", "bytes=5-2"] {
+        let res = get_clip(&app, &path, Some(whole)).await;
+        assert_eq!(res.status(), 200, "{whole}");
+        assert_eq!(res.bytes().await.unwrap().as_ref(), body.as_slice(), "{whole}");
+    }
+
+    // HEAD: the headers, no body.
+    let res = reqwest::Client::new().head(format!("{}{path}", app.url)).send().await.unwrap();
+    assert_eq!(res.status(), 200);
+    assert_eq!(hdr(&res, "content-length"), len.to_string());
+    assert_eq!(hdr(&res, "accept-ranges"), "bytes");
+}
+
+#[tokio::test]
+async fn an_opt_out_hides_the_clip_from_outsiders_even_after_it_is_ready() {
+    let art = tempfile::tempdir().unwrap();
+    let app = app_web(art.path()).await;
+    let db = &app.state.db;
+    let (s1, set1, _, _, a) = two_seasons(&app).await;
+    let m = job(&app, s1, set1, a, 1).await;
+    let body = mp4(b"a clip");
+    ready_clip(&app, m, &body).await;
+    let path = format!("/cards/clip/{m}.mp4");
+    let outsider = app.web(&TestWeb::player("c"));
+    let (pa, pb) = (app.web(&TestWeb::player("a")), app.web(&TestWeb::player("b")));
+
+    let mut conn = db.acquire().await.unwrap();
+    assert_eq!(clips::visible(&mut conn, m, None).await.unwrap(), Some(true));
+    assert_eq!(clips::visible(&mut conn, m + 1000, None).await.unwrap(), None);
+    drop(conn);
+
+    let res = get_clip(&app, &path, None).await;
+    assert_eq!(res.status(), 200);
+    assert_eq!(hdr(&res, "cache-control"), "public, max-age=300");
+    let res = outsider.get(&path).await;
+    assert_eq!(res.status(), 200);
+    assert_eq!(hdr(&res, "cache-control"), "public, max-age=300");
+
+    // [RF 2] b turns public recaps off after the clip is ready.
+    sqlx::query("UPDATE accounts SET recaps_public = 0 WHERE sub = 'b'").execute(db).await.unwrap();
+    let b: i64 = sqlx::query_scalar("SELECT id FROM accounts WHERE sub = 'b'").fetch_one(db).await.unwrap();
+    let c: i64 = sqlx::query_scalar("SELECT id FROM accounts WHERE sub = 'c'").fetch_one(db).await.unwrap();
+    let mut conn = db.acquire().await.unwrap();
+    assert_eq!(clips::visible(&mut conn, m, None).await.unwrap(), Some(false));
+    assert_eq!(clips::visible(&mut conn, m, Some(c)).await.unwrap(), Some(false));
+    assert_eq!(clips::visible(&mut conn, m, Some(a)).await.unwrap(), Some(true));
+    assert_eq!(clips::visible(&mut conn, m, Some(b)).await.unwrap(), Some(true));
+    drop(conn);
+
+    for res in [get_clip(&app, &path, None).await, get_clip(&app, &path, Some("bytes=0-3")).await, outsider.get(&path).await] {
+        assert_eq!(res.status(), 404);
+        let cache = hdr(&res, "cache-control");
+        assert!(!cache.contains("public"), "{cache}");
+        assert!(cache.contains("no-store"), "{cache}");
+        assert_eq!(hdr(&res, "vary"), "Cookie");
+    }
+    for p in [&pa, &pb] {
+        let res = p.get(&path).await;
+        assert_eq!(res.status(), 200);
+        assert_eq!(hdr(&res, "cache-control"), "private, no-store");
+        assert_eq!(hdr(&res, "vary"), "Cookie");
+        assert_eq!(res.bytes().await.unwrap().as_ref(), body.as_slice());
+        let res = p.request(reqwest::Method::GET, &path, &[]).header("range", "bytes=0-3").send().await.unwrap();
+        assert_eq!(res.status(), 206);
+        assert_eq!(hdr(&res, "cache-control"), "private, no-store");
+    }
+}
+
+#[tokio::test]
+async fn queued_or_unknown_clips_are_404() {
+    let art = tempfile::tempdir().unwrap();
+    let app = app_web(art.path()).await;
+    let db = &app.state.db;
+    let (s1, set1, _, _, a) = two_seasons(&app).await;
+    let queued = job(&app, s1, set1, a, 1).await;
+    let none = job(&app, s1, set1, a, 2).await;
+    sqlx::query("UPDATE card_clips SET state = 'none', reason = 'not_exact' WHERE moment_id = ?")
+        .bind(none)
+        .execute(db)
+        .await
+        .unwrap();
+    let ready = job(&app, s1, set1, a, 3).await;
+    ready_clip(&app, ready, &mp4(b"ready")).await;
+    // A file on disk for a job that is not ready is never served.
+    let dir = app.state.cfg.replay_dir.join("ladder-clips");
+    std::fs::write(dir.join(format!("{queued}-000000000000.mp4")), mp4(b"stale")).unwrap();
+    // A ready row whose file is gone.
+    let gone = job(&app, s1, set1, a, 4).await;
+    ready_clip(&app, gone, &mp4(b"gone")).await;
+    let name: String = sqlx::query_scalar("SELECT file FROM card_clips WHERE moment_id = ?").bind(gone).fetch_one(db).await.unwrap();
+    std::fs::remove_file(dir.join(name)).unwrap();
+
+    assert_eq!(get_clip(&app, &format!("/cards/clip/{ready}.mp4"), None).await.status(), 200);
+    let paths = [
+        format!("/cards/clip/{queued}.mp4"),
+        format!("/cards/clip/{none}.mp4"),
+        format!("/cards/clip/{gone}.mp4"),
+        "/cards/clip/9999.mp4".to_owned(),
+        format!("/cards/clip/{ready}.mp4x"),
+        format!("/cards/clip/{ready}"),
+        format!("/cards/clip/+{ready}.mp4"),
+        format!("/cards/clip/0{ready}.mp4"),
+        format!("/cards/clip/{ready}-{}.mp4", &sha_hex(&mp4(b"ready"))[..12]),
+        "/cards/clip/x.mp4".to_owned(),
+        "/cards/clip/.mp4".to_owned(),
+        "/cards/clip/-1.mp4".to_owned(),
+        "/cards/clip/99999999999999999999.mp4".to_owned(),
+    ];
+    for p in &paths {
+        let res = get_clip(&app, p, None).await;
+        assert_eq!(res.status(), 404, "{p}");
+        assert!(!hdr(&res, "cache-control").contains("public"), "{p}");
+    }
+}
+
+#[tokio::test]
+async fn clips_are_off_without_the_ladder() {
+    let app = TestApp::spawn(|_| {}).await;
+    assert_eq!(get_clip(&app, "/cards/clip/1.mp4", None).await.status(), 404);
 }

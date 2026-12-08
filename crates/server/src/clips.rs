@@ -8,11 +8,11 @@
 //! job's replay for its frame [`window`]; a job whose replay is missing or unreadable waits as
 //! `none`/`no_replay` until the replay is back.
 
-use axum::body::Bytes;
+use axum::body::{Body, Bytes};
 use axum::extract::rejection::PathRejection;
 use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, State};
 use axum::http::request::Parts;
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::SqliteConnection;
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
 use crate::audit::{self, Actor};
 use crate::auth::To;
@@ -802,7 +803,6 @@ pub async fn upload_route(
             return Err(e);
         }
     }
-    remove_older(&dir, moment, &name).await;
     tracing::info!(key_id = worker.key_id, moment, bytes = body.len(), "clip uploaded");
     Ok(Json(json!({ "moment": moment, "state": "ready", "duplicate": false })))
 }
@@ -814,7 +814,8 @@ enum Finished {
 }
 
 /// The upload's write transaction: checks again (the job may have finished, or its lease moved,
-/// while the body was written), renames `tmp` to `dest`, and marks the job `ready`.
+/// while the body was written), renames `tmp` to `dest`, marks the job `ready`, and removes any
+/// older clip file of the moment before the commit.
 #[allow(clippy::too_many_arguments)]
 async fn finish(
     state: &AppState,
@@ -856,6 +857,11 @@ async fn finish(
             .bind(key)
             .execute(&mut *tx)
             .await?;
+        // Any older file of the moment (from before a re-queue) is unreferenced since the
+        // re-queue cleared `file`: it goes while the write lock still holds the job.
+        if let Some(dir) = dest.parent() {
+            remove_older(dir, moment, name).await;
+        }
         tx.commit().await
     }
     .await;
@@ -1007,7 +1013,201 @@ pub async fn workers_route(
     Ok(Json(json!({ "workers": workers })))
 }
 
-/// The clip worker routes (`/v1/clips/*`); every one answers 404 without `[ladder]`.
+// --- Serving clips ---
+
+/// `None` for no such moment; else whether `viewer` may see the moment's clip: the recap rule of
+/// the moment game's set ([`recap_visible`](crate::ladder::routes::recap_visible)). Nobody but
+/// the set's two players may when either of them turned public recaps off.
+pub async fn visible(conn: &mut SqliteConnection, moment: i64, viewer: Option<i64>) -> Result<Option<bool>, sqlx::Error> {
+    let set: Option<i64> = sqlx::query_scalar(
+        "SELECT g.set_id FROM card_moments m JOIN ladder_games g ON g.id = m.game_id WHERE m.id = ?",
+    )
+    .bind(moment)
+    .fetch_optional(&mut *conn)
+    .await?;
+    match set {
+        None => Ok(None),
+        Some(set) => crate::ladder::routes::recap_visible(conn, set, viewer).await.map(Some),
+    }
+}
+
+/// The moment of a clip address's last segment: `<moment>.mp4`, the moment in plain decimal (no
+/// sign, no leading zero), so each clip has exactly one address.
+fn clip_moment(file: &str) -> Option<i64> {
+    let digits = file.strip_suffix(".mp4")?;
+    if digits.is_empty() || digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+/// What a `Range` header asks of a file of `len` bytes.
+#[derive(Debug, PartialEq, Eq)]
+enum ByteRange {
+    /// No range, or one this server does not serve (several ranges, another unit, a malformed
+    /// one): the whole file, 200.
+    Whole,
+    /// Bytes `start..=end`, 206.
+    Part(u64, u64),
+    /// A well-formed range wholly past the end: 416.
+    Unsatisfiable,
+}
+
+fn decimal(s: &str) -> Option<u64> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse().ok()
+}
+
+/// A single `bytes=a-b`, `bytes=a-` or `bytes=-n` range of a `len`-byte file (RFC 9110 §14).
+fn byte_range(header: Option<&str>, len: u64) -> ByteRange {
+    let Some(h) = header else { return ByteRange::Whole };
+    let h = h.trim();
+    let Some(spec) = h.get(..6).filter(|u| u.eq_ignore_ascii_case("bytes=")).map(|_| h[6..].trim()) else {
+        return ByteRange::Whole;
+    };
+    if spec.contains(',') {
+        return ByteRange::Whole;
+    }
+    let Some((first, last)) = spec.split_once('-') else { return ByteRange::Whole };
+    let (first, last) = (first.trim(), last.trim());
+    if first.is_empty() {
+        let Some(n) = decimal(last) else { return ByteRange::Whole };
+        if n == 0 || len == 0 {
+            return ByteRange::Unsatisfiable;
+        }
+        return ByteRange::Part(len.saturating_sub(n), len - 1);
+    }
+    let Some(start) = decimal(first) else { return ByteRange::Whole };
+    let end = if last.is_empty() {
+        u64::MAX
+    } else {
+        match decimal(last) {
+            Some(e) if e >= start => e,
+            _ => return ByteRange::Whole,
+        }
+    };
+    if start >= len {
+        return ByteRange::Unsatisfiable;
+    }
+    ByteRange::Part(start, end.min(len - 1))
+}
+
+/// Chunk size of a streamed clip.
+const CLIP_CHUNK: usize = 64 << 10;
+
+/// `GET /cards/clip/{moment}.mp4`: the moment's clip, `video/mp4`, only while its job is `ready`
+/// and the viewer may see it ([`visible`]); otherwise 404 (as for an unknown moment, a malformed
+/// address, or no `[ladder]`). A single byte range is served as 206 with `Content-Range`, one past
+/// the end as 416; `Accept-Ranges: bytes` always. Every answer carries `Vary: Cookie`; a clip is
+/// `Cache-Control: public, max-age=300` only while neither player opted out of public recaps, else
+/// `private, no-store`, and a 404 is `no-store`. `X-Content-Type-Options: nosniff`,
+/// `Cross-Origin-Resource-Policy: same-origin`.
+pub async fn clip_route(
+    State(state): State<AppState>,
+    file: Result<Path<String>, PathRejection>,
+    user: Result<crate::identity::WebUser, ApiError>,
+    headers: HeaderMap,
+) -> Response {
+    let file = file.map(|Path(f)| f).unwrap_or_default();
+    let mut res = match serve_clip(&state, &file, user.ok().map(|u| u.account_id), &headers).await {
+        Ok(res) => res,
+        Err(e) => {
+            let mut res = e.into_response();
+            res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            res
+        }
+    };
+    res.headers_mut().insert(header::VARY, HeaderValue::from_static("Cookie"));
+    res
+}
+
+async fn serve_clip(state: &AppState, file: &str, viewer: Option<i64>, headers: &HeaderMap) -> Result<Response, ApiError> {
+    let none = || ApiError::new(StatusCode::NOT_FOUND, "no such clip");
+    if state.cfg.ladder.is_none() {
+        return Err(off());
+    }
+    let moment = clip_moment(file).ok_or_else(none)?;
+    let mut conn = state.db.acquire().await?;
+    let row: Option<(String, Option<String>, i64)> = sqlx::query_as(
+        "SELECT j.file, j.sha256, g.set_id FROM card_clips j JOIN card_moments m ON m.id = j.moment_id
+             JOIN ladder_games g ON g.id = m.game_id
+         WHERE j.moment_id = ? AND j.state = 'ready' AND j.file IS NOT NULL",
+    )
+    .bind(moment)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let (name, sha, set) = row.ok_or_else(none)?;
+    // The same rule as `visible`, read once: who may see it, and whether it is restricted.
+    let (a, b, restricted) = crate::ladder::routes::recap_privacy(&mut conn, set).await?.ok_or_else(none)?;
+    drop(conn);
+    if restricted && !viewer.is_some_and(|v| v == a || v == b) {
+        return Err(none());
+    }
+    // `file` is a bare name the upload wrote; never a path.
+    if name.starts_with('.') || name.contains(['/', '\\']) || !name.starts_with(&format!("{moment}-")) {
+        tracing::warn!(moment, file = %name, "clip row names no clip file");
+        return Err(none());
+    }
+    let mut f = tokio::fs::File::open(state.cfg.replay_dir.join(CLIP_DIR).join(&name)).await.map_err(|_| none())?;
+    let len = f.metadata().await.map_err(|_| none())?.len();
+
+    let mut out = HeaderMap::new();
+    out.insert(header::CONTENT_TYPE, HeaderValue::from_static("video/mp4"));
+    out.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    out.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    out.insert("cross-origin-resource-policy", HeaderValue::from_static("same-origin"));
+    let cache = if restricted { "private, no-store" } else { "public, max-age=300" };
+    out.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+    let etag = sha.filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())).map(|s| format!("\"{s}\""));
+    if let Some(tag) = etag.as_deref().and_then(|t| HeaderValue::from_str(t).ok()) {
+        out.insert(header::ETAG, tag);
+    }
+
+    // `If-Range` that is not this file's tag: the whole file (RFC 9110 §13.1.5).
+    let if_range_ok = headers.get(header::IF_RANGE).is_none_or(|v| etag.as_deref().is_some_and(|t| v.as_bytes() == t.as_bytes()));
+    let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok()).filter(|_| if_range_ok);
+    let (status, start, n) = match byte_range(range, len) {
+        ByteRange::Whole => (StatusCode::OK, 0, len),
+        ByteRange::Part(s, e) => {
+            let cr = HeaderValue::from_str(&format!("bytes {s}-{e}/{len}")).map_err(ApiError::internal)?;
+            out.insert(header::CONTENT_RANGE, cr);
+            (StatusCode::PARTIAL_CONTENT, s, e - s + 1)
+        }
+        ByteRange::Unsatisfiable => {
+            let cr = HeaderValue::from_str(&format!("bytes */{len}")).map_err(ApiError::internal)?;
+            out.insert(header::CONTENT_RANGE, cr);
+            let mut res = ApiError::new(StatusCode::RANGE_NOT_SATISFIABLE, "range not satisfiable").into_response();
+            res.headers_mut().extend(out);
+            res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
+            return Ok(res);
+        }
+    };
+    out.insert(header::CONTENT_LENGTH, HeaderValue::from(n));
+    if start > 0 {
+        f.seek(std::io::SeekFrom::Start(start)).await.map_err(ApiError::internal)?;
+    }
+    let reader = f.take(n);
+    let stream = futures_util::stream::unfold(reader, |mut r| async move {
+        let mut buf = vec![0u8; CLIP_CHUNK];
+        match r.read(&mut buf).await {
+            Ok(0) => None,
+            Ok(k) => {
+                buf.truncate(k);
+                Some((Ok::<_, std::io::Error>(Bytes::from(buf)), r))
+            }
+            Err(e) => Some((Err(e), r)),
+        }
+    });
+    let mut res = Response::new(Body::from_stream(stream));
+    *res.status_mut() = status;
+    *res.headers_mut() = out;
+    Ok(res)
+}
+
+/// The clip worker routes (`/v1/clips/*`) and clip serving (`/cards/clip/*`); every one answers
+/// 404 without `[ladder]`.
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/v1/clips/claim", post(claim_route))
@@ -1015,11 +1215,42 @@ pub fn router() -> Router<AppState> {
         .route("/v1/clips/{moment}/replay", get(replay_route))
         .route("/v1/clips/{moment}", put(upload_route).layer(DefaultBodyLimit::max(UPLOAD_BODY_CAP)))
         .route("/v1/clips/{moment}/fail", post(fail_route))
+        .route("/cards/clip/{file}", get(clip_route))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clip_addresses_are_plain_moment_ids() {
+        assert_eq!(clip_moment("17.mp4"), Some(17));
+        for bad in ["017.mp4", "+17.mp4", "-17.mp4", "17.mp4x", "17", ".mp4", "x.mp4", "0.mp4", "1 7.mp4", "99999999999999999999.mp4"] {
+            assert_eq!(clip_moment(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn byte_ranges_follow_rfc_9110() {
+        use ByteRange::*;
+        let r = |h: &str| byte_range(Some(h), 100);
+        assert_eq!(byte_range(None, 100), Whole);
+        assert_eq!(r("bytes=0-9"), Part(0, 9));
+        assert_eq!(r("Bytes= 0-9 "), Part(0, 9));
+        assert_eq!(r("bytes=90-"), Part(90, 99));
+        assert_eq!(r("bytes=90-500"), Part(90, 99));
+        assert_eq!(r("bytes=99-99"), Part(99, 99));
+        assert_eq!(r("bytes=-10"), Part(90, 99));
+        assert_eq!(r("bytes=-500"), Part(0, 99));
+        assert_eq!(r("bytes=100-"), Unsatisfiable);
+        assert_eq!(r("bytes=100-200"), Unsatisfiable);
+        assert_eq!(r("bytes=-0"), Unsatisfiable);
+        assert_eq!(byte_range(Some("bytes=0-"), 0), Unsatisfiable);
+        assert_eq!(byte_range(Some("bytes=-5"), 0), Unsatisfiable);
+        for whole in ["bytes=0-1,5-6", "items=0-1", "bytes=", "bytes=-", "bytes=a-b", "bytes=9-2", "bytes=+1-2", "bytes 0-1", "bytes=99999999999999999999999-"] {
+            assert_eq!(r(whole), Whole, "{whole}");
+        }
+    }
 
     #[test]
     fn the_window_leads_one_second_and_trails_one_and_a_half() {

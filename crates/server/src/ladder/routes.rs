@@ -1406,7 +1406,7 @@ pub(crate) async fn start_season_as(
 
 /// Whether set `set` has a player who opted out of public recaps, and who its players are.
 /// `None` for an unknown set.
-async fn recap_privacy(
+pub(crate) async fn recap_privacy(
     conn: &mut sqlx::SqliteConnection,
     set: i64,
 ) -> Result<Option<(i64, i64, bool)>, sqlx::Error> {
@@ -1422,7 +1422,7 @@ async fn recap_privacy(
 
 /// Whether the public may see set `set`'s recaps at all: no player opted out. (A player of the
 /// set always may.)
-async fn recap_visible(
+pub(crate) async fn recap_visible(
     conn: &mut sqlx::SqliteConnection,
     set: i64,
     viewer: Option<i64>,
@@ -1435,7 +1435,7 @@ async fn recap_visible(
 
 /// The public recap's address for set `set` as `viewer` may see it: `None` when the set has
 /// no recap or it is hidden from them.
-async fn public_recap_link(
+pub(crate) async fn public_recap_link(
     conn: &mut sqlx::SqliteConnection,
     set: i64,
     viewer: Option<i64>,
