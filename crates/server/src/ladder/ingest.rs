@@ -469,16 +469,11 @@ pub(super) async fn store_replay(state: &AppState, set_id: i64, sha: &str, bytes
     if crate::replay_store::exists(&path).await {
         return;
     }
-    let mut nonce = [0u8; 8];
-    rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut nonce);
-    let tmp = dir.join(format!(".{sha}-{}.slp.tmp", hex::encode(nonce)));
-    let written = async {
-        tokio::fs::create_dir_all(&dir).await?;
-        tokio::fs::write(&tmp, bytes).await?;
-        tokio::fs::rename(&tmp, &path).await
-    };
-    if let Err(e) = written.await {
-        let _ = tokio::fs::remove_file(&tmp).await;
+    let (to, bytes) = (path.clone(), bytes.to_vec());
+    let written = tokio::task::spawn_blocking(move || crate::replay_store::write_slp(&to, &bytes))
+        .await
+        .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+    if let Err(e) = written {
         tracing::warn!(error = %e, "storing a ladder replay failed");
         return;
     }

@@ -135,6 +135,15 @@ fn a_slpz_that_does_not_match_the_slp_is_rewritten_not_trusted() {
 }
 
 #[test]
+fn write_slp_puts_the_whole_file_under_its_name_and_nothing_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let slp = dir.path().join("ladder/7/aa.slp");
+    replay_store::write_slp(&slp, &fixture()).unwrap();
+    assert_eq!(std::fs::read(&slp).unwrap(), fixture());
+    assert_eq!(names(&dir.path().join("ladder/7")), ["aa.slp"]);
+}
+
+#[test]
 fn malformed_input_is_an_error_not_a_panic() {
     let z = replay_store::encode(&fixture()).unwrap();
     for cut in [24, 40, z.len() / 2] {

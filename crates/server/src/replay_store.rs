@@ -37,6 +37,9 @@ pub const SLPZ: &str = "slpz";
 /// Suffix of a `.slpz` being written (a hidden file: `.<stem>-<nonce>.slpz.tmp`).
 const TMP_SUFFIX: &str = ".slpz.tmp";
 
+/// Suffix of a `.slp` being written by [`write_slp`] (`.<stem>-<nonce>.slp.tmp`).
+const SLP_TMP_SUFFIX: &str = ".slp.tmp";
+
 /// A temporary file older than this was left by a run that stopped; the migration removes it.
 const STALE_TMP: Duration = Duration::from_secs(3600);
 
@@ -136,10 +139,7 @@ pub fn compress(slp: &Path) -> io::Result<Compressed> {
         Ok(z) if verified(&z) => z.len(),
         _ => {
             let encoded = encode(&original)?;
-            let stem = slp.file_stem().and_then(|s| s.to_str()).unwrap_or("replay");
-            let mut nonce = [0u8; 8];
-            rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut nonce);
-            let tmp = dir.join(format!(".{stem}-{}{TMP_SUFFIX}", hex::encode(nonce)));
+            let tmp = tmp_beside(slp, TMP_SUFFIX)?;
             let written = write_verified(&tmp, &encoded, &verified).and_then(|()| std::fs::rename(&tmp, &dest));
             if let Err(e) = written {
                 let _ = std::fs::remove_file(&tmp);
@@ -167,6 +167,38 @@ fn write_verified(tmp: &Path, bytes: &[u8], verified: &dyn Fn(&[u8]) -> bool) ->
     if !verified(&std::fs::read(tmp)?) {
         return Err(invalid("slpz verify: the decompressed copy differs from the .slp"));
     }
+    Ok(())
+}
+
+/// A hidden temporary file beside `path` for a write ending in `suffix`.
+fn tmp_beside(path: &Path, suffix: &str) -> io::Result<PathBuf> {
+    let dir = path.parent().ok_or_else(|| io::Error::other("replay path has no directory"))?;
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("replay");
+    let mut nonce = [0u8; 8];
+    rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut nonce);
+    Ok(dir.join(format!(".{stem}-{}{suffix}", hex::encode(nonce))))
+}
+
+/// Writes a new upload's `.slp` at `slp` (its directory created if missing) through a hidden
+/// temporary file, flushed to disk and renamed, so the name never shows a partial file, not even
+/// after a crash.
+pub fn write_slp(slp: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let dir = slp.parent().ok_or_else(|| io::Error::other("replay path has no directory"))?;
+    std::fs::create_dir_all(dir)?;
+    let tmp = tmp_beside(slp, SLP_TMP_SUFFIX)?;
+    let written = (|| {
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, slp)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written?;
+    sync_dir(dir);
     Ok(())
 }
 
@@ -259,7 +291,7 @@ fn walk(dir: &Path, prefix: &str, found: &mut Vec<String>, removed_tmp: &mut u64
         let Ok(kind) = entry.file_type() else { continue };
         if name.starts_with('.') {
             let stale = kind.is_file()
-                && (name.ends_with(TMP_SUFFIX) || name.ends_with(".slp.tmp"))
+                && (name.ends_with(TMP_SUFFIX) || name.ends_with(SLP_TMP_SUFFIX))
                 && entry.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age >= STALE_TMP);
             if stale && std::fs::remove_file(entry.path()).is_ok() {
                 *removed_tmp += 1;
