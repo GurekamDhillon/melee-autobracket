@@ -1297,6 +1297,9 @@ async fn anonymised_players_are_hidden_in_ladder_json() {
     let board = get_json(&app, "/ladder/api/leaderboard").await;
     let row = board["players"].as_array().unwrap().iter().find(|r| r["account_id"] == b).unwrap();
     assert_eq!(row["name"], hidden);
+    assert_eq!(row["card"], false, "an anonymised player's card page is a 404: no link to it");
+    let other = board["players"].as_array().unwrap().iter().find(|r| r["account_id"] == a).unwrap();
+    assert_eq!(other["card"], true);
     assert_eq!(board["recent"][0]["b"]["name"], hidden);
     assert_ne!(board["recent"][0]["a"]["name"], format!("player {a}"));
 }

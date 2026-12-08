@@ -22,7 +22,8 @@
     const s = Math.max(0, Math.floor((frame + 123) / 60));
     return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
   }
-  const sameSite = (href) => typeof href === "string" && href.startsWith("/") && !href.startsWith("//");
+  // A path on this site: `/x`, never `//host` or `/\host` (browsers read a backslash as a slash).
+  const sameSite = (href) => typeof href === "string" && href[0] === "/" && href[1] !== "/" && href[1] !== "\\";
 
   // One fact: a label and its value (text, or an element such as a link).
   function fact(label, value) {

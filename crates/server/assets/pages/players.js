@@ -124,7 +124,8 @@
       slot.style.setProperty("--i", String(Math.min(i, 17)));
       const host = el("div");
       AB.tradingCard(host, Object.assign({}, p, { season: data.season, season_no: data.season_no }),
-        { href: "/cards/view/player/" + encodeURIComponent(p.account_id) + "/" + encodeURIComponent(data.season_id) });
+        { href: p.card ? "/cards/view/player/" + encodeURIComponent(p.account_id) + "/" + encodeURIComponent(data.season_id)
+          : "/ladder/players/" + encodeURIComponent(p.account_id) });
       slot.append(host);
       return { p, slot, main: Array.isArray(p.main) ? String(p.main[0]) : "", name: String(p.name).toLowerCase() };
     });

@@ -16,7 +16,8 @@
 //!   `<replay_dir>/`[`CLIP_DIR`]), [`fail_route`] (`not_exact` retried once per engine build via
 //!   `card_clip_engines`; [`MAX_ATTEMPTS`]), and [`workers_route`] for organisers.
 //! - **Serving.** [`clip_route`] (`/cards/clip/{moment}.mp4`): single byte ranges, `ETag` the
-//!   sha, only while [`visible`] (the recap rule) says so.
+//!   sha, only while the job is `ready` for the moment's current game, side and frame, and
+//!   [`visible`] (the recap rule) says so.
 //!
 //! The render worker itself lives in the workspace repo and is pending (plan Tasks 10-11).
 
@@ -1111,7 +1112,7 @@ fn byte_range(header: Option<&str>, len: u64) -> ByteRange {
 const CLIP_CHUNK: usize = 64 << 10;
 
 /// `GET /cards/clip/{moment}.mp4`: the moment's clip, `video/mp4`, only while its job is `ready`
-/// and the viewer may see it ([`visible`]); otherwise 404 (as for an unknown moment, a malformed
+/// for the moment's current game, side and frame, and the viewer may see it ([`visible`]); otherwise 404 (as for an unknown moment, a malformed
 /// address, or no `[ladder]`). A single byte range is served as 206 with `Content-Range`, one past
 /// the end as 416 (`no-store`, no `ETag`); `Accept-Ranges: bytes` always. A `Range` on anything
 /// but GET (a HEAD) is ignored (RFC 9110 §14.2). Every answer carries `Vary: Cookie`; a clip is
@@ -1156,7 +1157,8 @@ async fn serve_clip(
     let row: Option<(String, Option<String>, i64)> = sqlx::query_as(
         "SELECT j.file, j.sha256, g.set_id FROM card_clips j JOIN card_moments m ON m.id = j.moment_id
              JOIN ladder_games g ON g.id = m.game_id
-         WHERE j.moment_id = ? AND j.state = 'ready' AND j.file IS NOT NULL",
+         WHERE j.moment_id = ? AND j.state = 'ready' AND j.file IS NOT NULL
+           AND j.game_id = m.game_id AND j.side = m.side AND j.event_frame = m.frame",
     )
     .bind(moment)
     .fetch_optional(&mut *conn)

@@ -107,14 +107,19 @@ fn no_card() -> ApiError {
 
 /// `{ "state", "url" }` of a moment's clip as `viewer` sees it: `ready` with its address, `queued`
 /// while it waits or renders, else `none` (also with no job, and for anyone it is hidden from).
+/// A ready clip of an older (game, side, frame) than the moment's own is `queued`: the sweep
+/// re-queues it, and until then it is never shown as this moment ([`crate::clips`] 404s it too).
 async fn clip_json(conn: &mut SqliteConnection, moment: i64, visible: bool) -> Result<Value, sqlx::Error> {
     let none = json!({"state": "none", "url": null});
     if !visible {
         return Ok(none);
     }
     let state: Option<String> = sqlx::query_scalar(
-        "SELECT CASE WHEN state = 'ready' AND file IS NULL THEN 'none' ELSE state END
-         FROM card_clips WHERE moment_id = ?",
+        "SELECT CASE WHEN j.state = 'ready' AND j.file IS NULL THEN 'none'
+                     WHEN j.state = 'ready' AND NOT (j.game_id = m.game_id AND j.side = m.side
+                          AND j.event_frame = m.frame) THEN 'queued'
+                     ELSE j.state END
+         FROM card_clips j JOIN card_moments m ON m.id = j.moment_id WHERE j.moment_id = ?",
     )
     .bind(moment)
     .fetch_optional(&mut *conn)

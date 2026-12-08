@@ -491,9 +491,11 @@ pub(crate) fn card() -> Response {
 
 /// The card page's policy: the pack page's ([`packs_csp`]: the viewer's modules, wasm, the face
 /// and atlas images), plus `media-src 'self'` for the clip (`/cards/clip/...`), which `default-src
-/// 'none'` would otherwise block without a visible error. Only this page plays media.
+/// 'none'` would otherwise block without a visible error. Only this page plays media. Unlike the
+/// pack page it is never framed (no overlay opens it), so `frame-ancestors 'none'` again.
 fn card_csp(base: &str) -> String {
-    format!("{}; media-src 'self'", packs_csp(base))
+    let csp = packs_csp(base).replacen("frame-ancestors 'self'", "frame-ancestors 'none'", 1);
+    format!("{csp}; media-src 'self'")
 }
 
 /// The assembled page `name` (a key of [`SOURCES`]) with its headers.

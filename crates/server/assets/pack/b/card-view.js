@@ -113,7 +113,7 @@ export async function viewCard(container, card, opts = {}) {
 
   function resize() {
     const w = Math.max(1, container.clientWidth || 1), h = Math.max(1, container.clientHeight || 1);
-    renderer.setSize(w, h, false);   // never touches canvas.style (CSP: no inline styles)
+    renderer.setSize(w, h, false);   // leaves canvas.style alone: the stylesheet sizes the canvas
     camera.aspect = w / h;
     const tan = Math.tan(THREE.MathUtils.degToRad(FOV / 2));
     camera.position.set(0, 0, MARGIN * Math.max(CARD_HALF[1] / tan, CARD_HALF[0] / (tan * camera.aspect)));

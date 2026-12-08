@@ -615,8 +615,8 @@ Routes:
 Spec: `docs/superpowers/specs/2026-12-07-card-inspect-page-design.md` (its last section, "Calls
 made after the builder check", wins over the rest). Code: `crates/server/src/card_view.rs` (the
 page and its JSON), `crates/server/src/clips.rs` (clip jobs, the worker API, serving),
-`assets/pages/card.{html,js,css}`, `assets/pack/b/card-view.js` and `card-pose.js` (the pack
-opener's renderer showing one card). Tables: `card_clips`, `clip_worker_keys` (migration 0028),
+`crates/server/assets/pages/card.{html,js,css}`, `crates/server/assets/pack/b/card-view.js` and
+`crates/server/assets/pack/b/card-pose.js` (the pack opener's renderer showing one card). Tables: `card_clips`, `clip_worker_keys` (migration 0028),
 `card_clip_engines` (0029). Every route here is 404 without `[ladder]`.
 
 Worker: pending (desktop, Tasks 10-11 of `docs/superpowers/plans/2026-12-07-card-inspect-page.md`).
@@ -652,11 +652,14 @@ moment card's page shows "Clip coming" until then.
   line per kind is an empty stub (`MEANS` in `card.js`) until the owner approves wording.
 - **Clip on the page.** `ready`: a `<video muted autoplay playsinline loop>` with an Unmute
   button. `queued`: the label "Clip coming". `none`: nothing.
-- **Policy.** The page's CSP is the pack page's plus `media-src 'self'` (`routes/view.rs`
-  `card_csp`); no other page allows media.
+- **Policy.** The page's CSP is the pack page's plus `media-src 'self'`, with
+  `frame-ancestors 'none'` (the pack page allows `'self'` for its overlay; the card page is never
+  framed) (`routes/view.rs` `card_csp`); no other page allows media.
 - **Binder.** `/players` links each owned card to its `view` address (the collection and pack
   answers carry `view`) and each season card to `/cards/view/player/{account}/{season_id}`
-  (the leaderboard's `season_id`). The labels (count, kind, rarity) are off the pictures.
+  (the leaderboard's `season_id`) when its leaderboard row has `"card": true`. An anonymised
+  player's row has `"card": false` (their card page is 404), and their card links to
+  `/ladder/players/{account}` instead. The labels (count, kind, rarity) are off the pictures.
 
 ### Visibility
 
@@ -692,6 +695,10 @@ Move and whiff cards get no clip. One `card_clips` row per moment, keyed by the 
 - **States.** `queued` (waiting, or waiting for its window), `rendering` (a worker holds the
   lease), `ready` (the file is stored), `none` with `reason` `no_replay`, `not_exact` or
   `failed`. The API reports `rendering` as `queued`.
+- **Stale clips.** A `ready` clip is served only while the job's `(game_id, side, event_frame)`
+  still match the moment's current `(game_id, side, frame)`. When the moment has changed and the
+  sweep has not yet re-queued the job, `/cards/clip/{moment}.mp4` is 404 (`no-store`) and the API
+  reports the clip as `queued`, so an old render is never shown as a different moment.
 - **Claim order.** Newest season first, then by moment id. Every job today is kind `moment`; a
   later full-game kind sorts after every moment job.
 - **Not exact.** A worker that finds the game does not play back exactly fails the job
@@ -753,8 +760,8 @@ and are kept as long as the replays are. A `card_clips` row is deleted with its 
 (`ON DELETE CASCADE`), but its file is not: there is no clip cleanup yet, so files whose row is
 gone (and the file of a re-queued job until its next upload replaces it) are swept by hand.
 
-`docs/backup.md`: the nightly backup covers the database only. Uploaded replays are not backed
-up, and neither are the clips in `ladder-clips/` (they can be rendered again from the replays).
+`docs/backup.md`: the nightly backup covers the SQLite database and, when configured, Zitadel; it
+does not cover `replay_dir`. Uploaded replays are not backed up, and neither are the clips in `ladder-clips/` (they can be rendered again from the replays).
 The `card_clips` rows are in the database, so a restored database may name clip files that a
 lost disk no longer has; those clips answer 404 until their rows are reset to `queued` by hand.
 
@@ -779,7 +786,7 @@ Staging first (bracket.gsd.sh); production only together with the rest of the ca
 
 1. Deploy the build to bracket.gsd.sh (migrations 0028 and 0029 run on start).
 2. Confirm `<replay_dir>/ladder-clips/` is created on the first upload, owned like the replay
-   directory. It is not in the nightly backup (`docs/backup.md` backs up the database only, not
+   directory. It is not in the nightly backup (`docs/backup.md`: the backup does not cover
    `replay_dir`); decide whether staging needs more than that.
 3. Issue the worker key: `autobracket admin ... clips key add desktop`; store it on the desktop in
    `scratch/clips/worker.key`.

@@ -38,6 +38,9 @@ pub struct Row {
     pub best_finish: Option<serde_json::Value>,
     /// The card's full foil (`finish::achievement`).
     pub achievement: bool,
+    /// Whether the player's season card has its own page (`/cards/view/player/..`): false for an
+    /// anonymised player, whose card page is a 404.
+    pub card: bool,
     /// When the player's rating last changed (unix seconds): their last rated set this season.
     pub rated_at: i64,
 }
@@ -85,6 +88,7 @@ async fn ranked(
                 main: None,
                 best_finish: None,
                 achievement: false,
+                card: true,
                 rated_at: at,
             }
         })
@@ -94,6 +98,7 @@ async fn ranked(
     let hidden = crate::anonymise::anonymised_among(conn, &ids).await?;
     for r in rows.iter_mut().filter(|r| hidden.contains(&r.account_id)) {
         r.name = format!("player {}", r.account_id);
+        r.card = false;
     }
     rows.sort_by(|x, y| {
         x.provisional

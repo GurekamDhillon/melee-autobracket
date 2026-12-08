@@ -511,9 +511,11 @@ async fn the_card_page_is_served_with_its_policy() {
             "script-src 'self' 'wasm-unsafe-eval'",
             "img-src data: https://cdn.discordapp.com 'self' blob:",
             "connect-src 'self'",
+            "frame-ancestors 'none'",
         ] {
             assert!(csp.contains(want), "{path}: {want} in {csp}");
         }
+        assert!(!csp.contains("frame-ancestors 'self'"), "{path}: never framed: {csp}");
         assert!(res.text().await.unwrap().contains("id=\"cv-stage\""), "{path}");
     }
     for bad in [
@@ -567,4 +569,30 @@ fn the_card_page_knows_the_catalog_fighters() {
     let line = CARD_JS.lines().find(|l| l.contains("const FIGHTERS = [")).expect("a fighter table");
     let want: Vec<String> = autobracket_server::movecards::CHARACTERS.iter().map(|c| format!("\"{c}\"")).collect();
     assert!(line.contains(&want.join(", ")), "{line}");
+}
+
+#[tokio::test]
+async fn a_ready_clip_of_a_changed_moment_is_not_shown() {
+    let app = app().await;
+    let db = &app.state.db;
+    seed(db).await;
+    let dir = app.state.cfg.replay_dir.join("ladder-clips");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(format!("{MOMENT}-x.mp4")), b"a clip").unwrap();
+    sqlx::query("UPDATE card_clips SET state = 'ready', file = ?, sha256 = 'x'")
+        .bind(format!("{MOMENT}-x.mp4"))
+        .execute(db)
+        .await
+        .unwrap();
+    let path = format!("/cards/api/view/moment/1/1/{MOMENT}");
+    let clip = format!("/cards/clip/{MOMENT}.mp4");
+    assert_eq!(view(&app, &path).await["clip"], json!({"state": "ready", "url": clip}));
+    assert_eq!(get(&app, &clip).await.status(), 200);
+
+    // The moment moves before the sweep re-queues its job: the old render is never shown as it.
+    sqlx::query("UPDATE card_moments SET frame = frame + 1 WHERE id = ?").bind(MOMENT).execute(db).await.unwrap();
+    let res = get(&app, &clip).await;
+    assert_eq!(res.status(), 404);
+    assert_eq!(hdr(&res, "cache-control"), "no-store");
+    assert_eq!(view(&app, &path).await["clip"], json!({"state": "queued", "url": null}));
 }

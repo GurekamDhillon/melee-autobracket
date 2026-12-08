@@ -1565,8 +1565,9 @@ card has one address. The collection and pack answers give each card's address a
 - Moment cards exist when the moment's account and season are the path's and a pack gave it out
   or someone holds it; `rarity` is `secret`. `source.frame` is the Slippi frame of the moment;
   `source.recap` is the set's public recap address as the viewer may see it, or null.
-- `clip.state`: `ready` (with `url`), `queued` (waiting or rendering), `none` (no clip, or no job
-  yet, or hidden). Player, move and whiff cards are always `none`: clips are for moment cards
+- `clip.state`: `ready` (with `url`), `queued` (waiting or rendering, or a `ready` clip of an
+  older game, side or frame than the moment's current one, until the sweep queues it again),
+  `none` (no clip, or no job yet, or hidden). Player, move and whiff cards are always `none`: clips are for moment cards
   only.
 - `owned`: the viewer's count when signed in and holding the card, else null.
 - **Recap rule.** When either player of the moment's set turned public recaps off, anyone but the
@@ -1574,8 +1575,9 @@ card has one address. The collection and pack answers give each card's address a
 - Headers: `Vary: Cookie`; `Cache-Control: no-store` signed in and on every error,
   `no-cache` for a signed-out moment answer.
 
-**Clips** (`GET /cards/clip/{moment}.mp4`): served only while the job is `ready` and the viewer
-passes the recap rule; every other case is 404 (`no-store`). One byte range (`bytes=a-b`,
+**Clips** (`GET /cards/clip/{moment}.mp4`): served only while the job is `ready`, its
+`(game_id, side, event_frame)` still match the moment's current game, side and frame, and the
+viewer passes the recap rule; every other case is 404 (`no-store`). One byte range (`bytes=a-b`,
 `bytes=a-`, `bytes=-n`) gets 206 with `Content-Range`; several ranges or a malformed one get the
 whole file (200); a range wholly past the end gets 416 (`Content-Range: bytes */<len>`,
 `no-store`, no `ETag`). `Range` is honoured on GET only. `ETag` is the clip's SHA-256 (quoted);
@@ -1598,7 +1600,8 @@ revived.
 
 **Upload.** A job already `ready` drops any upload: 200 `duplicate: true`, nothing written or
 changed. Otherwise the checks run in the order of the table; the size limit is the server's
-`[ladder] clip_max_bytes` (default 24 MiB, 1 to 64 MiB; the route reads at most 64 MiB). The mp4
+`[ladder] clip_max_bytes` (default 24 MiB, 1 to 64 MiB; the route reads at most 64 MiB: a body
+over 64 MiB is refused with 413 by the body limit before any check). The mp4
 check is an `ftyp` box at offset 4 that fits the body. A good upload becomes `ready`
 (`duplicate: false`), is stored as `<replay_dir>/ladder-clips/<moment>-<sha[..12]>.mp4`, and any
 older clip file of the moment is deleted.
@@ -1613,5 +1616,7 @@ heartbeat within 60 s, `jobs` the moments it holds a live lease on, `jobs_per_mi
 jobs updated in the last 600 s over 10.
 
 **The leaderboard** (`GET /ladder/api/leaderboard`, `docs/ladder.md` "Routes") also carries
-`season_id` beside `season` (the name) and `season_no`: the binder links season cards to
-`/cards/view/player/{account}/{season_id}`.
+`season_id` beside `season` (the name) and `season_no`, and on each row `card`: true when the
+player's season card has a page. The binder links season cards to
+`/cards/view/player/{account}/{season_id}` when `card` is true; an anonymised player's row has
+`card: false` (their card page is 404), and the binder links to `/ladder/players/{account}`.
