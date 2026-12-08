@@ -132,6 +132,9 @@ pub const PENDING: &[(&str, &str)] = &[
     ("Not found", "the 404 page: tab, heading"),
     ("Home ▸", "the 404 page: the way back"),
     ("Admin", "account menu"),
+    ("Event ▸", "live view"),
+    ("Watch ▸", "live view"),
+    ("melee.rs ▸", "Moonwalk bar"),
 ];
 
 /// The words of `s`: whitespace-separated tokens that start with a letter and hold only

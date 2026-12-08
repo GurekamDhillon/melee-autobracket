@@ -3,6 +3,9 @@
 use autobracket_server::testkit::TestApp;
 use serde_json::{json, Value};
 
+#[path = "common/copy_rule.rs"]
+mod copy_rule;
+
 /// A client that does not follow redirects, so a test sees the server's own answer.
 fn client() -> reqwest::Client {
     reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap()
@@ -325,4 +328,24 @@ async fn me_says_admin() {
     assert_eq!(player["admin"], json!(false), "{player}");
     let out: Value = plain(&app, "/ladder/api/me").await.json().await.unwrap();
     assert_eq!(out, json!({"account_id": null}));
+}
+
+#[tokio::test]
+async fn live_and_moonwalk_link_onward() {
+    let app = TestApp::spawn(|_| {}).await;
+    let live = browser(&app, "/live/3/1").await.text().await.unwrap();
+    assert!(live.contains(r#"id="lv-event""#), "{live}");
+    assert!(live.contains(r#"id="lv-watch" href="/stream""#), "{live}");
+    assert!(live.contains(r#"$("lv-event").href = "/events/" + eventId"#), "{live}");
+    assert_eq!(copy_rule::prose_in(&live), Vec::<String>::new());
+
+    let mw = browser(&app, "/moonwalk").await.text().await.unwrap();
+    let bar = mw.split(r#"<div class="mw-bar">"#).nth(1).unwrap().split(r#"<div class="mw-controls""#).next().unwrap();
+    let hrefs: Vec<&str> = bar
+        .split("<a ")
+        .skip(1)
+        .filter_map(|a| a.split(r#"href=""#).nth(1)?.split('"').next())
+        .collect();
+    assert!(!hrefs.is_empty() && hrefs.iter().all(|h| h.starts_with('/')), "{bar}");
+    assert_eq!(copy_rule::prose_in(&mw), Vec::<String>::new());
 }

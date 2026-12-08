@@ -14,6 +14,7 @@
   }
   const eventId = Number(m[1]);
   const setId = Number(m[2]);
+  $("lv-event").href = "/events/" + eventId;
   const canvas = $("stage");
   const ctx = canvas.getContext("2d");
   const hud = $("hud");
