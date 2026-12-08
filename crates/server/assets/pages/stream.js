@@ -227,7 +227,7 @@
     const li = el("li", "sd-card");
     li.tabIndex = 0;
     li.setAttribute("aria-current", String(featured === m.key));
-    li.setAttribute("aria-label", m.names[0] + " vs " + m.names[1]);
+    li.setAttribute("aria-label", m.names.join(", "));
     li.addEventListener("click", (e) => { if (!e.target.closest("a")) pick(m.key); });
     li.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(m.key); } });
     const top = el("div", "sd-card-top");
@@ -575,7 +575,11 @@
       const all = Array.isArray(list) ? list : [];
       const running = all.filter((ev) => ev.state === "running");
       const views = await Promise.all(running.map((ev) =>
-        getJson("/v1/events/" + encodeURIComponent(ev.id)).catch(() => null)));
+        // An event gone between the two requests (404) is no longer live; the rest still show.
+        getJson("/v1/events/" + encodeURIComponent(ev.id)).catch((err) => {
+          if (err && err.status === 404) return null;
+          throw err;
+        })));
       const map = new Map();
       const ready = [];
       running.forEach((ev, i) => {
