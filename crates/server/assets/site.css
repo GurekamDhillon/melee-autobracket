@@ -2775,11 +2775,3 @@ body.has-pk-prompt footer.site { padding-bottom: calc(var(--target) - 8px); }
 .pl-owned.pl-foil::after { content: ""; position: absolute; inset: 0; pointer-events: none; mix-blend-mode: color-dodge; opacity: 0.16;
   background: repeating-linear-gradient(115deg, #ff5a36 0%, #ffd36e 4%, #6effc8 8%, #6ec8ff 12%, #c86eff 16%, #ff5a36 20%); }
 .pl-owned-name { font: 700 22px var(--f-display); text-transform: uppercase; }
-.pl-count { position: absolute; right: 8px; bottom: 8px; padding: 2px 8px; border-radius: 999px; background: rgba(0, 0, 0, 0.75); font: 700 14px var(--f-mono); }
-/* move and whiff cards (packs.rs): a player's Moves after their cards, each with its rarity */
-.pl-rarity, .pl-moves { position: absolute; left: 8px; padding: 2px 8px; border-radius: 999px; background: rgba(0, 0, 0, 0.75); font: 700 12px var(--f-mono); text-transform: uppercase; letter-spacing: 0.06em; }
-.pl-rarity { bottom: 8px; color: #c9d1dc; }
-.pl-moves { top: 8px; color: var(--color-text); }
-.pk-r-rare .pl-rarity { color: #9fd0ff; }
-.pk-r-ultra .pl-rarity { color: #ffd36e; }
-.pk-r-secret .pl-rarity { color: #f39bff; }

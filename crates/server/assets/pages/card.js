@@ -104,6 +104,8 @@
     for (const a of ["muted", "autoplay", "playsinline", "loop"]) v.setAttribute(a, "");
     v.muted = true;
     v.preload = "metadata";
+    // A clip that will not load (a late opt-out answers 404) takes its block with it.
+    v.addEventListener("error", () => { $("cv-clip").hidden = true; });
     v.src = c.clip.url;
     $("cv-frame").append(v);
     $("cv-unmute").addEventListener("click", () => {
@@ -116,6 +118,8 @@
 
   const tail = location.pathname.slice("/cards/view".length);
   getJson("/cards/api/view" + tail).then((c) => {
+    // Only a same-site face is drawn; any other counts as none.
+    if (!sameSite(c.face)) c.face = null;
     $("cv-kind").textContent = KIND[c.kind] || c.kind;
     $("cv-name").textContent = c.name || "–";
     if (c.title) {
@@ -129,5 +133,8 @@
     clip(c);
     $("main").removeAttribute("aria-busy");
     return card3d(c);
-  }).catch((e) => setNotice("status", errorLabel(e)));
+  }).catch((e) => {
+    $("main").removeAttribute("aria-busy");
+    setNotice("status", errorLabel(e));
+  });
 })();

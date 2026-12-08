@@ -364,6 +364,7 @@ async fn leaderboard(
         .await?;
     let body = Json(json!({
         "season": season_name,
+        "season_id": season,
         "season_no": season_no,
         "total": page.total,
         "sets": sets,

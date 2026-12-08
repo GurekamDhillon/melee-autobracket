@@ -487,6 +487,13 @@ async fn both_streams_count_a_game_and_a_set_rates_both_players() {
     assert!(posts[0].contains("beat") && posts[0].contains("2-0"), "{posts:?}");
     let board: Value = reqwest::get(format!("{}/ladder/api/leaderboard", app.url)).await.unwrap().json().await.unwrap();
     assert_eq!(board["players"][0]["account_id"], b);
+    // The season's id beside its name: the binder links each card to its page by it.
+    let season: i64 = sqlx::query_scalar("SELECT id FROM ladder_seasons WHERE name = ?")
+        .bind(board["season"].as_str().unwrap())
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(board["season_id"], season);
 }
 
 /// The card's medal and foil: a ladder player's best event finish this season (top 3 only),

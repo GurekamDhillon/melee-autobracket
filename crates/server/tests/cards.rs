@@ -532,18 +532,29 @@ async fn move_cards_join_packs_and_the_collection() {
 }
 
 /// The players binder: signed in with a collection it shows the player's own cards (Mine, move
-/// cards under their player's) beside the season's; other players' pages stay as they were (no collection).
+/// cards after their player's, each opening its card page) beside the season's; other players' pages stay as they were (no collection).
 #[test]
 fn the_players_binder_reads_the_collection_and_other_pages_do_not() {
     let pages = autobracket_server::routes::assembled_pages();
     let page = |name: &str| pages.iter().find(|p| p.0 == name).unwrap().1.clone();
     let players = page("players");
-    // Move cards: after their player's cards (Moves), with their rarity.
-    let needles = ["/ladder/api/collection", "ab:packs-opened", "data-v=\"mine\"", "data-v=\"season\"", "\"Moves\"", "pl-rarity"];
+    // Each owned card opens its own page (no labels on the pictures).
+    let needles = ["/ladder/api/collection", "ab:packs-opened", "data-v=\"mine\"", "data-v=\"season\"", "a.href = c.view;"];
     for needle in needles {
         assert!(players.contains(needle), "{needle}");
     }
     for other in ["player", "ladder-player"] {
         assert!(!page(other).contains("/ladder/api/collection"), "{other}");
+    }
+}
+
+/// Binder cards open their card page (owned slots by `view`, season cards by the player's card
+/// address) and the pictures carry no rarity, Moves or count labels.
+#[test] fn binder_cards_open_their_page_and_carry_no_labels() {
+    let js = include_str!("../assets/pages/players.js");
+    assert!(js.contains("a.href = c.view;"));
+    assert!(js.contains("\"/cards/view/player/\" + encodeURIComponent(p.account_id) + \"/\" + encodeURIComponent(data.season_id)"));
+    for gone in ["pl-rarity", "pl-moves", "pl-count", "\"Moves\"", "\"×\" +", "/ladder/players/\" + encodeURIComponent(c.account)"] {
+        assert!(!js.contains(gone), "{gone}");
     }
 }

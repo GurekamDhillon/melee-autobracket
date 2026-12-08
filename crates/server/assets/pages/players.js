@@ -5,10 +5,10 @@
 // set, and the filter by name. The cards are dealt in once, on load.
 //
 // Signed in with cards of their own (opened from packs, `/packs`), the binder is the player's
-// collection first (Mine: each card's face as the server draws it, the copies held, the foil),
+// collection first (Mine: each card's face as the server draws it, and its foil),
 // with Season beside it for the board as everyone sees it. Move and whiff cards follow their
-// player's cards (Moves), each with its rarity. It refreshes when a pack is opened over the page
-// (`ab:packs-opened`).
+// player's cards, the rarest first. Every card opens its own page (`/cards/view/...`); the
+// pictures carry no labels. It refreshes when a pack is opened over the page (`ab:packs-opened`).
 (function () {
   const { el, getJson, setNotice, stat, errorLabel, art, charName, creditIfArt } = AB;
   const $ = (id) => document.getElementById(id);
@@ -124,7 +124,7 @@
       slot.style.setProperty("--i", String(Math.min(i, 17)));
       const host = el("div");
       AB.tradingCard(host, Object.assign({}, p, { season: data.season, season_no: data.season_no }),
-        { href: "/ladder/players/" + encodeURIComponent(p.account_id) });
+        { href: "/cards/view/player/" + encodeURIComponent(p.account_id) + "/" + encodeURIComponent(data.season_id) });
       slot.append(host);
       return { p, slot, main: Array.isArray(p.main) ? String(p.main[0]) : "", name: String(p.name).toLowerCase() };
     });
@@ -133,28 +133,22 @@
     $("main").removeAttribute("aria-busy");
   }
 
-  const RARITY = { common: "Common", rare: "Rare", ultra: "Ultra", secret: "Secret" };
   const RAREST = { secret: 1, ultra: 2, rare: 3, common: 4 };
   const isMove = (c) => !!c.kind && c.kind !== "player";
 
-  // One owned card: its face (the server's picture of it), the copies held over one; a move or
-  // whiff card its rarity too, and the first of a player's the Moves label.
-  function ownedSlot(c, i, first) {
+  // One owned card: its face (the server's picture of it), a link to its own page.
+  function ownedSlot(c, i) {
     const slot = el("div", "pk-slot");
     slot.style.setProperty("--i", String(Math.min(i, 17)));
-    const move = isMove(c);
     const a = el("a", "pl-owned pk-r-" + c.rarity + (c.foil ? " pl-foil" : ""));
-    a.href = "/ladder/players/" + encodeURIComponent(c.account);
-    const label = move && c.title ? c.name + " · " + c.title : c.name;
+    a.href = c.view;
+    const label = isMove(c) && c.title ? c.name + " · " + c.title : c.name;
     const img = el("img");
     img.src = c.face;
     img.alt = label + " · S" + c.season_no;
     img.decoding = "async";
     img.addEventListener("error", () => img.replaceWith(el("b", "pl-owned-name", label)));
     a.append(img);
-    if (move) a.append(el("span", "pl-rarity", RARITY[c.rarity] || c.rarity));
-    if (move && first) a.append(el("span", "pl-moves", "Moves"));
-    if (c.count > 1) a.append(el("span", "pl-count num", "×" + c.count));
     slot.append(a);
     return { slot, name: String(c.name).toLowerCase() };
   }
@@ -168,9 +162,8 @@
       if (seen.has(c.account)) continue;
       seen.add(c.account);
       const theirs = owned.filter((o) => o.account === c.account);
-      for (const o of theirs.filter((o) => !isMove(o))) out.push([o, false]);
-      const moves = theirs.filter(isMove).sort((x, y) => (RAREST[x.rarity] || 5) - (RAREST[y.rarity] || 5));
-      moves.forEach((o, j) => out.push([o, j === 0]));
+      out.push(...theirs.filter((o) => !isMove(o)));
+      out.push(...theirs.filter(isMove).sort((x, y) => (RAREST[x.rarity] || 5) - (RAREST[y.rarity] || 5)));
     }
     return out;
   }
@@ -183,7 +176,7 @@
       return;
     }
     const owned = Array.isArray(col.cards) ? col.cards : [];
-    mine = byPlayer(owned).map(([c, first], i) => ownedSlot(c, i, first));
+    mine = byPlayer(owned).map((c, i) => ownedSlot(c, i));
     const had = !$("pl-views").hidden;
     $("pl-views").hidden = !owned.length;
     if (owned.length && !had) setView("mine");
