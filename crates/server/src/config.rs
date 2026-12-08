@@ -197,6 +197,16 @@ pub struct IdentityConfig {
     #[serde(default = "default_true")]
     pub hook_refuse_forwarded: bool,
     pub hook_keys: HookKeys,
+    /// Zitadel's API origin for the server's own calls; default `issuer`. https, or plain http
+    /// only to a loopback address.
+    #[serde(default)]
+    pub zitadel_api_url: Option<String>,
+    /// A file holding a Zitadel personal access token (a service user that may read users' IdP
+    /// links and write their metadata). Read at start-up, never logged. Set: the token hook
+    /// binds a user's Discord id from their Discord IdP link when the `discord_id` metadata is
+    /// missing, and writes the metadata back. Unset: no repair.
+    #[serde(default)]
+    pub zitadel_pat_file: Option<PathBuf>,
 }
 
 /// The signing keys of the Zitadel Actions v2 targets, one per hook.
@@ -227,6 +237,8 @@ impl std::fmt::Debug for IdentityConfig {
             .field("hook_peers", &self.hook_peers)
             .field("hook_refuse_forwarded", &self.hook_refuse_forwarded)
             .field("hook_keys", &self.hook_keys)
+            .field("zitadel_api_url", &self.zitadel_api_url)
+            .field("zitadel_pat_file", &self.zitadel_pat_file)
             .finish()
     }
 }
@@ -243,6 +255,11 @@ impl IdentityConfig {
         self.jwks_url
             .clone()
             .unwrap_or_else(|| format!("{}/oauth/v2/keys", self.issuer))
+    }
+
+    /// `zitadel_api_url`, or by default `issuer`.
+    pub fn zitadel_api_url(&self) -> String {
+        self.zitadel_api_url.clone().unwrap_or_else(|| self.issuer.clone())
     }
 
     /// Rejects values the identity layer cannot run with, naming the field.
@@ -263,6 +280,13 @@ impl IdentityConfig {
                 bail!(
                     "identity.jwks_url must be an https URL (plain http only to a loopback \
                      address)"
+                );
+            }
+        }
+        if let Some(url) = &self.zitadel_api_url {
+            if !is_jwks_url(url) {
+                bail!(
+                    "identity.zitadel_api_url must be an https URL (plain http only to a                      loopback address)"
                 );
             }
         }
@@ -1012,6 +1036,27 @@ serve_unapproved_locally = true
             .unwrap()
             .identity
             .is_none());
+    }
+
+    #[test]
+    fn identity_zitadel_api_settings() {
+        let with = |line: &str| {
+            identity_toml().replace("[identity.hook_keys]", &format!("{line}
+[identity.hook_keys]"))
+        };
+        let cfg = Config::parse(&identity_toml()).unwrap();
+        let id = cfg.identity.unwrap();
+        assert_eq!(id.zitadel_api_url(), id.issuer, "defaults to the issuer");
+        assert!(id.zitadel_pat_file.is_none());
+        let cfg = Config::parse(&with(
+            "zitadel_api_url = \"http://127.0.0.1:8080\"
+zitadel_pat_file = \"/etc/pat\"",
+        ))
+        .unwrap();
+        let id = cfg.identity.unwrap();
+        assert_eq!(id.zitadel_api_url(), "http://127.0.0.1:8080");
+        let err = format!("{:#}", Config::parse(&with("zitadel_api_url = \"http://auth.example\"")).unwrap_err());
+        assert!(err.contains("identity.zitadel_api_url"), "{err}");
     }
 
     #[test]

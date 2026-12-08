@@ -126,6 +126,174 @@ async fn token_hook_reads_v4_and_old_grant_fields() {
     }
 }
 
+/// The idp-intent hook shapes the new user in both of Zitadel v4's shapes: the deprecated flat
+/// `addHumanUser` and the `createUser` (CreateUserRequest) the v4 login app reads first. A
+/// `createUser` without a given and family name sends the player to the login app's "complete
+/// your registration" form, which creates the user without our metadata.
+#[tokio::test]
+async fn idp_intent_hook_shapes_create_user_for_the_v4_login() {
+    let app = TestApp::spawn_identity(|_| {}).await;
+    let body = json!({
+        "fullMethod": "/zitadel.user.v2.UserService/RetrieveIdentityProviderIntent",
+        "response": {
+            "details": {},
+            "idpInformation": {
+                "idpId": "idp1",
+                "userId": "4242",
+                "userName": "nana",
+                "rawInformation": {"id": "4242", "username": "nana", "global_name": "Nana", "avatar": "abc123"},
+            },
+            "addHumanUser": {
+                "username": "nana",
+                "profile": {"givenName": "", "familyName": ""},
+                "email": {"email": "", "sendCode": {}},
+                "idpLinks": [{"idpId": "idp1", "userId": "4242", "userName": "nana"}],
+            },
+            "createUser": {
+                "username": "nana",
+                "human": {
+                    "profile": {"givenName": "", "familyName": ""},
+                    "email": {"email": "", "sendCode": {}},
+                    "idpLinks": [{"idpId": "idp1", "userId": "4242", "userName": "nana"}],
+                },
+            },
+        },
+    });
+    let res = hook(&app, "/hooks/zitadel/idp-intent", "k-idp", &body).await;
+    assert_eq!(res.status(), 200);
+    let out: Value = res.json().await.unwrap();
+    let id64 = base64::engine::general_purpose::STANDARD.encode("4242");
+    let create = &out["createUser"];
+    assert_eq!(create["username"], "discord-4242");
+    assert_eq!(create["human"]["profile"]["givenName"], "Nana");
+    assert_eq!(create["human"]["profile"]["familyName"], "(Discord)");
+    assert_eq!(create["human"]["email"], json!({"email": "4242@users.invalid", "isVerified": true}));
+    assert_eq!(create["human"]["idpLinks"][0]["userId"], "4242", "the IdP link is kept");
+    assert!(create["human"].get("metadata").is_none());
+    assert_eq!(create["metadata"][0], json!({"key": "discord_id", "value": id64}));
+    let add = &out["addHumanUser"];
+    assert_eq!(add["profile"]["givenName"], "Nana");
+    assert_eq!(add["metadata"][0], json!({"key": "discord_id", "value": id64}));
+    assert!(out.get("updateUser").is_none(), "no second user_action");
+}
+
+/// A user created without the `discord_id` metadata (the login app's registration form) is
+/// bound from their Discord IdP link through Zitadel's API, and the metadata is written back.
+#[tokio::test]
+async fn token_hook_binds_discord_from_the_idp_link_without_metadata() {
+    let calls = Arc::new(Mutex::new(Vec::<(String, String, Value)>::new()));
+    let seen = calls.clone();
+    let seen2 = calls.clone();
+    let zitadel = axum::Router::new()
+        .route(
+            "/v2/users/{id}/links/_search",
+            axum::routing::post(
+                move |axum::extract::Path(id): axum::extract::Path<String>,
+                      headers: axum::http::HeaderMap,
+                      axum::Json(body): axum::Json<Value>| {
+                    let seen = seen.clone();
+                    async move {
+                        let auth = headers["authorization"].to_str().unwrap().to_string();
+                        seen.lock().unwrap().push((format!("links {id}"), auth, body));
+                        let result = if id == "sub-linked" {
+                            json!([
+                                {"idpId": "other", "userId": "999", "userName": "x"},
+                                {"idpId": "idp1", "userId": "5150", "userName": "nana"},
+                            ])
+                        } else {
+                            json!([])
+                        };
+                        axum::Json(json!({"details": {}, "result": result}))
+                    }
+                },
+            ),
+        )
+        .route(
+            "/v2/users/{id}/metadata",
+            axum::routing::post(
+                move |axum::extract::Path(id): axum::extract::Path<String>,
+                      headers: axum::http::HeaderMap,
+                      axum::Json(body): axum::Json<Value>| {
+                    let seen = seen2.clone();
+                    async move {
+                        let auth = headers["authorization"].to_str().unwrap().to_string();
+                        seen.lock().unwrap().push((format!("metadata {id}"), auth, body));
+                        axum::Json(json!({}))
+                    }
+                },
+            ),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, zitadel).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let pat = dir.path().join("pat");
+    std::fs::write(&pat, "test-pat\n").unwrap();
+    let app = TestApp::spawn_identity(|cfg| {
+        cfg.ladder = Some(base_ladder());
+        let id = cfg.identity.as_mut().unwrap();
+        id.zitadel_api_url = Some(format!("http://{addr}"));
+        id.zitadel_pat_file = Some(pat.clone());
+    })
+    .await;
+    let discord_of = |sub: &'static str| {
+        let db = app.state.db.clone();
+        async move {
+            sqlx::query_scalar::<_, Option<String>>("SELECT discord_id FROM accounts WHERE sub = ?")
+                .bind(sub)
+                .fetch_optional(&db)
+                .await
+                .unwrap()
+                .flatten()
+        }
+    };
+    for sub in ["sub-linked", "sub-unlinked"] {
+        let _ = app.web(&TestWeb::player(sub)).get("/ladder/api/me").await;
+        let res = hook(
+            &app,
+            "/hooks/zitadel/token",
+            "k-token",
+            &json!({"user": {"id": sub}, "user_metadata": [], "user_grants": []}),
+        )
+        .await;
+        assert_eq!(res.status(), 200, "the token response never waits on the repair");
+    }
+    let mut bound = None;
+    for _ in 0..100 {
+        bound = discord_of("sub-linked").await;
+        if bound.is_some() && calls.lock().unwrap().iter().any(|c| c.0.starts_with("metadata")) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(bound.as_deref(), Some("5150"));
+    assert_eq!(discord_of("sub-unlinked").await, None);
+    let got = calls.lock().unwrap().clone();
+    assert!(got.iter().all(|c| c.1 == "Bearer test-pat"), "{got:?}");
+    assert_eq!(got.iter().filter(|c| c.0.starts_with("links")).count(), 2, "{got:?}");
+    let meta: Vec<_> = got.iter().filter(|c| c.0.starts_with("metadata")).collect();
+    assert_eq!(meta.len(), 1, "{got:?}");
+    assert_eq!(meta[0].0, "metadata sub-linked");
+    assert_eq!(
+        meta[0].2,
+        json!({"metadata": [{"key": "discord_id",
+            "value": base64::engine::general_purpose::STANDARD.encode("5150")}]})
+    );
+    // Already bound: a later token makes no Zitadel call.
+    let before = got.len();
+    let res = hook(
+        &app,
+        "/hooks/zitadel/token",
+        "k-token",
+        // A different body: the same one in the same second is a replayed signature.
+        &json!({"user": {"id": "sub-linked"}, "user_metadata": [], "user_grants": [], "again": 1}),
+    )
+    .await;
+    assert_eq!(res.status(), 200);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(calls.lock().unwrap().len(), before);
+}
+
 async fn link(app: &TestApp, sub: &str, code: &str) -> u16 {
     app.web(&TestWeb::player(sub))
         .post_json("/ladder/api/link", &json!({"code": code}))

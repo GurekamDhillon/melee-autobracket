@@ -159,21 +159,35 @@ async fn idp_intent(
             format!("https://cdn.discordapp.com/embed/avatars/{n}.png")
         }
     };
+    let email = json!({"email": format!("{id}@users.invalid"), "isVerified": true});
+    let metadata = json!([
+        {"key": "discord_id", "value": b64(&id)},
+        {"key": "discord_username", "value": b64(&username)},
+        {"key": "discord_avatar_url", "value": b64(&avatar_url)},
+    ]);
+    // Zitadel v4 fills both the deprecated `addHumanUser` (AddHumanUserRequest, flat) and the
+    // `user_action` oneof's `createUser` (CreateUserRequest: profile and email under `human`,
+    // metadata at the top level). The v4 login app reads `createUser` first and falls back to
+    // `addHumanUser` only without it (apps/login/src/lib/actions/idp-intent.ts,
+    // `resolveCreateUser` / `buildCreateUserRequest`): shaping only `addHumanUser` left
+    // `createUser` without a given/family name, so the login app showed its "complete your
+    // registration" form and created the user without our metadata. Shape both.
     if let Some(add) = response.get_mut("addHumanUser").and_then(Value::as_object_mut) {
         add.insert("username".into(), json!(format!("discord-{id}")));
         add.insert("profile".into(), profile.clone());
-        add.insert(
-            "email".into(),
-            json!({"email": format!("{id}@users.invalid"), "isVerified": true}),
-        );
-        add.insert(
-            "metadata".into(),
-            json!([
-                {"key": "discord_id", "value": b64(&id)},
-                {"key": "discord_username", "value": b64(&username)},
-                {"key": "discord_avatar_url", "value": b64(&avatar_url)},
-            ]),
-        );
+        add.insert("email".into(), email.clone());
+        add.insert("metadata".into(), metadata.clone());
+    }
+    if let Some(create) = response.get_mut("createUser").and_then(Value::as_object_mut) {
+        create.insert("username".into(), json!(format!("discord-{id}")));
+        create.insert("metadata".into(), metadata.clone());
+        let human = create.entry("human").or_insert_with(|| json!({}));
+        if let Some(human) = human.as_object_mut() {
+            human.insert("profile".into(), profile.clone());
+            human.insert("email".into(), email.clone());
+            // The deprecated per-human metadata and the top-level one together fail validation.
+            human.remove("metadata");
+        }
     }
     // `updateHumanUser` (UpdateHumanUserRequest) carries the profile at its top level; Zitadel v4's
     // `updateUser` (UpdateUserRequest) nests it under `human` and rejects a top-level `profile`
@@ -251,6 +265,14 @@ async fn token(
         .and_then(|v| base64::engine::general_purpose::STANDARD.decode(v).ok())
         .and_then(|b| String::from_utf8(b).ok())
         .filter(|d| !d.is_empty() && d.len() <= 20 && d.bytes().all(|b| b.is_ascii_digit()));
+    // No `discord_id` metadata (a user created without our idp-intent profile): with a
+    // service token, look the Discord id up from the user's Discord IdP link in the background,
+    // bind it and write the metadata back. The token response does not wait for it.
+    if let (Some(sub), None) = (sub, discord.as_ref()) {
+        if state.zitadel.is_some() && crate::zitadel::path_ok(sub) {
+            tokio::spawn(crate::zitadel::repair_discord_binding(state.clone(), sub.to_string()));
+        }
+    }
     if let (Some(sub), Some(discord)) = (sub, discord) {
         let bound = async {
             let mut tx = begin_write(&state.db).await?;

@@ -599,6 +599,8 @@ impl TestApp {
                     token: "k-token".into(),
                     user_events: "k-events".into(),
                 },
+                zitadel_api_url: None,
+                zitadel_pat_file: None,
             });
             edit(cfg);
         }, resim, move |app, state| wrap(app, state, signer))

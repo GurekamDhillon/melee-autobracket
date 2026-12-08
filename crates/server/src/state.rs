@@ -35,6 +35,8 @@ pub struct AppState {
     pub ladder: Arc<crate::ladder::Runtime>,
     /// Zitadel hook signatures already used.
     pub hook_seen: Arc<crate::routes::hooks::HookReplayCache>,
+    /// Zitadel's API with the server's service token (`identity.zitadel_pat_file`), if set.
+    pub zitadel: Option<Arc<crate::zitadel::ZitadelApi>>,
     /// `cfg.trusted_proxies`, parsed: the reverse proxies whose identity headers are read.
     pub trusted: Arc<[Cidr]>,
     /// The identity provider's signing keys (used only with `cfg.identity`).

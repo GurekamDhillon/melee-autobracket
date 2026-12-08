@@ -53,6 +53,7 @@ pub mod testdata;
 pub mod verify_worker;
 pub mod wipe;
 pub mod worker;
+pub mod zitadel;
 
 pub use config::Config;
 pub use resim::{ExternalResim, NoResim, Resim, Slpcheck};
@@ -109,6 +110,10 @@ pub async fn build_app(cfg: Config, resim: Arc<dyn Resim>) -> anyhow::Result<(Ro
         .context("invalid art rate limit")?;
 
     let models = models::ModelStore::load(&cfg.models);
+    let zitadel = match &cfg.identity {
+        Some(identity) => zitadel::ZitadelApi::from_config(identity)?.map(Arc::new),
+        None => None,
+    };
     let state = AppState {
         cfg: Arc::new(cfg),
         db,
@@ -121,6 +126,7 @@ pub async fn build_app(cfg: Config, resim: Arc<dyn Resim>) -> anyhow::Result<(Ro
         live: Arc::default(),
         ladder: Arc::default(),
         hook_seen: Arc::default(),
+        zitadel,
         trusted,
         jwks: Arc::new(jwks::Jwks::new().context("building the JWKS client")?),
         models: Arc::new(models),

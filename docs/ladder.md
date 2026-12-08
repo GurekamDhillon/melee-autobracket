@@ -123,6 +123,23 @@ account's Spectator ID. Its **Spectate Remote Control** feature (Launcher settin
 - **Discord sign-in** goes through the identity layer (Zitadel and oauth2-proxy; README
   "Phase 2"). The `token` hook binds the account's Discord id from the Zitadel user's metadata,
   which the `idp-intent` hook wrote at the first Discord login.
+- **The new user's shape.** Zitadel v4 puts the new user in the intent twice: the deprecated
+  flat `addHumanUser` and `createUser` (a `CreateUserRequest`: profile and email under `human`,
+  metadata at the top level). The v4 login app reads `createUser` first, and with no given or
+  family name in it shows its "complete your registration" form, which creates the user
+  without our metadata. The `idp-intent` hook therefore fills both: username
+  `discord-<id>`, given name the Discord display name, family name `(Discord)`, a verified
+  placeholder email, and the `discord_id`, `discord_username`, `discord_avatar_url` metadata.
+- **Repair from the IdP link.** With `identity.zitadel_pat_file` set, a token for a user with no
+  `discord_id` metadata whose account has no Discord id yet starts a background lookup: the
+  server lists the user's IdP links (`POST /v2/users/{id}/links/_search`), takes the external
+  user id of the link to `discord_idp_id`, binds it, and writes the `discord_id` metadata back
+  (`POST /v2/users/{id}/metadata`) so later tokens carry it. The token response never waits for
+  it and its errors are only logged. The token file holds a Zitadel personal access token of a
+  service user that may read users and write their metadata (the Org User Manager role on the
+  players' organisation is enough); it is read at start-up and never logged. A configured file
+  that cannot be read stops start-up. `identity.zitadel_api_url` overrides the API origin
+  (default `issuer`; https, or http to a loopback address only).
 - **Members only.** Every `sync_secs`, the server lists the Discord server's members with our
   bot's token (`GET /guilds/{id}/members`, paged), optionally only those holding
   `member_role`, and stores their ids. Players need no extra OAuth scope (no `guilds`). The bot
