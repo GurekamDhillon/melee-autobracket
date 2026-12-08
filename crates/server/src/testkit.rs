@@ -600,6 +600,7 @@ impl TestApp {
                     user_events: "k-events".into(),
                 },
                 zitadel_api_url: None,
+                zitadel_api_host: None,
                 zitadel_pat_file: None,
             });
             edit(cfg);

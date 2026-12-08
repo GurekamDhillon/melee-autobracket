@@ -22,6 +22,8 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 pub struct ZitadelApi {
     client: reqwest::Client,
     base: String,
+    /// `identity.zitadel_api_host`: sent as the `Host` header on every request.
+    host: Option<String>,
     token: String,
 }
 
@@ -29,6 +31,7 @@ impl std::fmt::Debug for ZitadelApi {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ZitadelApi")
             .field("base", &self.base)
+            .field("host", &self.host)
             .finish_non_exhaustive()
     }
 }
@@ -54,16 +57,21 @@ impl ZitadelApi {
         Ok(Some(ZitadelApi {
             client,
             base: cfg.zitadel_api_url().trim_end_matches('/').to_string(),
+            host: cfg.zitadel_api_host.clone(),
             token,
         }))
     }
 
     async fn post(&self, path: &str, body: &Value) -> Result<Value, String> {
-        let res = self
+        let mut req = self
             .client
             .post(format!("{}{path}", self.base))
             .bearer_auth(&self.token)
-            .json(body)
+            .json(body);
+        if let Some(host) = &self.host {
+            req = req.header(reqwest::header::HOST, host);
+        }
+        let res = req
             .send()
             .await
             .map_err(|e| format!("request failed: {}", e.without_url()))?;
@@ -185,5 +193,53 @@ pub async fn repair_discord_binding(state: AppState, sub: String) {
     }
     if let Err(e) = api.set_metadata(&sub, "discord_id", &discord).await {
         tracing::warn!(error = %e, "discord repair: writing the discord_id metadata failed");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    /// A Zitadel stand-in that records the `Host` header of each request.
+    async fn serve() -> (String, Arc<Mutex<Vec<String>>>) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen2 = seen.clone();
+        let app = axum::Router::new().route(
+            "/v2/users/{id}/links/_search",
+            axum::routing::post(move |headers: axum::http::HeaderMap| {
+                let seen = seen2.clone();
+                async move {
+                    let host = headers["host"].to_str().unwrap().to_string();
+                    seen.lock().unwrap().push(host);
+                    axum::Json(json!({"result": [{"idpId": "idp", "userId": "123"}]}))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (format!("http://{addr}"), seen)
+    }
+
+    fn api(base: String, host: Option<&str>) -> ZitadelApi {
+        ZitadelApi {
+            client: reqwest::Client::new(),
+            base,
+            host: host.map(str::to_string),
+            token: "t".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn the_configured_host_header_is_sent() {
+        let (base, seen) = serve().await;
+        let found = api(base.clone(), Some("auth.example.org")).idp_link("42", "idp").await;
+        assert_eq!(found, Ok(Some("123".to_string())));
+        assert_eq!(*seen.lock().unwrap(), ["auth.example.org"]);
+        // Unset: the client's own Host (the URL's authority) goes out.
+        seen.lock().unwrap().clear();
+        api(base.clone(), None).idp_link("42", "idp").await.unwrap();
+        assert_eq!(seen.lock().unwrap()[0], base.trim_start_matches("http://"));
     }
 }

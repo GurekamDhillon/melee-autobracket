@@ -206,6 +206,12 @@ pub struct IdentityConfig {
     /// only to a loopback address.
     #[serde(default)]
     pub zitadel_api_url: Option<String>,
+    /// A `Host` header sent on every call to `zitadel_api_url`. Zitadel picks its instance from
+    /// the Host header, so reaching it by an internal address (a docker bridge) needs the
+    /// public name here, e.g. `auth.example.org`. Setting it also lets `zitadel_api_url` be
+    /// plain http to a private (RFC 1918) address, not only loopback.
+    #[serde(default)]
+    pub zitadel_api_host: Option<String>,
     /// A file holding a Zitadel personal access token (a service user that may read users' IdP
     /// links and write their metadata). Read at start-up, never logged. Set: the token hook
     /// binds a user's Discord id from their Discord IdP link when the `discord_id` metadata is
@@ -243,6 +249,7 @@ impl std::fmt::Debug for IdentityConfig {
             .field("hook_refuse_forwarded", &self.hook_refuse_forwarded)
             .field("hook_keys", &self.hook_keys)
             .field("zitadel_api_url", &self.zitadel_api_url)
+            .field("zitadel_api_host", &self.zitadel_api_host)
             .field("zitadel_pat_file", &self.zitadel_pat_file)
             .finish()
     }
@@ -288,10 +295,17 @@ impl IdentityConfig {
                 );
             }
         }
+        if let Some(host) = &self.zitadel_api_host {
+            if !is_host_header(host) {
+                bail!("identity.zitadel_api_host must be a host name, optionally with a port");
+            }
+        }
         if let Some(url) = &self.zitadel_api_url {
-            if !is_jwks_url(url) {
+            if !is_url_ok(url, self.zitadel_api_host.is_some()) {
                 bail!(
-                    "identity.zitadel_api_url must be an https URL (plain http only to a                      loopback address)"
+                    "identity.zitadel_api_url must be an https URL (plain http only to a \
+                     loopback address, or to a private address when identity.zitadel_api_host \
+                     is set)"
                 );
             }
         }
@@ -349,6 +363,31 @@ fn is_https_origin(text: &str) -> bool {
 
 /// An https URL with a host, or an http one to a loopback address (a JWKS on the same host).
 fn is_jwks_url(text: &str) -> bool {
+    is_url_ok(text, false)
+}
+
+/// A `Host` header value: a DNS name, optionally `:port`. No scheme, path, userinfo or spaces.
+fn is_host_header(text: &str) -> bool {
+    let (name, port) = match text.split_once(':') {
+        Some((n, p)) => (n, Some(p)),
+        None => (text, None),
+    };
+    !name.is_empty()
+        && name.len() <= 253
+        && name.split('.').all(|label| {
+            !label.is_empty()
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+        && port.is_none_or(|p| {
+            p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok_and(|n| n != 0)
+        })
+}
+
+/// Like [`is_jwks_url`]; with `allow_private`, plain http is also fine to an RFC 1918 IPv4
+/// address (a docker bridge or LAN host).
+fn is_url_ok(text: &str, allow_private: bool) -> bool {
     let Ok(url) = reqwest::Url::parse(text) else {
         return false;
     };
@@ -358,15 +397,16 @@ fn is_jwks_url(text: &str) -> bool {
     let Some(host) = url.host_str() else {
         return false;
     };
-    let loopback = host == "localhost"
-        || host
-            .trim_start_matches('[')
-            .trim_end_matches(']')
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback());
+    let ip = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .parse::<std::net::IpAddr>()
+        .ok();
+    let loopback = host == "localhost" || ip.is_some_and(|ip| ip.is_loopback());
+    let private = matches!(ip, Some(std::net::IpAddr::V4(v4)) if v4.is_private());
     match url.scheme() {
         "https" => true,
-        "http" => loopback,
+        "http" => loopback || (allow_private && private),
         _ => false,
     }
 }
@@ -1066,6 +1106,34 @@ zitadel_pat_file = \"/etc/pat\"",
         assert_eq!(id.zitadel_api_url(), "http://127.0.0.1:8080");
         let err = format!("{:#}", Config::parse(&with("zitadel_api_url = \"http://auth.example\"")).unwrap_err());
         assert!(err.contains("identity.zitadel_api_url"), "{err}");
+    }
+
+    #[test]
+    fn identity_zitadel_api_host_allows_private_http() {
+        let with = |lines: &str| {
+            identity_toml().replace("[identity.hook_keys]", &format!("{lines}\n[identity.hook_keys]"))
+        };
+        let bridge = "zitadel_api_url = \"http://172.17.0.1:8083\"";
+        // With the host set, the docker bridge is accepted and the host is kept.
+        let cfg = Config::parse(&with(&format!("{bridge}\nzitadel_api_host = \"auth.example.org\""))).unwrap();
+        let id = cfg.identity.unwrap();
+        assert_eq!(id.zitadel_api_url(), "http://172.17.0.1:8083");
+        assert_eq!(id.zitadel_api_host.as_deref(), Some("auth.example.org"));
+        // Without it, the same URL is refused.
+        let err = format!("{:#}", Config::parse(&with(bridge)).unwrap_err());
+        assert!(err.contains("identity.zitadel_api_url"), "{err}");
+        // A public address stays https only, host or not.
+        for url in ["http://auth.example", "http://8.8.8.8:8083", "http://[fd00::1]:8083", "http://[::ffff:172.17.0.1]:8083", "http://172.17.0.1.nip.io"] {
+            let line = format!("zitadel_api_url = \"{url}\"\nzitadel_api_host = \"auth.example.org\"");
+            let err = format!("{:#}", Config::parse(&with(&line)).unwrap_err());
+            assert!(err.contains("identity.zitadel_api_url"), "{url}: {err}");
+        }
+        // A host that is not a bare name is refused.
+        for bad in ["", "https://auth.example.org", "auth.example.org/x", "a b", "auth:", "..", "-a", "a..b", "a:99999", "a:0"] {
+            let line = format!("zitadel_api_host = \"{bad}\"");
+            let err = format!("{:#}", Config::parse(&with(&line)).unwrap_err());
+            assert!(err.contains("identity.zitadel_api_host"), "{bad:?}: {err}");
+        }
     }
 
     #[test]
