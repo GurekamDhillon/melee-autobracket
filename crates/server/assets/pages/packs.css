@@ -24,7 +24,6 @@
 .pk-season { --pk-a: #151008; --pk-b: #050403; --pk-c: #8a6a2a; color: #ffe9a8; }
 .pk-season .pk-w-name { color: #e6b955; font-size: 64px; }
 .pk-collection { --pk-a: #9aa3ad; --pk-b: #5b6f8a; --pk-c: #2c3a4f; }
-.pk-none { margin-top: 24px; color: var(--c-muted); }
 .pk-bar { display: flex; align-items: baseline; gap: 14px; margin: 22px 0 12px; }
 .pk-from { font: 600 15px var(--f-sans); color: var(--c-text-2); }
 .pk-bar .btn { margin-left: auto; }

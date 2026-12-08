@@ -94,8 +94,16 @@
     }
     const packs = Array.isArray(data.packs) ? data.packs : [];
     $("pk-stats").replaceChildren(stat("Packs", String(packs.length)));
-    $("pk-list").replaceChildren(...packs.map(wrapper));
-    $("pk-none").hidden = packs.length > 0;
+    if (packs.length) {
+      $("pk-list").replaceChildren(...packs.map(wrapper));
+    } else {
+      // None to open: a way to the cards they have (the binder opens on its own collection).
+      const a = el("a", "btn btn-accent", "No packs to open ▸ Your cards");
+      a.href = "/players";
+      const li = el("li");
+      li.append(a);
+      $("pk-list").replaceChildren(li);
+    }
     setNotice("status", "");
   }
 
@@ -103,7 +111,9 @@
     if (e && e.status === 401) {
       const a = el("a", "btn btn-accent", "Sign in ▸");
       a.href = "/oauth2/sign_in?rd=" + encodeURIComponent(location.pathname + location.search);
-      $("pk-list").replaceChildren(el("li", null, a));
+      const li = el("li");
+      li.append(a);
+      $("pk-list").replaceChildren(li);
       setNotice("status", "");
     } else {
       setNotice("status", errorLabel(e));

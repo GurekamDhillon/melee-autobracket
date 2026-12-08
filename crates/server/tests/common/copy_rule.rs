@@ -118,6 +118,8 @@ pub const LABELS: &[&str] = &[
     "Secret",
     // the recap's way back to its set (owner OK 2026-12-08)
     "Set ▸",
+    // the packs page's empty state (owner OK 2026-12-08)
+    "No packs to open ▸ Your cards",
     // names
     "Mr. Game & Watch",
     "Fountain of Dreams",
