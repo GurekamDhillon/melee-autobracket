@@ -101,6 +101,10 @@ pub struct LadderConfig {
     /// replay accepted.
     #[serde(default = "default_upload_max_bytes")]
     pub upload_max_bytes: usize,
+    /// The largest moment clip a clip worker may upload (`PUT /v1/clips/{moment}`, clips.rs):
+    /// 1 MiB to 64 MiB.
+    #[serde(default = "default_clip_max_bytes")]
+    pub clip_max_bytes: usize,
     /// How far (seconds) an upload's signed time may be from ours, either way.
     #[serde(default = "default_upload_skew")]
     pub upload_skew_secs: i64,
@@ -223,6 +227,9 @@ fn default_timer() -> u32 {
 }
 fn default_upload_max_bytes() -> usize {
     16 << 20
+}
+fn default_clip_max_bytes() -> usize {
+    24 << 20
 }
 fn default_upload_skew() -> i64 {
     300
@@ -349,6 +356,9 @@ impl LadderConfig {
         }
         if self.upload_skew_secs < 30 || self.upload_max_bytes < 1024 || self.max_client_keys < 1 {
             bail!("ladder.upload_skew_secs must be at least 30, upload_max_bytes 1024, max_client_keys 1");
+        }
+        if !(1 << 20..=crate::clips::UPLOAD_BODY_CAP).contains(&self.clip_max_bytes) {
+            bail!("ladder.clip_max_bytes must be 1 MiB to 64 MiB");
         }
         if self.best_of == 0 || self.best_of % 2 == 0 || self.best_of > 9 {
             bail!("ladder.best_of must be odd, 1 to 9");

@@ -78,6 +78,8 @@ enum ClipsCmd {
     /// Queue the clip of every granted or held moment card now and read their windows
     /// (`{queued, windowed, no_replay}`).
     Backfill,
+    /// The render workers: what each advertised, whether it is online, the jobs it holds.
+    Workers,
 }
 
 #[derive(Subcommand)]
@@ -521,6 +523,9 @@ fn request(cmd: AdminCmd) -> anyhow::Result<Request> {
         AdminCmd::Clips(ClipsCmd::Backfill) => {
             simple(Method::POST, "/v1/admin/clips/backfill".into(), Vec::new())
         }
+        AdminCmd::Clips(ClipsCmd::Workers) => {
+            simple(Method::GET, "/v1/admin/clips/workers".into(), Vec::new())
+        }
         AdminCmd::Entrant(EntrantCmd::Remove { event, tag }) => simple(
             Method::DELETE,
             path_of(&[
@@ -716,6 +721,17 @@ mod tests {
         assert!(matches!(cli.admin.cmd, AdminCmd::Clips(ClipsCmd::Key(KeyCmd::Revoke { id: 3 }))));
         let cli = Cli::try_parse_from(["x", "--server", "s", "--key-file", "k", "clips", "backfill"]).unwrap();
         assert!(matches!(cli.admin.cmd, AdminCmd::Clips(ClipsCmd::Backfill)));
+        let cli = Cli::try_parse_from(["x", "--server", "s", "--key-file", "k", "clips", "workers"]).unwrap();
+        assert!(matches!(cli.admin.cmd, AdminCmd::Clips(ClipsCmd::Workers)));
+    }
+
+    #[test]
+    fn clips_workers_cli_request() {
+        let req = request(AdminCmd::Clips(ClipsCmd::Workers)).unwrap();
+        assert_eq!(req.method, Method::GET);
+        assert_eq!(req.path, "/v1/admin/clips/workers");
+        assert!(req.body.is_empty());
+        assert!(matches!(req.output, Output::Json));
     }
 
     #[test]
