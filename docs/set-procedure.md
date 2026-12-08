@@ -70,7 +70,7 @@ its own with it and draws again (the set page does so silently).
 |---|---|
 | `stale` | `rev` or `game_no` is not the current one; or no such open offer |
 | `not_your_turn` | not this player's step (or their own offer to accept) |
-| `not_in_pool` | the stage is not one this step may take, or not in the event's list |
+| `not_in_pool` | the stage is not one this step may take, or not in the event's list; an offer of a stage that is not open (struck, banned, out of the pool, won here, chosen) is refused the same way |
 | `stage_clause` | the pick is barred by the stage clause |
 | `done` | the game's procedure is over (or the set is) |
 | `wrong_kind` | the step wants another kind of move; or the procedure allows no such offer |

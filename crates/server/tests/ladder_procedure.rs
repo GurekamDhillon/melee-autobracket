@@ -1005,3 +1005,21 @@ async fn offers_decline_illegal_and_waive() {
     assert_eq!(offer(&app, "sub-1", id, "", json!({})).await.0, 400);
     assert_eq!(offer(&app, "sub-2", id, "/999/accept", json!({})).await.1["code"], "stale");
 }
+
+/// An offer of a stage that is no longer open (here: struck) is refused as `not_in_pool`, and
+/// leaves no offer behind.
+#[tokio::test]
+async fn an_offer_of_a_closed_stage_is_refused() {
+    let app = TestApp::spawn_identity(|c| c.ladder = Some(ladder_cfg())).await;
+    let (id, _) = ready_set(&app).await;
+    at_strikes(&app, id).await;
+    let (_, s) = get_state(&app, "sub-1", id, "", None).await;
+    let closed: Vec<i64> = s["stages"].as_array().unwrap().iter().filter(|x| x["state"] != "open").map(|x| x["id"].as_i64().unwrap()).collect();
+    assert!(!closed.is_empty(), "{s}");
+    for st in closed {
+        let (code, body) = offer(&app, "sub-1", id, "", json!({"stage": st})).await;
+        assert_eq!((code, body["code"].as_str()), (409, Some("not_in_pool")), "stage {st}: {body}");
+    }
+    let (_, s) = get_state(&app, "sub-1", id, "", None).await;
+    assert_eq!(s["offers"], json!([]));
+}
