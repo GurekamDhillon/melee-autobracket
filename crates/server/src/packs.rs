@@ -476,6 +476,12 @@ pub async fn grant(
     .bind(json)
     .execute(&mut *tx)
     .await?;
+    // A moment card's clip is rendered once it is given out (`crate::clips`).
+    for slot in all.iter().filter(|s| s.kind == CardKind::Moment) {
+        if let Ok(moment) = slot.card_ref.parse::<i64>() {
+            crate::clips::queue(&mut tx, moment, now).await?;
+        }
+    }
     let since = if all.iter().any(|c| c.rarity >= Rarity::Ultra) { 0 } else { since + 1 };
     sqlx::query(
         "INSERT INTO pack_pity (account_id, since_ultra) VALUES (?1, ?2)

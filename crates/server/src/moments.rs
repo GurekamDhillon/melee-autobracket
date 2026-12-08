@@ -332,12 +332,20 @@ pub async fn import_route(
     Ok(Json(json!({ "id": id, "svg_ready": true })))
 }
 
-/// Runs [`select`] after a move-stats tick; failures are logged.
+/// Runs [`select`], then [`crate::clips::sweep`], after a move-stats tick; failures are logged.
 pub async fn after_tick(state: &AppState) {
     match select(&state.db, now_unix()).await {
         Ok(0) => {}
         Ok(n) => tracing::info!(moments = n, "moment cards chosen"),
         Err(e) => tracing::warn!(error = %e, "choosing moment cards failed"),
+    }
+    // the moment cards' clip jobs
+    match crate::clips::sweep(state, now_unix()).await {
+        Ok(r) if r == crate::clips::SweepReport::default() => {}
+        Ok(r) => {
+            tracing::info!(queued = r.queued, windowed = r.windowed, no_replay = r.no_replay, "moment clips swept")
+        }
+        Err(e) => tracing::warn!(error = ?e, "sweeping moment clips failed"),
     }
 }
 

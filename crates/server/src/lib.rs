@@ -23,6 +23,7 @@ pub mod art;
 pub mod audit;
 pub mod auth;
 pub mod cards;
+pub mod clips;
 pub mod config;
 pub mod db;
 pub mod identity;
