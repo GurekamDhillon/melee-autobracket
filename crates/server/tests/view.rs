@@ -1095,7 +1095,7 @@ fn class_tokens(page: &str) -> Vec<String> {
 #[tokio::test]
 async fn every_page_assembles_and_uses_new_tokens() {
     let pages = autobracket_server::routes::assembled_pages();
-    assert_eq!(pages.len(), 20, "{:?}", pages.iter().map(|p| p.0).collect::<Vec<_>>());
+    assert_eq!(pages.len(), 21, "{:?}", pages.iter().map(|p| p.0).collect::<Vec<_>>());
     for (name, page) in &pages {
         assert!(!own_part(page).contains("{{"), "{name}: a placeholder is left");
         let tokens = class_tokens(page);

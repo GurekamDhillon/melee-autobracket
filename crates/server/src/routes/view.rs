@@ -173,6 +173,12 @@ const SOURCES: &[(&str, &str, &str, &str)] = &[
         include_str!("../../assets/pages/packs.html"),
         include_str!("../../assets/pages/packs.js"),
     ),
+    (
+        "card",
+        "Card",
+        include_str!("../../assets/pages/card.html"),
+        include_str!("../../assets/pages/card.js"),
+    ),
 ];
 
 /// The stream overlays' document (`/overlay/{account}/{kind}`, OBS browser sources): a
@@ -229,6 +235,8 @@ const OVERLAY_SOURCES: &[(&str, &str, &str, &str, bool)] = &[
 const LINK_CSS: &str = include_str!("../../assets/pages/link.css");
 /// The pack page's styles.
 const PACKS_CSS: &str = include_str!("../../assets/pages/packs.css");
+/// The card page's styles (`/cards/view/...`).
+const CARD_CSS: &str = include_str!("../../assets/pages/card.css");
 /// The account page's styles (`/account/`).
 const ACCOUNT_CSS: &str = include_str!("../../assets/pages/account.css");
 /// The organiser page's styles (`/admin/`).
@@ -244,6 +252,7 @@ const PAGE_CSS: &[(&str, &str)] =
         ("moonwalk", MOONWALK_CSS),
         ("link", LINK_CSS),
         ("packs", PACKS_CSS),
+        ("card", CARD_CSS),
         ("account", ACCOUNT_CSS),
         ("admin", ADMIN_CSS),
         ("ladder-set", LADDER_SET_CSS),
@@ -472,6 +481,19 @@ fn packs_csp(base: &str) -> String {
     base.replacen("script-src ", "script-src 'self' 'wasm-unsafe-eval' ", 1)
         .replacen(IMG_SRC, &format!("{IMG_SRC} 'self' blob:"), 1)
         .replacen("frame-ancestors 'none'", "frame-ancestors 'self'", 1)
+}
+
+/// The card page (`/cards/view/...`, [`crate::card_view`]): the pack opener's one-card viewer
+/// and a moment's clip, under [`card_csp`].
+pub(crate) fn card() -> Response {
+    page_with_csp("card", |p| card_csp(&p.csp))
+}
+
+/// The card page's policy: the pack page's ([`packs_csp`]: the viewer's modules, wasm, the face
+/// and atlas images), plus `media-src 'self'` for the clip (`/cards/clip/...`), which `default-src
+/// 'none'` would otherwise block without a visible error. Only this page plays media.
+fn card_csp(base: &str) -> String {
+    format!("{}; media-src 'self'", packs_csp(base))
 }
 
 /// The assembled page `name` (a key of [`SOURCES`]) with its headers.

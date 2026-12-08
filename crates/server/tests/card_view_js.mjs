@@ -1,6 +1,7 @@
 // The card page's 3D viewer, under Node: the pure pose maths in `card-pose.js` (drag, settle,
 // when to render), and the shared pieces the viewer takes from the pack opener's renderer
-// (`cardMaterial`, `cardGeometry` off the wasm card mesh, `loadWasm`/`loadDrawable`).
+// (`cardMaterial`, `cardGeometry` off the wasm card mesh, `loadWasm`/`loadDrawable`), and
+// `viewCard`'s refusal of a missing face under `requireFace`.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -51,4 +52,11 @@ check("open-pack exports loadDrawable", typeof open.loadDrawable, "function");
 check("open-pack still exports openPack", typeof open.openPack, "function");
 const view = await mod("b/card-view.js");
 check("card-view exports viewCard", typeof view.viewCard, "function");
+// requireFace: no face, or one that does not load, is an error (never the opener's procedural
+// stand-in card), before any GL or DOM work. Under Node an image URL never loads.
+const rejects = async (p) => { try { await p; return "resolved"; } catch (e) { return String(e.message); } };
+check("requireFace: no face", await rejects(view.viewCard(null, { face: null, rarity: "rare" }, { requireFace: true })), "card-view: the card has no face");
+check("requireFace: a face that does not load",
+  await rejects(view.viewCard(null, { face: "/cards/moment/17.png", rarity: "secret" }, { requireFace: true })),
+  "card-view: the card face did not load");
 console.log("card view js ok");

@@ -1,4 +1,5 @@
-//! One card's page: its canonical address ([`view_path`], [`parse_key`]) and its facts as JSON
+//! One card's page: its canonical address ([`view_path`], [`parse_key`]), the page itself
+//! (`GET /cards/view/...`, `routes::view::card`) and its facts as JSON
 //! (`GET /cards/api/view/{kind}/{account}/{season}[/{card_ref}]`). A card is one key of the
 //! collection: its kind, the player it is about (`card_account`), the season and `card_ref`. The
 //! answer is the same for everyone but two things: copies owned (`owned`, a holder's own count)
@@ -22,6 +23,26 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/cards/api/view/{kind}/{account}/{season}", get(view_route))
         .route("/cards/api/view/{kind}/{account}/{season}/{*card_ref}", get(view_route))
+        .route("/cards/view/{kind}/{account}/{season}", get(page_route))
+        .route("/cards/view/{kind}/{account}/{season}/{*card_ref}", get(page_route))
+}
+
+/// `GET /cards/view/{kind}/{account}/{season}[/{card_ref}]`: the card page
+/// ([`crate::routes::view::card`]), with the art pack's manifest when there is one. 404 for an
+/// address that is not a card key's canonical spelling ([`parse_key`]); whether the card exists
+/// is the page's API fetch's to find out. 404 without `[ladder]`.
+async fn page_route(
+    State(state): State<AppState>,
+    key: Result<Path<Key>, axum::extract::rejection::PathRejection>,
+) -> Response {
+    let ok = state.cfg.ladder.is_some()
+        && key.is_ok_and(|Path(k)| {
+            plain_id(&k.account) && plain_id(&k.season) && parse_key(&k.kind, &k.card_ref).is_some()
+        });
+    if !ok {
+        return no_card().into_response();
+    }
+    crate::art::with_art(&state, crate::routes::view::card()).await
 }
 
 /// `s` with every byte but the unreserved ones (RFC 3986) percent-encoded.
@@ -184,13 +205,14 @@ struct Key {
 /// 404 for any address but the card's canonical one, for a card that does not exist (a player
 /// without a rating that season, a move or whiff card nobody holds, a moment of another key or
 /// that no pack gave out and nobody holds) and for an anonymised player. `Vary: Cookie`, and
-/// `Cache-Control: no-store` when signed in.
+/// `Cache-Control: no-store` when signed in (or `no-cache` for a signed-out moment answer).
 async fn view_route(
     State(state): State<AppState>,
     key: Result<Path<Key>, axum::extract::rejection::PathRejection>,
     user: Result<WebUser, ApiError>,
 ) -> Response {
     let viewer = user.ok().map(|u| u.account_id);
+    let moment = key.as_ref().is_ok_and(|Path(k)| k.kind == "moment");
     let body = match key {
         Ok(Path(key)) => view(&state, key, viewer).await,
         Err(_) => Err(no_card()),
@@ -204,6 +226,10 @@ async fn view_route(
     h.insert(header::VARY, HeaderValue::from_static("Cookie"));
     if private {
         h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    } else if moment {
+        // A moment's source and clip follow the players' recap setting: revalidate every time,
+        // so a late opt-out is never answered from a cache.
+        h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     }
     res
 }

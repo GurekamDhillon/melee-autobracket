@@ -7,6 +7,9 @@
 //   v.dispose();
 //
 // card: one entry as openPack takes it ({ face: URL | drawable | null, rarity, foil, foilMask? }).
+// opts.requireFace: true makes viewCard throw when the card has no face or its face does not load,
+// instead of showing the opener's procedural stand-in card (the card page then shows its plain
+// picture, or none).
 // Drag turns the card (a full-width drag = half a turn; past ±90° its back shows). The light
 // stays fixed in the world, so the foil moves under the drag. Frames are drawn only while the
 // card moves (drag, then the settle and idle sway), never while the page or the card is out of
@@ -22,12 +25,15 @@ const CARD_HALF = [0.315, 0.44];   // the core's card mesh, half width/height (w
 const FOV = 35, MARGIN = 1.12;
 
 export async function viewCard(container, card, opts = {}) {
-  const o = { seed: 1, packStyle: 'nova', wasmUrl: undefined, yaw: 0, pitch: 0, background: null, ...opts };
+  const o = { seed: 1, packStyle: 'nova', wasmUrl: undefined, yaw: 0, pitch: 0, background: null, requireFace: false, ...opts };
   const style = resolveStyle(o.packStyle);
   const [c] = normalizeCards([card]);
-  const [{ glue, wasm }, face, mask] = await Promise.all([
-    loadWasm(o.wasmUrl), loadDrawable(c.face, 'card face'), loadDrawable(c.foilMask, 'card foil mask'),
-  ]);
+  if (o.requireFace && !c.face) throw new Error('card-view: the card has no face');
+  const wasmP = loadWasm(o.wasmUrl);
+  wasmP.catch(() => {});   // awaited below; never an unhandled rejection if the face fails first
+  const [face, mask] = await Promise.all([loadDrawable(c.face, 'card face'), loadDrawable(c.foilMask, 'card foil mask')]);
+  if (o.requireFace && !face) throw new Error('card-view: the card face did not load');
+  const { glue, wasm } = await wasmP;
 
   // The mesh is copied out of the core, so the bridge is only needed for this.
   const bridge = new glue.Bridge(o.seed >>> 0);
@@ -65,14 +71,15 @@ export async function viewCard(container, card, opts = {}) {
   mesh.frustumCulled = false;
   scene.add(mesh);
 
-  // reused every frame (no allocation while turning). XYZ: yaw about the card's own axis, then
-  // pitch about the world's, so dragging up always tips the top away, face or back.
+  // The matrix maths reuses these every frame (the pose itself is a small new object per step).
+  // XYZ: yaw about the card's own axis, then pitch about the world's, so dragging up always tips
+  // the top away, face or back.
   const euler = new THREE.Euler(0, 0, 0, 'XYZ'), quat = new THREE.Quaternion(), m4 = new THREE.Matrix4();
   const ORIGIN = new THREE.Vector3(), ONE = new THREE.Vector3(1, 1, 1);
   const still = !!globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
   let pose = { yaw: o.yaw, pitch: o.pitch, t: 0 };
   let free = true;          // settle after a drag (false while a setPose holds the card)
-  let dragging = false, last = null, onScreen = true, raf = 0, prev = 0, time = 0, disposed = false;
+  let dragging = false, pointer = null, last = null, onScreen = true, raf = 0, prev = 0, time = 0, disposed = false;
 
   function place() {
     euler.set(THREE.MathUtils.degToRad(-pose.pitch), THREE.MathUtils.degToRad(pose.yaw), 0);
@@ -115,22 +122,23 @@ export async function viewCard(container, card, opts = {}) {
     kick(true);
   }
 
+  // One pointer drags at a time: a second finger is ignored until the first lets go.
   const onDown = (e) => {
-    if (e.button !== 0 && e.pointerType === 'mouse') return;
-    dragging = true; free = true; last = [e.clientX, e.clientY];
+    if (dragging || (e.button !== 0 && e.pointerType === 'mouse')) return;
+    dragging = true; free = true; pointer = e.pointerId; last = [e.clientX, e.clientY];
     canvas.setPointerCapture?.(e.pointerId);
     canvas.style.cursor = 'grabbing';
     kick();
   };
   const onMove = (e) => {
-    if (!dragging) return;
+    if (!dragging || e.pointerId !== pointer) return;
     const p = dragPose(pose, e.clientX - last[0], e.clientY - last[1], canvas.clientWidth);
     pose = { ...p, t: 0 };
     last = [e.clientX, e.clientY];
   };
   const onUp = (e) => {
-    if (!dragging) return;
-    dragging = false; pose.t = 0;
+    if (!dragging || e.pointerId !== pointer) return;
+    dragging = false; pointer = null; pose.t = 0;
     canvas.releasePointerCapture?.(e.pointerId);
     canvas.style.cursor = 'grab';
     kick();
@@ -148,8 +156,28 @@ export async function viewCard(container, card, opts = {}) {
     : null;
   io?.observe(canvas);
 
-  renderer.compile(scene, camera);   // shader compile up front, not on the first turn
-  resize();
+  function teardown() {
+    if (disposed) return;
+    disposed = true;
+    if (raf) cancelAnimationFrame(raf);
+    ro.disconnect(); io?.disconnect();
+    document.removeEventListener('visibilitychange', onVisible);
+    canvas.removeEventListener('pointerdown', onDown);
+    canvas.removeEventListener('pointermove', onMove);
+    canvas.removeEventListener('pointerup', onUp);
+    canvas.removeEventListener('pointercancel', onUp);
+    geo.dispose(); mat.uniforms.uAtlas.value.dispose(); mat.dispose(); renderer.dispose();
+    renderer.forceContextLoss();   // give the GL context back now, not at GC
+    canvas.remove();
+  }
+
+  try {
+    renderer.compile(scene, camera);   // shader compile up front, not on the first turn
+    resize();
+  } catch (e) {
+    teardown();   // nothing left listening or holding the GL context
+    throw e;
+  }
 
   return {
     canvas,
@@ -159,19 +187,6 @@ export async function viewCard(container, card, opts = {}) {
       free = false;
       kick(true);
     },
-    dispose() {
-      if (disposed) return;
-      disposed = true;
-      if (raf) cancelAnimationFrame(raf);
-      ro.disconnect(); io?.disconnect();
-      document.removeEventListener('visibilitychange', onVisible);
-      canvas.removeEventListener('pointerdown', onDown);
-      canvas.removeEventListener('pointermove', onMove);
-      canvas.removeEventListener('pointerup', onUp);
-      canvas.removeEventListener('pointercancel', onUp);
-      geo.dispose(); mat.uniforms.uAtlas.value.dispose(); mat.dispose(); renderer.dispose();
-      renderer.forceContextLoss();   // give the GL context back now, not at GC
-      canvas.remove();
-    },
+    dispose: teardown,
   };
 }

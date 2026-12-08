@@ -9,6 +9,9 @@ use autobracket_server::testkit::{TestApp, TestWeb};
 use serde_json::{json, Value};
 use sqlx::SqlitePool;
 
+#[path = "common/copy_rule.rs"]
+mod copy_rule;
+
 async fn app() -> TestApp {
     TestApp::spawn_identity(|cfg| {
         cfg.ladder = Some(LadderConfig { members_only: false, ..LadderConfig::default() });
@@ -424,4 +427,144 @@ async fn collection_and_open_carry_the_view_address() {
         let api = v.replacen("/cards/view/", "/cards/api/view/", 1);
         assert_eq!(get(&app, &api).await.status(), 200, "{api}");
     }
+}
+
+/// [RF 2] A signed-out answer for a moment card is revalidated every time (`no-cache`), so a late
+/// opt-out reaches an outsider at once; other kinds keep their plain answer.
+#[tokio::test]
+async fn a_signed_out_moment_answer_is_never_served_stale() {
+    let app = app().await;
+    let db = &app.state.db;
+    seed(db).await;
+    hold(db, 3, "move", 1, "fox/shine", 1, "rare", false).await;
+    let res = get(&app, &format!("/cards/api/view/moment/1/1/{MOMENT}")).await;
+    assert_eq!(res.status(), 200);
+    assert_eq!(hdr(&res, "cache-control"), "no-cache");
+    assert_eq!(hdr(&res, "vary"), "Cookie");
+    let res = get(&app, "/cards/api/view/move/1/1/fox/shine").await;
+    assert_eq!(hdr(&res, "cache-control"), "");
+    // Signed in stays no-store.
+    let me = app.web(&TestWeb::player("s3"));
+    assert_eq!(hdr(&me.get(&format!("/cards/api/view/moment/1/1/{MOMENT}")).await, "cache-control"), "no-store");
+}
+
+/// A pack's opening answer carries each card's page address too.
+#[tokio::test]
+async fn an_opened_pack_carries_the_view_address() {
+    let app = app().await;
+    let db = &app.state.db;
+    seed(db).await;
+    let contents = json!([
+        {"account": 1, "season": 1, "rarity": "secret", "foil": true},
+        {"account": 2, "season": 1, "rarity": "rare", "foil": false, "kind": "move", "card_ref": "fox/shine/fx"},
+        {"account": 1, "season": 1, "rarity": "secret", "foil": false, "kind": "moment", "card_ref": MOMENT.to_string()},
+    ]);
+    sqlx::query(
+        "INSERT INTO pack_grants (id, account_id, kind, source_id, granted_at, contents_json)
+         VALUES (5, 3, 'collection', 1, 1, ?)",
+    )
+    .bind(contents.to_string())
+    .execute(db)
+    .await
+    .unwrap();
+    let me = app.web(&TestWeb::player("s3"));
+    let res = me.request(reqwest::Method::POST, "/ladder/api/packs/5/open", &[]).send().await.unwrap();
+    assert_eq!(res.status(), 200);
+    let opened: Value = res.json().await.unwrap();
+    let views: Vec<&Value> = opened["cards"].as_array().unwrap().iter().map(|c| &c["view"]).collect();
+    assert_eq!(
+        views,
+        [
+            &json!(view_path(CardKind::Player, 1, 1, "")),
+            &json!(view_path(CardKind::Move, 2, 1, "fox/shine/fx")),
+            &json!(view_path(CardKind::Moment, 1, 1, &MOMENT.to_string())),
+        ]
+    );
+}
+
+// ---- the page --------------------------------------------------------------------------------
+
+/// The assembled card page (`/cards/view/...`), as `assembled_pages` has it.
+fn card_page() -> String {
+    autobracket_server::routes::assembled_pages().into_iter().find(|p| p.0 == "card").expect("a card page").1
+}
+
+const CARD_JS: &str = include_str!("../assets/pages/card.js");
+
+/// [RF 3] The card page: served for any well-formed key under the pack opener's policy plus
+/// `media-src 'self'` (the clip), 404 for a malformed one; no other page may play media.
+#[tokio::test]
+async fn the_card_page_is_served_with_its_policy() {
+    let app = app().await;
+    for path in [
+        "/cards/view/moment/3/2/17",
+        "/cards/view/player/3/2",
+        "/cards/view/move/3/2/fox/shine/fx",
+        "/cards/view/whiff/3/2/any/laser",
+    ] {
+        let res = get(&app, path).await;
+        assert_eq!(res.status(), 200, "{path}");
+        assert!(hdr(&res, "content-type").starts_with("text/html"), "{path}");
+        let csp = hdr(&res, "content-security-policy").to_owned();
+        for want in [
+            "media-src 'self'",
+            "script-src 'self' 'wasm-unsafe-eval'",
+            "img-src data: https://cdn.discordapp.com 'self' blob:",
+            "connect-src 'self'",
+        ] {
+            assert!(csp.contains(want), "{path}: {want} in {csp}");
+        }
+        assert!(res.text().await.unwrap().contains("id=\"cv-stage\""), "{path}");
+    }
+    for bad in [
+        "/cards/view/move/3/2/fox/%2E%2E/x",
+        "/cards/view/move/3/2/fox/shine/fx/x",
+        "/cards/view/moment/3/2/017",
+        "/cards/view/moment/3/2",
+        "/cards/view/player/3/2/x",
+        "/cards/view/bogus/3/2",
+        "/cards/view/player/03/2",
+        "/cards/view/player/x/2",
+    ] {
+        assert_eq!(get(&app, bad).await.status(), 404, "{bad}");
+    }
+    for other in ["/players", "/packs", "/ladder"] {
+        let res = get(&app, other).await;
+        assert_eq!(res.status(), 200, "{other}");
+        assert!(!hdr(&res, "content-security-policy").contains("media-src"), "{other}");
+    }
+    // Off without the ladder.
+    let off = TestApp::spawn(|_| {}).await;
+    assert_eq!(get(&off, "/cards/view/player/3/2").await.status(), 404);
+}
+
+/// The card page is labels and numbers: no prose, the clip's two states, the empty
+/// "what it means" slot, and a clip that plays muted, inline, by itself.
+#[tokio::test]
+async fn the_card_page_carries_no_prose() {
+    let page = card_page();
+    assert_eq!(copy_rule::prose_in(&page), Vec::<String>::new());
+    let app = app().await;
+    let served = get(&app, "/cards/view/moment/1/1/17").await.text().await.unwrap();
+    assert_eq!(copy_rule::prose_in(&served), Vec::<String>::new());
+    for needle in ["Unmute", "Clip coming", "id=\"cv-means\"", "id=\"cv-stage\"", "/cards/api/view", "/pack/b/card-view.js"] {
+        assert!(page.contains(needle), "{needle}");
+    }
+    for needle in ["muted", "playsinline", "autoplay", "loop", "requireFace: true", ".muted = false"] {
+        assert!(CARD_JS.contains(needle), "{needle}");
+    }
+}
+
+#[test]
+fn the_means_lines_are_empty_stubs() {
+    assert!(CARD_JS.contains("const MEANS = {player: \"\", move: \"\", whiff: \"\", moment: \"\"};"));
+}
+
+/// The page names a fighter by the catalog's key (`falcon`): its table lists the catalog's keys
+/// in the catalog's order (the external character ids `AB.charName` takes).
+#[test]
+fn the_card_page_knows_the_catalog_fighters() {
+    let line = CARD_JS.lines().find(|l| l.contains("const FIGHTERS = [")).expect("a fighter table");
+    let want: Vec<String> = autobracket_server::movecards::CHARACTERS.iter().map(|c| format!("\"{c}\"")).collect();
+    assert!(line.contains(&want.join(", ")), "{line}");
 }
