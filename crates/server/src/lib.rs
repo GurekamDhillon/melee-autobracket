@@ -32,6 +32,8 @@ pub mod ladder;
 pub mod lifecycle;
 pub mod link;
 pub mod live;
+pub mod live_demo;
+pub mod live_stats;
 pub mod logging;
 pub mod models;
 pub mod moments;
@@ -114,6 +116,14 @@ pub async fn build_app(cfg: Config, resim: Arc<dyn Resim>) -> anyhow::Result<(Ro
         Some(identity) => zitadel::ZitadelApi::from_config(identity)?.map(Arc::new),
         None => None,
     };
+    // The win% weights: the recap worker's, and the live stats'. Never served to pages.
+    let win_model = cfg.recaps.model_path.as_deref().and_then(|path| {
+        winprob::WinProb::load(path)
+            .map(Arc::new)
+            .map_err(|e| tracing::warn!(error = %logging::detail(&e), "win% model did not load"))
+            .ok()
+    });
+    let live_stats = Arc::new(live_stats::LiveStats::new(win_model, models.analysis().clone()));
     let state = AppState {
         cfg: Arc::new(cfg),
         db,
@@ -130,6 +140,7 @@ pub async fn build_app(cfg: Config, resim: Arc<dyn Resim>) -> anyhow::Result<(Ro
         trusted,
         jwks: Arc::new(jwks::Jwks::new().context("building the JWKS client")?),
         models: Arc::new(models),
+        live_stats,
     };
 
     if state.cfg.worker_enabled {
@@ -146,18 +157,15 @@ pub async fn build_app(cfg: Config, resim: Arc<dyn Resim>) -> anyhow::Result<(Ro
         state.tasks.add(worker.abort_handle());
     }
     ladder::start(&state);
+    live_stats::start(&state);
+    live_demo::start(&state);
     let st = state.clone();
     let series = tokio::spawn(series::run(st));
     state.tasks.add(series.abort_handle());
     packs::start(&state);
     moves::start(&state);
     if state.cfg.ladder.is_some() {
-        let model = state.cfg.recaps.model_path.as_deref().and_then(|path| {
-            winprob::WinProb::load(path)
-                .map(Arc::new)
-                .map_err(|e| tracing::warn!(error = %logging::detail(&e), "win% model did not load"))
-                .ok()
-        });
+        let model = state.live_stats.win_model();
         let st = state.clone();
         let win = tokio::spawn(recap::worker::run(st, model));
         state.tasks.add(win.abort_handle());

@@ -83,6 +83,11 @@ pub struct Config {
     /// bracket page's live view. Display only. On by default.
     #[serde(default = "default_true")]
     pub live_relay: bool,
+    /// Staging only (needs `allow_test_data`): replays the stored games of finished ladder sets
+    /// into the live relay at real speed, on a loop, under [`crate::live_stats::DEMO_EVENT`], so
+    /// the stream page has a game to show. Display only, and marked as a replay.
+    #[serde(default)]
+    pub live_demo: bool,
     /// Web sign-in through Zitadel and oauth2-proxy (`/account/`, `/admin/`, the Zitadel
     /// hooks). Absent: those routes are 404.
     #[serde(default)]
@@ -442,6 +447,7 @@ impl Config {
             allow_direct_connect: false,
             stream_url: None,
             live_relay: true,
+            live_demo: false,
             identity: None,
             site: SiteConfig::default(),
             ladder: None,
@@ -462,6 +468,9 @@ impl Config {
         cfg.validate()?;
         // A loopback bind behind a reverse proxy is still public. Checked for a config file
         // only: the test app and the demo run behind a stand-in proxy on purpose.
+        if cfg.live_demo && !cfg.allow_test_data {
+            bail!("live_demo needs allow_test_data (it is for a staging server)");
+        }
         if cfg.models.serve_unapproved_locally && !cfg.trusted_proxies.is_empty() {
             bail!("models.serve_unapproved_locally cannot be used with trusted_proxies (a reverse proxy makes the server public)");
         }

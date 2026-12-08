@@ -87,6 +87,12 @@ impl WinProb {
         self.id.clone()
     }
 
+    /// P(lower port wins) on one frame (the live relay's line); `None` when not finite.
+    pub fn eval(&self, f: &FrameState) -> Option<f32> {
+        let (_, p) = self.model.eval_frame(&raw(f));
+        p.is_finite().then_some(p)
+    }
+
     /// P(lower port wins) at every `every`-th frame plus the last one. `None` for games under
     /// [`MIN_FRAMES`] or when any sampled probability is not finite.
     pub fn series(&self, frames: &[FrameState], every: usize) -> Option<Series> {

@@ -5,6 +5,7 @@
 //! Ports in all public types are 1-based (the file stores 0-based indices).
 
 mod events;
+pub mod live;
 mod metadata;
 mod raw;
 #[cfg(feature = "testkit")]

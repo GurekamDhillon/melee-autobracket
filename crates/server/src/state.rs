@@ -43,6 +43,8 @@ pub struct AppState {
     pub jwks: Arc<Jwks>,
     /// The site models loaded at start-up.
     pub models: Arc<crate::models::ModelStore>,
+    /// The live relay's model stats (display only).
+    pub live_stats: Arc<crate::live_stats::LiveStats>,
 }
 
 /// Abort handles of spawned background tasks, so an embedder (e.g. a test) can stop them.
