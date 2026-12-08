@@ -12,7 +12,7 @@ import { CARD_VERT, CARD_FRAG, BURST_VERT, BURST_FRAG } from './shaders/card.gls
 
 const MESH = { wrapper: 0, cup: 1, card: 2 };
 const LIGHT_DIR = new THREE.Vector3(-0.4, 0.8, 0.6).normalize();
-const MAX_CARDS = 14, INSTANCE_FLOATS = 20;
+export const MAX_CARDS = 14, INSTANCE_FLOATS = 20;
 // FrameUniforms float offsets
 const U = { packModel: 16, tiltBurst: 40, misc: 44 };
 const BURST_COLOR = [null, [0.35, 0.65, 1.0], [0.8, 0.45, 1.0], [1.0, 0.78, 0.35]];
@@ -46,6 +46,41 @@ function meshGeometry(views, mesh) {
   g.setAttribute('attrs', views.attribute(Float32Array, mesh, 3, 4));
   g.setIndex(views.attribute(Uint32Array, mesh, 4, 1));
   return g;
+}
+
+// The core's card mesh (MESH.card) as an instanced geometry, without the per-instance
+// attributes (see cardInstances). With `views`, the attributes are zero-copy views kept fresh
+// across memory growth (the opener); without, they are copies, so the bridge can be freed.
+export function cardGeometry(bridge, memory, views = null) {
+  const g = new THREE.InstancedBufferGeometry();
+  const attr = (T, a, n) => views ? views.attribute(T, MESH.card, a, n)
+    : new THREE.BufferAttribute(new T(memory.buffer, bridge.mesh_ptr(MESH.card, a), bridge.mesh_len(MESH.card, a)).slice(), n);
+  g.setAttribute('position', attr(Float32Array, 0, 3));
+  g.setAttribute('normal', attr(Float32Array, 1, 3));
+  g.setAttribute('ruv', attr(Float32Array, 2, 2));
+  g.setIndex(attr(Uint32Array, 4, 1));
+  return g;
+}
+
+// Per-instance attributes off a CardInstance array (INSTANCE_FLOATS each: model matrix columns
+// iM0..iM3, then iInfo = atlas slot, rarity, opacity, flash).
+export function cardInstances(geometry, inst) {
+  ['iM0', 'iM1', 'iM2', 'iM3', 'iInfo'].forEach((k, i) => geometry.setAttribute(k, new THREE.InterleavedBufferAttribute(inst, 4, i * 4)));
+  return geometry;
+}
+
+// The cards' shader material over a card atlas (cardAtlas()); foil: per atlas slot, true = holo
+// foil on. The light is fixed in world space. Disposing the material leaves the atlas texture
+// (uniforms.uAtlas.value) to the caller.
+export function cardMaterial(atlas, foil = []) {
+  const on = new Float32Array(MAX_CARDS);
+  (foil || []).forEach((f, i) => { if (i < MAX_CARDS) on[i] = f ? 1 : 0; });
+  return new THREE.ShaderMaterial({
+    vertexShader: CARD_VERT, fragmentShader: CARD_FRAG, side: THREE.DoubleSide,
+    defines: { COLS: atlas.cols.toFixed(1), ROWS: atlas.rows.toFixed(1), BACK: '14.0' },
+    uniforms: { uAtlas: { value: atlasTexture(atlas) }, uLightDir: { value: LIGHT_DIR.clone() }, uTime: { value: 0 }, uFoil: { value: Array.from(on) },
+      uGlint: { value: 0 }, uTopSlot: { value: -1 } },
+  });
 }
 
 function artTexture(art) {
@@ -145,23 +180,13 @@ function build(renderer, canvas, bridge, memory, art, opts) {
   scene.add(lines, points);   // world space, like the wrapper
 
   // cards: the core's mesh + per-instance (model, info) read in place from wasm memory
-  const atlasTex = atlasTexture(opts.atlas);
-  const foil = new Float32Array(MAX_CARDS);
-  (opts.foil || []).forEach((f, i) => { if (i < MAX_CARDS) foil[i] = f ? 1 : 0; });
-  const cardMat = new THREE.ShaderMaterial({
-    vertexShader: CARD_VERT, fragmentShader: CARD_FRAG, side: THREE.DoubleSide,
-    defines: { COLS: opts.atlas.cols.toFixed(1), ROWS: opts.atlas.rows.toFixed(1), BACK: '14.0' },
-    uniforms: { uAtlas: { value: atlasTex }, uLightDir: { value: LIGHT_DIR.clone() }, uTime: { value: 0 }, uFoil: { value: Array.from(foil) },
-      uGlint: { value: 0 }, uTopSlot: { value: -1 } },
-  });
-  const cardSrc = meshGeometry(views, MESH.card);
-  const cGeo = new THREE.InstancedBufferGeometry();
-  for (const k of ['position', 'normal', 'ruv']) cGeo.setAttribute(k, cardSrc.getAttribute(k));
-  cGeo.setIndex(cardSrc.getIndex());
+  const cardMat = cardMaterial(opts.atlas, opts.foil);
+  const atlasTex = cardMat.uniforms.uAtlas.value;
+  const cGeo = cardGeometry(bridge, memory, views);
   const instView = () => new Float32Array(memory.buffer, bridge.cards_ptr(), MAX_CARDS * INSTANCE_FLOATS);
   const inst = views.bind(new THREE.InstancedInterleavedBuffer(instView(), INSTANCE_FLOATS), instView);
   inst.setUsage(THREE.DynamicDrawUsage);
-  ['iM0', 'iM1', 'iM2', 'iM3', 'iInfo'].forEach((k, i) => cGeo.setAttribute(k, new THREE.InterleavedBufferAttribute(inst, 4, i * 4)));
+  cardInstances(cGeo, inst);
   cGeo.instanceCount = bridge.cards_len();
   const cards = new THREE.Mesh(cGeo, cardMat);
   cards.frustumCulled = false;
@@ -259,7 +284,7 @@ function build(renderer, canvas, bridge, memory, art, opts) {
     composer.render();
   }
   function dispose() {
-    for (const g of [wGeo, cup.geometry, lineGeo, ptGeo, cardSrc, cGeo, burst.geometry]) g.dispose();
+    for (const g of [wGeo, cup.geometry, lineGeo, ptGeo, cGeo, burst.geometry]) g.dispose();
     wrapMat.dispose(); cupMat.dispose(); stripMat.dispose(); cardMat.dispose(); burstMat.dispose(); beamMat.dispose(); beams.geometry.dispose(); atlasTex.dispose(); tex.dispose(); composer.dispose(); renderer.dispose();
     renderer.forceContextLoss();   // give the GL context back now, not at GC
   }

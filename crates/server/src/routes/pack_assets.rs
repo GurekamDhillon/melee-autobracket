@@ -12,6 +12,8 @@ use sha2::{Digest, Sha256};
 
 /// Every file, by its path under `/pack/`.
 const FILES: &[(&str, &[u8])] = &[
+    ("b/card-pose.js", include_bytes!("../../assets/pack/b/card-pose.js")),
+    ("b/card-view.js", include_bytes!("../../assets/pack/b/card-view.js")),
     ("b/open-pack.js", include_bytes!("../../assets/pack/b/open-pack.js")),
     ("b/pkg/pack_bridge.js", include_bytes!("../../assets/pack/b/pkg/pack_bridge.js")),
     ("b/pkg/pack_bridge_bg.wasm", include_bytes!("../../assets/pack/b/pkg/pack_bridge_bg.wasm")),
@@ -94,5 +96,15 @@ mod tests {
             assert!(FILES.iter().any(|(n, _)| *n == want), "{want}");
         }
         assert_eq!(content_type("vendor/three/LICENSE"), None, "served: scripts and the wasm only");
+    }
+
+    #[tokio::test]
+    async fn the_card_viewer_modules_are_served() {
+        for path in ["b/card-view.js", "b/card-pose.js"] {
+            let res = file(Path(path.to_string()), HeaderMap::new()).await;
+            assert_eq!(res.status(), StatusCode::OK, "{path}");
+            let kind = res.headers()[header::CONTENT_TYPE].to_str().unwrap();
+            assert!(kind.starts_with("text/javascript"), "{path}: {kind}");
+        }
     }
 }

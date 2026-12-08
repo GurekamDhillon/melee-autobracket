@@ -184,3 +184,5 @@ export async function openPack(container, cards = [], options = {}) {
 }
 
 export { openPack as open_pack };
+// Shared with the card page's one-card viewer (card-view.js).
+export { loadWasm, loadDrawable };

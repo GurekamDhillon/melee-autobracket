@@ -22,3 +22,11 @@ Local change (not yet upstream): `b/shaders/card.glsl.js`'s burst and reveal bea
 drivers kept the rays at full strength to the plane's square edge), and the burst fades out before
 its plane's edge, so the rare's flash is round, never clipped square. Carry it over, or upstream it.
 The peel is untouched (it lives in the engine's wasm core).
+
+Local addition (not yet upstream): the card page's one-card viewer. `b/card-view.js`
+(`viewCard`: one card in the opener's card material over the core's card mesh, turned by drag) and
+`b/card-pose.js` (its pose maths, no imports) are new files. To share the opener's pieces,
+`b/renderer.js` exports `cardMaterial`, `cardGeometry` and `cardInstances` (factored out of
+`build`, which calls them; the opener draws as before) and `b/open-pack.js` exports `loadWasm` and
+`loadDrawable`. Carry these over, or upstream them, when updating from the engine;
+`tests/card_view_js.rs` checks them.
