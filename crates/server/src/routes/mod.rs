@@ -75,6 +75,8 @@ pub fn router() -> Router<AppState> {
         )
         .route("/v1/admin/invites", post(admin::create_invite))
         .route("/v1/live", get(live::list))
+        .route("/v1/live/stats", get(live::stats_list))
+        .route("/v1/live/{event}/{set}/stats", get(live::stats))
         .route("/v1/live/{event}/{set}", get(live::watch))
         .route("/live/{event}/{set}", get(view::live))
         .route("/v1/sets/{event}/{set}/games/{n}/live", get(live::ingest))

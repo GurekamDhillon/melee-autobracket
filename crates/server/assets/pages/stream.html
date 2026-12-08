@@ -1,35 +1,115 @@
 <p class="notice error" id="status" role="status" hidden></p>
-<main id="main" class="ld stream">
-  <div class="ld-head">
+<main id="main" class="ld sd">
+  <div class="ld-head sd-head">
     <div class="ld-title">
       <div class="t-label" id="ld-where">Stream</div>
       <div class="ld-name"><span class="ld-num ld-big" id="air">Off air</span></div>
     </div>
     <dl class="ld-stats" id="ld-stats"></dl>
   </div>
-  <div class="ld-stage">
-    <section class="ld-panel ld-frame-panel" aria-label="Stream">
-      <div class="ld-frame">
+
+  <div class="sd-top">
+    <section class="sd-screen" aria-label="Stream">
+      <div class="sd-frame">
         <iframe id="player" class="ld-player" title="Stream" allow="autoplay; fullscreen" referrerpolicy="no-referrer" hidden></iframe>
         <div class="ld-cover" id="cover" hidden><span class="t-label">Connecting</span></div>
-        <div class="ld-offair" id="offair">
-          <svg class="ld-offair-mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false"><use href="#i-mark"/></svg>
-          <span class="ld-num ld-offair-word">Off air</span>
-          <span class="t-label" id="no-stream" hidden></span>
-          <button type="button" class="btn" id="try" hidden>Load ▸</button>
+        <div class="sd-offair" id="offair">
+          <div class="sd-offair-stripes" aria-hidden="true"></div>
+          <div class="sd-offair-cut" aria-hidden="true"></div>
+          <div class="sd-offair-tag"><span><i>melee<b>.</b>rs</i></span></div>
+          <div class="sd-offair-word"><span class="ld-num">Off air</span></div>
+          <div class="sd-offair-foot">
+            <span class="t-label" id="no-stream" hidden></span>
+            <span class="sd-clock num" id="clock" aria-hidden="true"></span>
+            <button type="button" class="btn" id="try" hidden>Load ▸</button>
+          </div>
         </div>
       </div>
-      <div class="ld-actions"><a id="open-link" class="btn" rel="noopener" target="_blank" hidden>Open ▸</a><a class="btn" id="bracket-link" hidden>Bracket ▸</a></div>
+      <div class="sd-under">
+        <div class="sd-src" id="sources" role="group" aria-label="Source" hidden></div>
+        <div class="sd-actions"><a id="open-link" class="btn" rel="noopener" target="_blank" hidden>Open ▸</a><a class="btn" id="bracket-link" hidden>Bracket ▸</a></div>
+      </div>
     </section>
-    <aside class="ld-side" aria-label="Sets">
-      <div class="ld-box">
-        <div class="t-label">Now playing</div>
-        <table class="ld-table"><tbody id="now"></tbody></table>
-      </div>
-      <div class="ld-box">
-        <div class="t-label">Up next</div>
-        <table class="ld-table"><tbody id="queue"></tbody></table>
-      </div>
+
+    <aside class="sd-rail" aria-label="Sets">
+      <section class="sd-box">
+        <div class="sd-box-head"><span class="t-label">Now playing</span><span class="sd-count num" id="now-n">0</span></div>
+        <ol class="sd-now" id="now"></ol>
+      </section>
+      <section class="sd-box" id="swings-box">
+        <div class="sd-box-head"><span class="t-label">Swings</span><span class="sd-count num" id="swings-n">0</span></div>
+        <ol class="sd-swings" id="swings"></ol>
+      </section>
+      <section class="sd-box">
+        <div class="sd-box-head"><span class="t-label">Up next</span><span class="sd-count num" id="next-n">0</span></div>
+        <ol class="sd-next" id="queue"></ol>
+      </section>
     </aside>
   </div>
+
+  <section class="sd-desk" id="desk" aria-label="Live model stats">
+    <div class="sd-desk-top">
+      <div class="sd-desk-tag" id="desk-tag"><span><i><b class="lv-dot"></b><span id="desk-where">Live</span></i></span></div>
+      <span class="sd-chip" id="desk-replay" hidden>Replay</span>
+      <span class="sd-chip sd-chip-q" id="desk-ended" hidden>Ended</span>
+      <span class="sd-desk-clock num" id="desk-clock"></span>
+      <a class="btn btn-accent sd-desk-go" id="desk-go" hidden>Set ▸</a>
+    </div>
+
+    <div class="sd-board">
+      <div class="sd-side sd-a" id="side-a">
+        <a class="sd-plate" id="name-a"><i>–</i></a>
+        <div class="sd-side-row"><span class="sd-stocks" id="stocks-a"></span><span class="sd-pct ld-num" id="pct-a">–</span></div>
+      </div>
+      <div class="sd-mid">
+        <div class="sd-games ld-num" id="games"><b id="wins-a">0</b><span id="game-no">G1</span><b id="wins-b">0</b></div>
+      </div>
+      <div class="sd-side sd-b" id="side-b">
+        <a class="sd-plate" id="name-b"><i>–</i></a>
+        <div class="sd-side-row"><span class="sd-pct ld-num" id="pct-b">–</span><span class="sd-stocks" id="stocks-b"></span></div>
+      </div>
+    </div>
+
+    <div class="sd-desk-body">
+      <div class="sd-winbox">
+        <div class="sd-bar-row">
+          <span class="sd-bar-n ld-num" id="win-a">–</span>
+          <div class="sd-bar" id="win-bar" role="img" aria-label="Win %"><span class="sd-bar-a" id="bar-a"></span><span class="sd-bar-b" id="bar-b"></span><span class="sd-bar-mid" aria-hidden="true"></span></div>
+          <span class="sd-bar-n ld-num" id="win-b">–</span>
+        </div>
+        <div class="sd-chart-wrap">
+          <div class="sd-chart-label"><span class="t-label">Win %</span><span class="t-label sd-chart-from" id="win-from" hidden></span><span class="t-label sd-id" id="win-model"></span></div>
+          <svg class="sd-chart" id="chart" viewBox="0 0 800 180" preserveAspectRatio="none" role="img" aria-label="Win % line"></svg>
+          <div class="sd-chart-axis num" id="chart-axis"></div>
+          <div class="sd-pop" id="pop" hidden>
+            <span class="sd-pop-delta ld-num" id="pop-delta"></span>
+            <span class="sd-pop-who" id="pop-who"></span>
+            <span class="t-label" id="pop-kind"></span>
+            <span class="sd-pop-move num" id="pop-move"></span>
+          </div>
+          <div class="sd-off" id="win-off" hidden><span class="t-label">Win % off</span></div>
+        </div>
+      </div>
+
+      <div class="sd-models">
+        <div class="sd-model" id="danger-box">
+          <div class="sd-model-head"><span class="t-label">Danger</span><span class="t-label sd-id" id="danger-model"></span></div>
+          <div class="sd-meter" id="danger-a"><span class="sd-meter-who"></span><span class="sd-meter-bar"><i></i></span><span class="sd-meter-n ld-num">–</span></div>
+          <div class="sd-meter sd-meter-b" id="danger-b"><span class="sd-meter-who"></span><span class="sd-meter-bar"><i></i></span><span class="sd-meter-n ld-num">–</span></div>
+          <svg class="sd-dspark" id="danger-spark" viewBox="0 0 300 40" preserveAspectRatio="none" aria-hidden="true"></svg>
+          <div class="sd-off" id="danger-off" hidden><span class="t-label">Danger off</span></div>
+        </div>
+        <div class="sd-model" id="punish-box">
+          <div class="sd-model-head"><span class="t-label">Openings</span><span class="t-label sd-id" id="punish-model"></span></div>
+          <table class="sd-punish">
+            <thead><tr><th></th><th class="r">N</th><th class="r">Dmg</th><th class="r">Exp</th><th class="r">±</th></tr></thead>
+            <tbody id="punish-rows"></tbody>
+          </table>
+          <ol class="sd-last" id="punish-last"></ol>
+          <div class="sd-off" id="punish-off" hidden><span class="t-label">Openings off</span></div>
+        </div>
+      </div>
+    </div>
+    <div class="sd-idle" id="desk-idle"><span class="ld-num">No live game</span></div>
+  </section>
 </main>

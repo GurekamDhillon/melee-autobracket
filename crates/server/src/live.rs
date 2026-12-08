@@ -264,6 +264,18 @@ impl LiveSet {
         Ingest::Ok
     }
 
+    /// The server's own reader ([`crate::live_stats`]): the game's head and recent messages and
+    /// the channel of everything after, like [`LiveSet::watch`] but taking no viewer's place.
+    pub fn tap(&self) -> (Vec<Arc<str>>, broadcast::Receiver<Arc<str>>) {
+        let inner = self.lock();
+        let backlog = inner
+            .game
+            .as_ref()
+            .map(|g| g.head.iter().chain(g.recent.iter()).cloned().collect())
+            .unwrap_or_default();
+        (backlog, self.tx.subscribe())
+    }
+
     /// A viewer joins: what to send first (the game's head and its recent messages), and the
     /// channel of everything after, subscribed under the same lock so nothing falls between.
     /// `None` when the set already has [`MAX_VIEWERS_PER_SET`] viewers, or `ip` (the client's

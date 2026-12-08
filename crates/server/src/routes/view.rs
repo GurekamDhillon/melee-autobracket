@@ -246,6 +246,8 @@ const ADMIN_CSS: &str = include_str!("../../assets/pages/admin.css");
 /// `<style>` block (so its hash pins both).
 /// The set page's procedure panel (ladder-procedure.js).
 const LADDER_SET_CSS: &str = include_str!("../../assets/pages/ladder-procedure.css");
+/// The stream page's broadcast desk.
+const STREAM_CSS: &str = include_str!("../../assets/pages/stream.css");
 const PAGE_CSS: &[(&str, &str)] =
     &[
         ("recap", RECAP_CSS),
@@ -256,6 +258,7 @@ const PAGE_CSS: &[(&str, &str)] =
         ("account", ACCOUNT_CSS),
         ("admin", ADMIN_CSS),
         ("ladder-set", LADDER_SET_CSS),
+        ("stream", STREAM_CSS),
     ];
 
 /// A finished page and the policy that pins its inline blocks.
@@ -667,10 +670,12 @@ pub async fn event(State(state): State<AppState>, uri: Uri) -> Result<Response, 
 /// `frame-src <origin>`, so the page may frame that origin and nothing else; without one it is
 /// as locked down as every other page.
 pub async fn stream(State(state): State<AppState>) -> Response {
-    match state.cfg.stream_origin() {
+    // With an art pack, its manifest: the live sets' stock icons.
+    let res = match state.cfg.stream_origin() {
         Some(origin) => page_with_csp("stream", |p| p.csp_with(&format!("frame-src {origin}"))),
         None => page("stream"),
-    }
+    };
+    crate::art::with_art(&state, res).await
 }
 
 /// `GET /live/{event}/{set}`: the live view of a set's current game (the page reads the ids

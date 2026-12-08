@@ -162,7 +162,33 @@ pub async fn list(State(state): State<AppState>, Query(q): Query<ListQuery>) -> 
     }
     let mut out = state.live.list(q.event);
     if q.event.is_none() {
-        out.retain(|i| i.event_id != crate::ladder::relay::LADDER_EVENT);
+        out.retain(|i| i.event_id != crate::ladder::relay::LADDER_EVENT && i.event_id != crate::live_stats::DEMO_EVENT);
     }
     Json(out)
+}
+
+/// How long a browser may keep a stats answer: the page asks every second.
+const STATS_CACHE: &str = "public, max-age=1";
+
+/// `GET /v1/live/stats`: every set on the relay that the server reads, as one line each: the
+/// game, both players' character, stocks and percent, and the win% now (public; no names).
+pub async fn stats_list(State(state): State<AppState>) -> Response {
+    let lines = if state.cfg.live_relay { state.live_stats.lines() } else { Vec::new() };
+    ([(axum::http::header::CACHE_CONTROL, STATS_CACHE)], Json(lines)).into_response()
+}
+
+/// `GET /v1/live/{event}/{set}/stats`: one set's live model stats: the win% line and its
+/// swings, danger now and over the last minute, and the openings with their expected damage
+/// (each `null` without its model). 404 when the server is not reading that set.
+pub async fn stats(
+    State(state): State<AppState>,
+    Path((event, set)): Path<(i64, i64)>,
+) -> Result<Response, ApiError> {
+    let full = state
+        .cfg
+        .live_relay
+        .then(|| state.live_stats.full(event, set))
+        .flatten()
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "this set is not live"))?;
+    Ok(([(axum::http::header::CACHE_CONTROL, STATS_CACHE)], Json(full)).into_response())
 }
