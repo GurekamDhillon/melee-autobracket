@@ -375,7 +375,7 @@ Sign-up and check-in stay on the website.
 | GET | `/ladder/api/sets/{id}` | public | set (each player's rating before/after; the signed-in viewer's own recap `share_id`, never the opponent's) and every game with state, reason, client, replay hash |
 | GET | `/ladder/api/sets/{id}/frames/{game_no}` | public | a counted game's frames as the engine's binary blob (no names or codes), for a finished set only; when a player of the set turned public recaps off, only the set's players get it (`no-store`), anyone else 404; `ETag` is the replay's sha, `If-None-Match` gets 304; the parse is kept as `<sha>.frames` next to the replay |
 | GET | `/ladder/api/models` | public | the id of each servable site model (`danger`, `punish`, `habits`), `null` when not loaded or not approved |
-| GET | `/ladder/api/me` | anyone | membership, code, proven, Spectator ID, queue status; signed out `{"account_id": null}` |
+| GET | `/ladder/api/me` | anyone | membership, code, proven, Spectator ID, queue status, `admin` (organiser: the account menu shows Admin); signed out `{"account_id": null}` |
 | POST | `/ladder/api/link` `{"code"}` | signed-in member | 204; refusals carry `code`: 400 `bad_code`; 403 `not_member`; 409 `code_in_use` or `in_set` (+`set_id`) |
 | GET/POST/DELETE | `/ladder/api/queue` | signed in | status / join (204; refusals carry `code`: 403 `not_member`, 409 `no_code`, `in_set` (+`set_id`), `cooldown` (+`until`)) / leave |
 | POST | `/ladder/api/sets/{id}/forfeit` | the set's two players | 200 `{"set": {"id", "state", "wins": [me, opponent]}}`; the caller forfeits the set in play; 404 not theirs, 409 `not_active` |

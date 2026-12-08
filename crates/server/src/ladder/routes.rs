@@ -781,6 +781,8 @@ async fn me(
         "verified": link.as_ref().is_some_and(|l| l.1.is_some()),
         "spectator_id": cfg.spectator_id,
         "queue": status,
+        // The account menu shows Admin to organisers only (the admin pages check again).
+        "admin": state.cfg.identity.as_ref().is_some_and(|id| crate::identity::is_admin(&user.groups, id)),
     }));
     Ok(per_viewer(body, true))
 }

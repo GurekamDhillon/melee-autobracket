@@ -262,3 +262,45 @@ async fn me_redirects_by_what_the_account_has() {
         assert!(res.headers().get("location").is_none(), "{path}");
     }
 }
+
+#[tokio::test]
+async fn footer_links_the_sections() {
+    let app = TestApp::spawn(|_| {}).await;
+    let page = browser(&app, "/").await.text().await.unwrap();
+    let footer = page.split(r#"<footer class="site">"#).nth(1).unwrap().split("</footer>").next().unwrap();
+    let nav = footer.split(r#"<nav class="foot-nav""#).nth(1).unwrap().split("</nav>").next().unwrap();
+    let links: Vec<(&str, &str)> = nav
+        .split("<a ")
+        .skip(1)
+        .map(|a| {
+            let href = a.split(r#"href=""#).nth(1).unwrap().split('"').next().unwrap();
+            let label = a.split('>').nth(1).unwrap().split('<').next().unwrap();
+            (label, href)
+        })
+        .collect();
+    let labels: Vec<&str> = links.iter().map(|l| l.0).collect();
+    assert_eq!(labels, ["Ladder", "Events", "History", "Players", "Watch", "Moonwalk"]);
+    assert_eq!(
+        links,
+        [
+            ("Ladder", "/ladder"),
+            ("Events", "/schedule"),
+            ("History", "/history"),
+            ("Players", "/players"),
+            ("Watch", "/stream"),
+            ("Moonwalk", "/moonwalk"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn me_says_admin() {
+    use autobracket_server::testkit::TestWeb;
+    let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(base_ladder())).await;
+    let admin: Value = app.web(&TestWeb::admin("sub-admin")).get("/ladder/api/me").await.json().await.unwrap();
+    assert_eq!(admin["admin"], json!(true), "{admin}");
+    let player: Value = app.web(&TestWeb::player("sub-player")).get("/ladder/api/me").await.json().await.unwrap();
+    assert_eq!(player["admin"], json!(false), "{player}");
+    let out: Value = plain(&app, "/ladder/api/me").await.json().await.unwrap();
+    assert_eq!(out, json!({"account_id": null}));
+}

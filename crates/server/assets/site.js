@@ -376,7 +376,7 @@ const AB = (function () {
   }
 
   // Whether `here` is one of the other sections a nav link stands for (its `data-also`, paths
-  // separated by spaces: Brackets is current on /history and on /events/N too).
+  // separated by spaces: Events is current on /history and on /events/N too).
   function alsoHere(a, here) {
     return (a.dataset.also || "").split(" ").some((p) => p !== "" && (here === p || here.startsWith(p + "/")));
   }
@@ -444,7 +444,7 @@ const AB = (function () {
       img.src = me.avatar;
     }
     setSigned("in");
-    $("acct-profile").href = "/ladder/players/" + encodeURIComponent(me.account_id);
+    $("acct-admin").hidden = me.admin !== true;
     $("acct-signout").href = "/oauth2/sign_out?rd=" + encodeURIComponent(location.pathname + location.search);
     box.dataset.name = name;
     showBadge();
@@ -469,7 +469,8 @@ const AB = (function () {
     const menu = $("acct-menu");
     if (!btn || !menu || btn.dataset.ready) return;
     btn.dataset.ready = "1";
-    const items = () => Array.from(menu.querySelectorAll('[role="menuitem"]'));
+    // Hidden items (Admin for a player) are not in the roving order.
+    const items = () => Array.from(menu.querySelectorAll('[role="menuitem"]')).filter((a) => !a.closest("li").hidden);
     const isOpen = () => btn.getAttribute("aria-expanded") === "true";
     const open = (at) => {
       menu.hidden = false;

@@ -695,7 +695,7 @@ async fn no_envoy_tokens_left() {
     }
 }
 
-/// The shell: the top bar of the calm pages (the lockup, Ladder · Brackets · Players, an
+/// The shell: the top bar of the calm pages (the lockup, Ladder · Events · Players · Watch, an
 /// orange QUEUE that shows once the ladder answers), and a footer of the wordmark, the links
 /// and the credit, with no prose.
 #[tokio::test]
@@ -716,7 +716,7 @@ async fn shell_is_the_signal_top_bar_and_footer() {
             .filter_map(|a| a.rsplit('>').next())
             .filter(|t| !t.trim().is_empty())
             .collect();
-        assert_eq!(labels, ["Ladder", "Brackets", "Players", "Moonwalk"], "{path}");
+        assert_eq!(labels, ["Ladder", "Events", "Players", "Watch"], "{path}");
         assert!(
             header.contains(r#"<a class="btn btn-accent q-btn" id="nav-queue" href="/ladder/queue" hidden>QUEUE</a>"#),
             "{path}: the QUEUE button, hidden until the ladder answers"
@@ -780,10 +780,17 @@ async fn shell_bar_end_has_the_account_menu_and_live_pill() {
         .collect();
     assert_eq!(
         items,
-        [("My profile", "/players"), ("Packs", "/packs"), ("Settings", "/account/"), ("Sign out", "/oauth2/sign_out")]
+        [
+            ("My profile", "/me"),
+            ("Packs", "/packs"),
+            ("Settings", "/account/"),
+            ("Moonwalk", "/moonwalk"),
+            ("Admin", "/admin/"),
+            ("Sign out", "/oauth2/sign_out"),
+        ]
     );
-    // The script fills in the player's page and the way back after signing out.
-    for needle in [r#""/ladder/players/" + encodeURIComponent(me.account_id)"#, r#""/oauth2/sign_out?rd=" + encodeURIComponent("#, r#"fetch("/v1/stream/live""#, "LIVE_POLL_MS = 60000"] {
+    // The script fills in the way back after signing out.
+    for needle in [r#""/oauth2/sign_out?rd=" + encodeURIComponent("#, r#"fetch("/v1/stream/live""#, "LIVE_POLL_MS = 60000"] {
         assert!(page.contains(needle), "{needle}");
     }
 }
