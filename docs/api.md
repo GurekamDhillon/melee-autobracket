@@ -1508,6 +1508,28 @@ This continues the route table of [section 4](#4-routes).
 
 | Method | Path | Who | Request body | Success | Other statuses |
 |---|---|---|---|---|---|
+| GET | `/events` | anyone | – | 302 `/schedule` | – |
+| GET | `/brackets` | anyone | – | 302 `/schedule` | – |
+| GET | `/bracket` | anyone | – | 302 `/schedule` | – |
+| GET | `/results` | anyone | – | 302 `/schedule` | – |
+| GET | `/live` | anyone | – | 302 `/stream` | – |
+| GET | `/cards` | anyone | – | 302 `/players` | – |
+| GET | `/binder` | anyone | – | 302 `/players` | – |
+| GET | `/collection` | anyone | – | 302 `/players` | – |
+| GET | `/account/packs` | anyone | – | 302 `/packs` | – |
+| GET | `/settings` | anyone | – | 301 `/account/` | – |
+| GET | `/login` | anyone | – | 302 `/oauth2/sign_in` | – |
+| GET | `/signin` | anyone | – | 302 `/oauth2/sign_in` | – |
+| GET | `/me` | anyone | – | 302, see below | – |
+| GET | `/profile` | anyone | – | 302, see below | – |
+
+**Guessed addresses.** The paths above answer a redirect to the page that has the thing; a
+query string carries over (`/login?rd=%2Fladder` goes to `/oauth2/sign_in?rd=%2Fladder`). Only
+`/settings` is a 301; the rest are 302 because their target may move in a later phase.
+`/me` and `/profile` answer 302 with `Cache-Control: no-store`: signed out, to
+`/oauth2/sign_in?rd=%2Fme`; signed in with a linked Slippi code, to `/ladder/players/{account_id}`;
+else with a player row, to `/players/{tag}` (percent-encoded); else to `/account/`. Both are 404
+without `[identity]`.
 
 **Not found.** A 404 on a page path answers with the site's HTML "not found" page (the
 `not-found` page, `Cache-Control: no-store`) when the request is `GET` or `HEAD` and its

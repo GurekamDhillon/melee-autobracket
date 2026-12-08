@@ -127,3 +127,111 @@ async fn ladder_set_page_matches_its_api() {
         assert_eq!(plain_page.status(), if found { 200 } else { 404 }, "plain {id}");
     }
 }
+
+#[tokio::test]
+async fn guesses_redirect() {
+    let app = TestApp::spawn(|_| {}).await;
+    for (from, to, status) in [
+        ("/events", "/schedule", 302),
+        ("/brackets", "/schedule", 302),
+        ("/bracket", "/schedule", 302),
+        ("/results", "/schedule", 302),
+        ("/live", "/stream", 302),
+        ("/cards", "/players", 302),
+        ("/binder", "/players", 302),
+        ("/collection", "/players", 302),
+        ("/account/packs", "/packs", 302),
+        ("/settings", "/account/", 301),
+        ("/login", "/oauth2/sign_in", 302),
+        ("/signin", "/oauth2/sign_in", 302),
+        ("/login?rd=%2Fladder", "/oauth2/sign_in?rd=%2Fladder", 302),
+    ] {
+        let res = plain(&app, from).await;
+        assert_eq!(res.status().as_u16(), status, "{from}");
+        assert_eq!(res.headers()["location"], to, "{from}");
+    }
+}
+
+#[tokio::test]
+async fn phase_one_guesses_are_temporary() {
+    // Every GUESSES row but /settings is 302: a cached 301 would fight a later phase's move.
+    let app = TestApp::spawn(|_| {}).await;
+    for path in [
+        "/events", "/brackets", "/bracket", "/results", "/live", "/cards", "/binder", "/collection",
+        "/account/packs", "/login", "/signin",
+    ] {
+        assert_eq!(plain(&app, path).await.status().as_u16(), 302, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn me_is_not_found_without_identity() {
+    let app = TestApp::spawn(|_| {}).await;
+    for path in ["/me", "/profile"] {
+        let res = browser(&app, path).await;
+        assert_eq!(res.status(), 404, "{path}");
+        assert!(res.text().await.unwrap().contains(r#"data-page="not-found""#), "{path}");
+    }
+}
+
+#[tokio::test]
+async fn me_redirects_by_what_the_account_has() {
+    use autobracket_server::testkit::TestWeb;
+    let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(base_ladder())).await;
+    for path in ["/me", "/profile"] {
+        let res = plain(&app, path).await;
+        assert_eq!(res.status(), 302, "{path}");
+        assert_eq!(res.headers()["location"], "/oauth2/sign_in?rd=%2Fme", "{path}");
+        assert_eq!(res.headers()["cache-control"], "no-store", "{path}");
+    }
+
+    async fn account(app: &TestApp, sub: &str) -> i64 {
+        let res = app.web(&TestWeb::player(sub)).get("/account/api/ping").await;
+        assert_eq!(res.status(), 204);
+        sqlx::query_scalar("SELECT id FROM accounts WHERE sub = ?")
+            .bind(sub)
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap()
+    }
+    /// `GET path` as `sub`, behind the auth proxy, without following the redirect.
+    async fn signed_in(app: &TestApp, sub: &str, path: &str) -> reqwest::Response {
+        let who = TestWeb::player(sub);
+        let token = app.id_token(&who).expect("a token");
+        client()
+            .get(format!("{}{path}", app.url))
+            .header("x-auth-request-user", sub)
+            .header("x-id-token", format!("Bearer {token}"))
+            .header("x-autobracket-proxy", autobracket_server::testkit::TEST_PROXY_SECRET)
+            .send()
+            .await
+            .unwrap()
+    }
+    async fn expect(app: &TestApp, sub: &str, to: &str) {
+        for path in ["/me", "/profile"] {
+            let res = signed_in(app, sub, path).await;
+            assert_eq!(res.status(), 302, "{sub} {path}");
+            assert_eq!(res.headers()["location"], to, "{sub} {path}");
+            assert_eq!(res.headers()["cache-control"], "no-store", "{sub} {path}");
+        }
+    }
+
+    let linked = account(&app, "sub-linked").await;
+    sqlx::query("INSERT INTO ladder_links (account_id, code, linked_at) VALUES (?, 'AAA#1', 1)")
+        .bind(linked)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    expect(&app, "sub-linked", &format!("/ladder/players/{linked}")).await;
+
+    let owner = account(&app, "sub-owner").await;
+    sqlx::query("INSERT INTO players (key, tag, created_at, account_id) VALUES ('k-maple', 'Maple Leaf', 1, ?)")
+        .bind(owner)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    expect(&app, "sub-owner", "/players/Maple%20Leaf").await;
+
+    account(&app, "sub-bare").await;
+    expect(&app, "sub-bare", "/account/").await;
+}

@@ -252,7 +252,7 @@ fn pct_decode(s: &str) -> R<String> {
 }
 
 /// Everything but `A-Za-z0-9-._~:` percent-encoded.
-fn pct_encode(s: &str) -> String {
+pub(super) fn pct_encode(s: &str) -> String {
     let mut o = String::with_capacity(s.len());
     for &c in s.as_bytes() {
         if c.is_ascii_alphanumeric() || b"-._~:".contains(&c) {

@@ -15,6 +15,7 @@ mod account;
 mod admin;
 mod admin_web;
 mod events;
+mod guesses;
 mod home;
 pub(crate) mod hooks;
 mod links;
@@ -107,6 +108,7 @@ pub fn router() -> Router<AppState> {
         .route("/v1/verify/jobs/{id}/result", post(verify_jobs::result))
         .merge(account::router())
         .merge(admin_web::router())
+        .merge(guesses::router())
         .merge(hooks::router())
         .merge(me::router())
         .merge(setflow::router())
