@@ -305,16 +305,18 @@ const AB = (function () {
     img.src = "/art/" + id + "/" + costume + "/" + file + ".png" + v;
     return img;
   }
-  // A stage's picture from the pack (`kind` "card", the crop, or "full", the wide render), by its
-  // external id; null without art or when the pack has none for that stage.
+  // A stage's picture from the pack (`kind` "card", the crop, "full", the wide render, or "icon",
+  // the stage select screen's icon), by its external id; null without art or when the pack has
+  // none for that stage.
   function stageArt(id, kind, cls) {
-    if (!ART || !Array.isArray(ART.stages) || !ART.stages.includes(Number(id))) return null;
+    const list = kind === "icon" ? ART && ART.stage_icons : ART && ART.stages;
+    if (!Array.isArray(list) || !list.includes(Number(id))) return null;
     const img = el("img", "ab-stage" + (cls ? " " + cls : ""));
     img.alt = "";
     img.decoding = "async";
     const v = typeof ART.v === "string" ? "?v=" + encodeURIComponent(ART.v) : "";
-    const file = kind === "full" ? kind : "card";
-    img.src = "/art/stages/" + Number(id) + "/" + file + ".webp" + v;
+    const file = kind === "icon" ? "icon.png" : (kind === "full" ? kind : "card") + ".webp";
+    img.src = "/art/stages/" + Number(id) + "/" + file + v;
     return img;
   }
   // The art's source, shown wherever its pictures are.

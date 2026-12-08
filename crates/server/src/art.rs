@@ -10,7 +10,8 @@
 //! Stage pictures ride along: `<root>/stages/<external stage id>/card.webp` (the card crop) and
 //! `full.webp` (the wide render), or the same beside the pack (`<dir>/stages/…`, when `dir` is the
 //! pack's parent). The manifest block lists the stages that have a `card.webp` (`"stages":[…]`);
-//! no folder, no list, and the cards keep the stage's name as type.
+//! no folder, no list, and the cards keep the stage's name as type. A stage's select-screen icon,
+//! `stages/<id>/icon.png`, is listed apart (`"stage_icons":[…]`): the procedure panel prefers it.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -49,6 +50,11 @@ impl ArtConfig {
 
 /// The external stage ids (Game Start's, as `site.js`'s `STAGES`) that have a card picture.
 fn stage_ids(dir: Option<&Path>) -> Vec<u32> {
+    stage_ids_with(dir, "card.webp")
+}
+
+/// The external stage ids whose folder holds `file`.
+fn stage_ids_with(dir: Option<&Path>, file: &str) -> Vec<u32> {
     let Some(dir) = dir else { return Vec::new() };
     let mut ids: Vec<u32> = std::fs::read_dir(dir)
         .map(|rd| {
@@ -56,7 +62,7 @@ fn stage_ids(dir: Option<&Path>) -> Vec<u32> {
                 .filter_map(|e| {
                     let name = e.file_name().into_string().ok()?;
                     let id = name.parse::<u32>().ok().filter(|_| name.len() <= 3 && name.bytes().all(|b| b.is_ascii_digit()))?;
-                    e.path().join("card.webp").is_file().then_some(id)
+                    e.path().join(file).is_file().then_some(id)
                 })
                 .collect()
         })
@@ -106,7 +112,7 @@ struct Char {
 }
 
 /// The manifest of the pack at `art` as JSON (`{"version":1,"chars":{"<id>":{"costumes":[…]}},
-/// "stages":[…],"credit_url":"…","v":"<pack version>"}`),
+/// "stages":[…],"stage_icons":[…],"credit_url":"…","v":"<pack version>"}`),
 /// or `None` when it is missing or unreadable (then the pages show no art).
 fn manifest(art: &ArtConfig) -> Option<Arc<str>> {
     let root = art.root();
@@ -126,10 +132,13 @@ fn manifest(art: &ArtConfig) -> Option<Arc<str>> {
             };
             let mut v = serde_json::to_value(&m).ok()?;
             v["credit_url"] = serde_json::Value::String(CREDIT_URL.to_owned());
-            let stages = stage_ids(art.stages().as_deref());
-            // the stage list joins the version: a pack that gains stage pictures gets new addresses
-            let version = pack_version(&format!("{text}{stages:?}"), modified);
+            let stages_dir = art.stages();
+            let stages = stage_ids(stages_dir.as_deref());
+            let icons = stage_ids_with(stages_dir.as_deref(), "icon.png");
+            // the stage lists join the version: a pack that gains stage pictures gets new addresses
+            let version = pack_version(&format!("{text}{stages:?}{icons:?}"), modified);
             v["stages"] = serde_json::to_value(&stages).ok()?;
+            v["stage_icons"] = serde_json::to_value(&icons).ok()?;
             v["v"] = serde_json::Value::String(version);
             Some(Arc::from(serde_json::to_string(&v).ok()?))
         })
@@ -179,8 +188,8 @@ pub const WIPE_JSON: &str = "wipe/wipe.json";
 pub const SVG_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
 
 /// Whether `rest` (after `/art/`) names a file of a pack: `manifest.json`, the wipe's two files,
-/// `<id>/<costume>/css.png` / `stock.png`, or `stages/<id>/card.webp` / `full.webp`, with ids of
-/// at most three digits. Nothing else is ever read, so no path leaves the pack.
+/// `<id>/<costume>/css.png` / `stock.png`, or `stages/<id>/card.webp` / `full.webp` /
+/// `icon.png`, with ids of at most three digits. Nothing else is ever read, so no path leaves the pack.
 fn allowed(rest: &str) -> bool {
     if rest == "manifest.json" || rest == WIPE_SVG || rest == WIPE_JSON {
         return true;
@@ -188,7 +197,7 @@ fn allowed(rest: &str) -> bool {
     let parts: Vec<&str> = rest.split('/').collect();
     let num = |s: &str| !s.is_empty() && s.len() <= 3 && s.bytes().all(|b| b.is_ascii_digit());
     if parts.len() == 3 && parts[0] == "stages" {
-        return num(parts[1]) && (parts[2] == "card.webp" || parts[2] == "full.webp");
+        return num(parts[1]) && matches!(parts[2], "card.webp" | "full.webp" | "icon.png");
     }
     parts.len() == 3 && num(parts[0]) && num(parts[1]) && (parts[2] == "css.png" || parts[2] == "stock.png")
 }
@@ -287,7 +296,7 @@ mod tests {
     fn only_pack_files_are_allowed() {
         for ok in [
             "manifest.json", "wipe/wipe.svg", "wipe/wipe.json", "0/0/css.png", "26/5/stock.png", "100/12/css.png",
-            "stages/32/card.webp", "stages/2/full.webp",
+            "stages/32/card.webp", "stages/2/full.webp", "stages/31/icon.png",
         ] {
             assert!(allowed(ok), "{ok}");
         }
@@ -295,7 +304,8 @@ mod tests {
             "", "../x", "0/0/../../secret.png", "0/0/css.PNG", "0/css.png", "a/0/css.png", "0/0/0/css.png",
             "1000/0/css.png", "0//css.png", "CREDITS.txt", "/etc/passwd", "0/0/css.png/",
             "wipe/wipe.placeholder.svg", "wipe/x.svg", "wipe/../manifest.json", "wipe/wipe.svg/",
-            "stages/32/card.png", "stages/32/full.png", "stages/x/card.webp", "stages/1000/card.webp",
+            "stages/32/card.png", "stages/32/full.png", "stages/32/icon.webp", "stages/32/icon.PNG",
+            "stages/x/icon.png", "stages/32/../icon.png","stages/x/card.webp", "stages/1000/card.webp",
             "stages/32/../../secret.webp", "stages/32/card.webp/", "stages/card.webp", "stages/32/0/card.webp",
         ] {
             assert!(!allowed(bad), "{bad}");

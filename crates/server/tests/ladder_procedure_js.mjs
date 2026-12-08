@@ -63,5 +63,8 @@ check("no offers once chosen", P.canOffer({ ...offering, chosen_stage: 31 }), { 
 check("no offers while paused", P.canOffer({ ...offering, paused: { by: "organiser" } }), { stage: false, waive: false });
 check("no offers without agreements", P.canOffer(base), { stage: false, waive: false });
 check("offer sides", [P.offerSides(offering).mine.map((o) => o.n), P.offerSides(offering).theirs.map((o) => o.n)], [[5], [4]]);
+check("offer list: open stages only", P.offerable({ stages: [{ id: 31, state: "struck", by: "me" }, { id: 8, state: "open" },
+  { id: 28, state: "banned", by: "opponent" }, { id: 3, state: "out_of_pool" }, { id: 32, state: "won_here" }, { id: 2, state: "open" }] }), [8, 2]);
+check("offer list: no state", P.offerable(null), []);
 check("clock", [P.clock(17.9), P.clock(60), P.clock(125), P.clock(-3)], ["0:17", "1:00", "2:05", "0:00"]);
 console.log("set procedure js ok");

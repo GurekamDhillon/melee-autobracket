@@ -15,12 +15,19 @@
 //!   against the stock player, started (src/ladder/bracket.rs makes the set the game sees). `code=0`: the opponent has
 //!   no linked code yet (the game cannot connect, the ladder queue refuses `in_bracket`). `stocks`: the event's stocks
 //!   (anything but 4 is a ruleset Slippi Direct cannot play). Answers `{event_id}`.
-//! - `GET /demo-game/bracket-score?a=1&b=0`: the newest bracket set's counted games, as if played (side a = the game).
+//! - `GET /demo-game/bracket-score?a=1&b=0`: the newest bracket set's counted games, as if played (side a = the game);
+//!   a bracket set's procedure moves on to the next game.
 //! - `GET /demo-game/bracket-done`: the newest bracket set's event awarded to the game's account (the set is over).
 //! - `GET /demo-game/opponent-move`: the stock player plays its side of the newest bracket set's procedure
 //!   (docs/set-procedure.md) up to the game's next step: it declares Fox and strikes, bans or picks the first open
 //!   stage. A bracket set runs the event's procedure from the start (the demo has a procedure secret); the game reads
 //!   and moves through `/ladder/api/sets/{id}/procedure`, or the set page at `/ladder/sets/{id}` does.
+//!
+//! - `GET /demo-game/web-headers`: the headers the auth proxy would add for the game's account on the web (made-up
+//!   identity, test signer), with the test origin, for a headless browser driving the set page.
+//!
+//! `ART_DIR=<art pack>` shows art from a private art pack (`[art] dir`), such as the procedure panel's stage icons;
+//! never one in the repo.
 //!
 //! Every account, token and code is made up; everything lives in a temporary directory that goes with the process.
 
@@ -304,6 +311,16 @@ async fn bracket_score(State(idp): State<Idp>, Query(q): Query<ScoreReq>) -> Res
         .await
         .map_err(e)?;
     }
+    // The procedure moves on to the next game, as an uploaded game's ingest does.
+    let counted: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ladder_games WHERE set_id = ? AND state = 'counted'")
+        .bind(set)
+        .fetch_one(db)
+        .await
+        .map_err(e)?;
+    let mut conn = db.acquire().await.map_err(e)?;
+    autobracket_server::ladder::procedure::advance(&mut conn, set, usize::try_from(counted).unwrap_or(0), now)
+        .await
+        .map_err(e)?;
     println!("bracket set {set}: {}-{} counted", q.a, q.b);
     Ok(Json(json!({ "set_id": set })))
 }
@@ -374,6 +391,14 @@ async fn opponent_move(State(idp): State<Idp>) -> Result<Json<Value>, (StatusCod
     Ok(Json(json!({ "set_id": set, "moves": made })))
 }
 
+/// The game account's web headers (`X-Auth-Request-User`, `X-Id-Token`, `X-Autobracket-Proxy`) and the test origin.
+async fn web_headers(State(idp): State<Idp>) -> Json<Value> {
+    let mut h: serde_json::Map<String, Value> =
+        idp.signer.headers(GAME_SUB).into_iter().map(|(k, v)| (k.to_owned(), Value::String(v))).collect();
+    h.insert("origin".into(), Value::String(autobracket_server::testkit::TEST_ORIGIN.into()));
+    Json(Value::Object(h))
+}
+
 async fn demo_state(State(idp): State<Idp>) -> Result<Json<Value>, (StatusCode, String)> {
     let e = |e: sqlx::Error| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
     let db = &idp.state.db;
@@ -413,6 +438,7 @@ async fn main() {
                 )),
                 ..LadderConfig::default()
             });
+            cfg.art = std::env::var_os("ART_DIR").map(|dir| autobracket_server::art::ArtConfig { dir: dir.into() });
         },
         move |router, state, signer| {
             let idp = Idp {
@@ -427,6 +453,7 @@ async fn main() {
                 .route("/oauth/v2/token", post(token))
                 .route("/demo-game/opponent", get(opponent))
                 .route("/demo-game/state", get(demo_state))
+                .route("/demo-game/web-headers", get(web_headers))
                 .route("/demo-game/bracket", get(bracket))
                 .route("/demo-game/bracket-score", get(bracket_score))
                 .route("/demo-game/bracket-done", get(bracket_done))
