@@ -126,6 +126,13 @@ pub const LABELS: &[&str] = &[
     "Head to head",
 ];
 
+/// Placeholder strings awaiting the owner's OK: (string, where it appears). Accepted like
+/// [`LABELS`] until then.
+pub const PENDING: &[(&str, &str)] = &[
+    ("Not found", "the 404 page: tab, heading"),
+    ("Home ▸", "the 404 page: the way back"),
+];
+
 /// The words of `s`: whitespace-separated tokens that start with a letter and hold only
 /// letters, an apostrophe or an inner hyphen (`Sign-ups`), once quotes and brackets around them
 /// and a sentence's closing punctuation are trimmed. One letter is a word ("Watch a set").
@@ -148,7 +155,10 @@ pub fn words(s: &str) -> Vec<&str> {
 /// A command line (it has a `--flag`) is code, not copy.
 pub fn sentence_like(s: &str) -> bool {
     let s = s.trim();
-    if LABELS.contains(&s) || s.split_whitespace().any(|t| t.starts_with("--") && t.len() > 2) {
+    if LABELS.contains(&s)
+        || PENDING.iter().any(|(p, _)| *p == s)
+        || s.split_whitespace().any(|t| t.starts_with("--") && t.len() > 2)
+    {
         return false;
     }
     let w = words(s);

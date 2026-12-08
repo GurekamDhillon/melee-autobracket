@@ -1509,6 +1509,13 @@ This continues the route table of [section 4](#4-routes).
 | Method | Path | Who | Request body | Success | Other statuses |
 |---|---|---|---|---|---|
 
+**Not found.** A 404 on a page path answers with the site's HTML "not found" page (the
+`not-found` page, `Cache-Control: no-store`) when the request is `GET` or `HEAD` and its
+`Accept` names `text/html`; every other 404 is the `{"error"}` JSON. The API prefixes
+(`/v1/`, `/ladder/api/`, `/cards/api/`, `/account/api/`, `/admin/api/`), and `/assets/`,
+`/models/`, `/art/`, `/pack/`, `/hooks/`, `/overlay/` and `/oauth2/`, always answer JSON, and a
+page that answers its own 404 (the `/l/` twin's) keeps it.
+
 ## 9. Card pages and clips
 
 The card inspect page and the moment clips (`crates/server/src/card_view.rs`,

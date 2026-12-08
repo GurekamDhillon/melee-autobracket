@@ -21,6 +21,7 @@ mod links;
 mod live;
 mod me;
 mod models;
+mod not_found;
 pub(crate) mod overlay;
 mod players;
 mod quarantine;
@@ -35,6 +36,7 @@ mod verify_jobs;
 pub(crate) mod view;
 
 pub use view::{assembled_overlays, assembled_pages};
+pub(crate) use not_found::html_not_found;
 
 pub fn router() -> Router<AppState> {
     Router::new()

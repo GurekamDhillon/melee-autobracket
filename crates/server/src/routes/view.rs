@@ -179,6 +179,12 @@ const SOURCES: &[(&str, &str, &str, &str)] = &[
         include_str!("../../assets/pages/card.html"),
         include_str!("../../assets/pages/card.js"),
     ),
+    (
+        "not-found",
+        "Not found",
+        include_str!("../../assets/pages/not-found.html"),
+        include_str!("../../assets/pages/not-found.js"),
+    ),
 ];
 
 /// The stream overlays' document (`/overlay/{account}/{kind}`, OBS browser sources): a
