@@ -92,6 +92,9 @@ pub fn router() -> Router<AppState> {
         .route("/v1/admin/test-data/remove", post(admin::remove_test_data))
         .route("/v1/admin/moments/export", get(crate::moments::export_route))
         .route("/v1/admin/moments/{id}/svg", post(crate::moments::import_route))
+        .route("/v1/admin/clips/keys", post(crate::clips::add_key_route))
+        .route("/v1/admin/clips/keys/{id}", delete(crate::clips::revoke_key_route))
+        .route("/v1/admin/clips/backfill", post(crate::clips::backfill_route))
         .route("/v1/quarantine", get(quarantine::list))
         .route("/v1/quarantine/{id}/replay/{slot}", get(quarantine::replay))
         .route("/v1/verify/claim", post(verify_jobs::claim))
@@ -107,6 +110,7 @@ pub fn router() -> Router<AppState> {
         .merge(crate::ladder::upload::router())
         .merge(packs::router())
         .merge(crate::ladder::relay::router())
+        .merge(crate::clips::router())
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
 }

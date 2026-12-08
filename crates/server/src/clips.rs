@@ -8,10 +8,20 @@
 //! job's replay for its frame [`window`]; a job whose replay is missing or unreadable waits as
 //! `none`/`no_replay` until the replay is back.
 
+use axum::extract::{FromRequestParts, Path, State};
+use axum::http::request::Parts;
+use axum::http::{header, StatusCode};
+use axum::routing::post;
+use axum::{Json, Router};
+use rand::RngCore;
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use sqlx::SqliteConnection;
 
-use crate::db::begin_write;
+use crate::audit::{self, Actor};
+use crate::auth::To;
+use crate::db::{begin_write, now_unix};
+use crate::identity::sha256_hex;
 use crate::moments::hit_at;
 use crate::routes::ApiError;
 use crate::state::AppState;
@@ -226,6 +236,173 @@ async fn read_hit(path: &std::path::Path, start: i32, p: usize) -> Option<i32> {
         .ok()
         .flatten()
         .map(|(hit, _facing)| hit)
+}
+
+// --- Worker keys ---
+
+/// What every worker key starts with.
+pub const KEY_PREFIX: &str = "cw_";
+/// Longest worker key label, in characters.
+pub const MAX_LABEL_CHARS: usize = 40;
+
+fn off() -> ApiError {
+    ApiError::new(StatusCode::NOT_FOUND, "no such route")
+}
+
+/// Every clip route answers 404 without `[ladder]`. An extractor, so the check comes before any
+/// key check (a server without the ladder has no clip routes at all).
+pub struct LadderOn;
+
+impl FromRequestParts<AppState> for LadderOn {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(_parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
+        state.cfg.ladder.as_ref().map(|_| LadderOn).ok_or_else(off)
+    }
+}
+
+/// A clip render worker: `Authorization: Bearer cw_<64 hex>`, a live (unrevoked) key of
+/// `clip_worker_keys`, whose `last_used_at` is set. 404 without `[ladder]`; 401 `{"error"}` for
+/// anything else. The organiser's signature headers are never looked at: an organiser key is not
+/// a worker key.
+pub struct ClipWorker {
+    pub key_id: i64,
+}
+
+/// The secret of `Authorization: Bearer cw_<64 lowercase hex>`, or `None`.
+fn bearer_key(parts: &Parts) -> Option<&str> {
+    let key = parts.headers.get(header::AUTHORIZATION)?.to_str().ok()?.strip_prefix("Bearer ")?;
+    let hex = key.strip_prefix(KEY_PREFIX)?;
+    (hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))).then_some(key)
+}
+
+impl FromRequestParts<AppState> for ClipWorker {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
+        LadderOn::from_request_parts(parts, state).await?;
+        let refused = || ApiError::new(StatusCode::UNAUTHORIZED, "a clip worker key is required");
+        let Some(key) = bearer_key(parts) else {
+            if let Some(dropped) = crate::logging::throttle("clips.no_worker_key") {
+                tracing::info!(path = %parts.uri.path(), dropped, "clip worker route without a worker key");
+            }
+            return Err(refused());
+        };
+        let id: Option<i64> = sqlx::query_scalar(
+            "UPDATE clip_worker_keys SET last_used_at = ? WHERE key_sha256 = ? AND revoked_at IS NULL RETURNING id",
+        )
+        .bind(now_unix())
+        .bind(sha256_hex(key))
+        .fetch_optional(&state.db)
+        .await?;
+        match id {
+            Some(key_id) => Ok(ClipWorker { key_id }),
+            None => {
+                if let Some(dropped) = crate::logging::throttle("clips.bad_worker_key") {
+                    tracing::warn!(path = %parts.uri.path(), dropped, "unknown or revoked clip worker key");
+                }
+                Err(refused())
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct KeyReq {
+    label: String,
+}
+
+/// `POST /v1/admin/clips/keys {"label"}` (organiser; `autobracket admin clips key add <label>`) →
+/// `{"id", "key": "cw_<64 hex>"}`. The key is shown this once and kept as its SHA-256. The label
+/// (trimmed) is 1–[`MAX_LABEL_CHARS`] characters with no control characters, else 400 `bad_label`.
+pub async fn add_key_route(
+    State(state): State<AppState>,
+    _on: LadderOn,
+    to: To,
+) -> Result<Json<Value>, ApiError> {
+    let bad = || ApiError::coded(StatusCode::BAD_REQUEST, "bad_label", "label: 1 to 40 characters");
+    let req: KeyReq = serde_json::from_slice(&to.body).map_err(|_| bad())?;
+    let label = req.label.trim();
+    if label.is_empty() || label.chars().count() > MAX_LABEL_CHARS || label.chars().any(char::is_control) {
+        return Err(bad());
+    }
+    let mut secret = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut secret);
+    let key = format!("{KEY_PREFIX}{}", hex::encode(secret));
+    let now = now_unix();
+    let mut tx = begin_write(&state.db).await?;
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO clip_worker_keys (label, key_sha256, created_at) VALUES (?, ?, ?) RETURNING id",
+    )
+    .bind(label)
+    .bind(sha256_hex(&key))
+    .bind(now)
+    .fetch_one(&mut *tx)
+    .await?;
+    let target = id.to_string();
+    audit::record(&mut tx, &Actor::Key(to.key), "clips.key.add", Some(&target), Some(json!({ "label": label })))
+        .await?;
+    tx.commit().await?;
+    tracing::info!(key_id = id, "clip worker key added");
+    Ok(Json(json!({ "id": id, "key": key })))
+}
+
+/// `DELETE /v1/admin/clips/keys/{id}` (organiser; `autobracket admin clips key revoke <id>`) →
+/// `{"id", "revoked": true}`; revoking again keeps (and audits) only the first time. 404 no such key.
+pub async fn revoke_key_route(
+    State(state): State<AppState>,
+    _on: LadderOn,
+    Path(id): Path<i64>,
+    to: To,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = begin_write(&state.db).await?;
+    let revoked = sqlx::query("UPDATE clip_worker_keys SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL")
+        .bind(now_unix())
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    if revoked.rows_affected() == 0 {
+        let known: Option<i64> = sqlx::query_scalar("SELECT id FROM clip_worker_keys WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+        if known.is_none() {
+            return Err(ApiError::new(StatusCode::NOT_FOUND, "no such worker key"));
+        }
+        // Already revoked: the first time stands, and is the one audited.
+        return Ok(Json(json!({ "id": id, "revoked": true })));
+    }
+    audit::record(&mut tx, &Actor::Key(to.key), "clips.key.revoke", Some(&id.to_string()), None).await?;
+    tx.commit().await?;
+    tracing::info!(key_id = id, "clip worker key revoked");
+    Ok(Json(json!({ "id": id, "revoked": true })))
+}
+
+/// `POST /v1/admin/clips/backfill` (organiser; `autobracket admin clips backfill`): runs [`sweep`]
+/// now → `{"queued", "windowed", "no_replay"}`. Workers claim moment cards of the newest season
+/// first (Task 4's claim order), so a backfill of old seasons waits behind new cards.
+pub async fn backfill_route(
+    State(state): State<AppState>,
+    _on: LadderOn,
+    to: To,
+) -> Result<Json<Value>, ApiError> {
+    let r = sweep(&state, now_unix()).await?;
+    let out = json!({ "queued": r.queued, "windowed": r.windowed, "no_replay": r.no_replay });
+    let mut conn = state.db.acquire().await?;
+    audit::record(&mut conn, &Actor::Key(to.key), "clips.backfill", None, Some(out.clone())).await?;
+    Ok(Json(out))
+}
+
+/// The clip worker routes (`/v1/clips/*`).
+pub fn router() -> Router<AppState> {
+    // TODO(Task 4): claim is a stub for the key check; Task 4 adds the real claim (slots, caps,
+    // leases, order) and the heartbeat, replay, upload and fail routes.
+    Router::new().route("/v1/clips/claim", post(claim_stub))
+}
+
+/// `POST /v1/clips/claim` until Task 4: a live worker key gets `{"jobs": []}`.
+async fn claim_stub(_worker: ClipWorker) -> Json<Value> {
+    Json(json!({ "jobs": [] }))
 }
 
 #[cfg(test)]

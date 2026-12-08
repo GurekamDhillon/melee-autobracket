@@ -65,6 +65,30 @@ enum AdminCmd {
     /// Moment (1-of-1) cards and their figures (`moment_render.py` draws them locally).
     #[command(subcommand)]
     Moments(MomentsCmd),
+    /// Clips of moment cards: render workers' keys and the backfill.
+    #[command(subcommand)]
+    Clips(ClipsCmd),
+}
+
+#[derive(Subcommand)]
+enum ClipsCmd {
+    /// Clip render workers' keys.
+    #[command(subcommand)]
+    Key(KeyCmd),
+    /// Queue the clip of every granted or held moment card now and read their windows
+    /// (`{queued, windowed, no_replay}`).
+    Backfill,
+}
+
+#[derive(Subcommand)]
+enum KeyCmd {
+    /// Add a worker key; the key (`cw_<64 hex>`) is printed this once, keep it on the worker.
+    Add {
+        /// A name for the worker, 1 to 40 characters.
+        label: String,
+    },
+    /// Revoke worker key `id`.
+    Revoke { id: i64 },
 }
 
 #[derive(Subcommand)]
@@ -486,6 +510,17 @@ fn request(cmd: AdminCmd) -> anyhow::Result<Request> {
         AdminCmd::Moments(MomentsCmd::Import { .. }) => {
             anyhow::bail!("moments import sends one request per file")
         }
+        AdminCmd::Clips(ClipsCmd::Key(KeyCmd::Add { label })) => simple(
+            Method::POST,
+            "/v1/admin/clips/keys".into(),
+            json(&serde_json::json!({ "label": label }))?,
+        ),
+        AdminCmd::Clips(ClipsCmd::Key(KeyCmd::Revoke { id })) => {
+            simple(Method::DELETE, format!("/v1/admin/clips/keys/{id}"), Vec::new())
+        }
+        AdminCmd::Clips(ClipsCmd::Backfill) => {
+            simple(Method::POST, "/v1/admin/clips/backfill".into(), Vec::new())
+        }
         AdminCmd::Entrant(EntrantCmd::Remove { event, tag }) => simple(
             Method::DELETE,
             path_of(&[
@@ -646,6 +681,41 @@ mod tests {
         assert_eq!(req.method, Method::GET);
         assert_eq!(req.path, "/v1/admin/moments/export");
         assert!(matches!(req.output, Output::File(_)));
+    }
+
+    #[test]
+    fn clips_cli_requests() {
+        let req = request(AdminCmd::Clips(ClipsCmd::Key(KeyCmd::Add { label: "desktop".into() }))).unwrap();
+        assert_eq!(req.method, Method::POST);
+        assert_eq!(req.path, "/v1/admin/clips/keys");
+        assert_eq!(String::from_utf8(req.body).unwrap(), r#"{"label":"desktop"}"#);
+        assert!(matches!(req.output, Output::Json));
+
+        let req = request(AdminCmd::Clips(ClipsCmd::Key(KeyCmd::Revoke { id: 3 }))).unwrap();
+        assert_eq!(req.method, Method::DELETE);
+        assert_eq!(req.path, "/v1/admin/clips/keys/3");
+        assert!(req.body.is_empty());
+
+        let req = request(AdminCmd::Clips(ClipsCmd::Backfill)).unwrap();
+        assert_eq!(req.method, Method::POST);
+        assert_eq!(req.path, "/v1/admin/clips/backfill");
+        assert!(req.body.is_empty());
+    }
+
+    #[test]
+    fn clips_cli_parses() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct Cli {
+            #[command(flatten)]
+            admin: AdminArgs,
+        }
+        let cli = Cli::try_parse_from(["x", "--server", "s", "--key-file", "k", "clips", "key", "add", "desktop"]).unwrap();
+        assert!(matches!(cli.admin.cmd, AdminCmd::Clips(ClipsCmd::Key(KeyCmd::Add { label })) if label == "desktop"));
+        let cli = Cli::try_parse_from(["x", "--server", "s", "--key-file", "k", "clips", "key", "revoke", "3"]).unwrap();
+        assert!(matches!(cli.admin.cmd, AdminCmd::Clips(ClipsCmd::Key(KeyCmd::Revoke { id: 3 }))));
+        let cli = Cli::try_parse_from(["x", "--server", "s", "--key-file", "k", "clips", "backfill"]).unwrap();
+        assert!(matches!(cli.admin.cmd, AdminCmd::Clips(ClipsCmd::Backfill)));
     }
 
     #[test]

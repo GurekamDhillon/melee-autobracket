@@ -12,6 +12,8 @@ use autobracket_server::testkit::TestApp;
 use autobracket_server::{clips, moments, moves};
 use replay::testkit::SlpBuilder;
 use replay::{PlayerFrame, PlayerKind};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
 
 const FALCON_EXT: i64 = 0;
@@ -316,4 +318,235 @@ async fn a_pack_with_a_moment_slot_queues_its_clip() {
     // The sweep then gives it its window, and does not queue it twice.
     let r = clips::sweep(&app.state, 501).await.unwrap();
     assert_eq!((r.queued, r.windowed), (0, 1));
+}
+
+#[tokio::test]
+async fn the_sweep_leaves_not_exact_and_failed_jobs_alone() {
+    let art = tempfile::tempdir().unwrap();
+    let app = app(art.path()).await;
+    let db = &app.state.db;
+    let f = fixture(&app).await;
+    hold(db, &f).await;
+    clips::sweep(&app.state, 100).await.unwrap();
+    assert!(f.slp.exists(), "the replay is there");
+
+    for (n, reason) in ["not_exact", "failed"].into_iter().enumerate() {
+        sqlx::query(
+            "UPDATE card_clips SET state = 'none', reason = ?, from_frame = NULL, to_frame = NULL, attempts = 3
+             WHERE moment_id = ?",
+        )
+        .bind(reason)
+        .bind(f.moment)
+        .execute(db)
+        .await
+        .unwrap();
+        let r = clips::sweep(&app.state, 200 + n as i64).await.unwrap();
+        assert_eq!((r.queued, r.windowed, r.no_replay), (0, 0, 0), "{reason}");
+        let none = Some((f.a, f.s, "none".to_owned(), Some(reason.to_owned()), None, None, 3));
+        assert_eq!(clip(db, f.moment).await, none, "{reason}");
+    }
+}
+
+// --- Worker keys and backfill (Task 3) ---
+
+/// `POST path` with only `Authorization: Bearer <bearer>` (or no header), unsigned.
+async fn bearer_post(app: &TestApp, path: &str, bearer: Option<&str>, body: Value) -> reqwest::Response {
+    let mut req = reqwest::Client::new().post(format!("{}{path}", app.url)).json(&body);
+    if let Some(b) = bearer {
+        req = req.header("authorization", format!("Bearer {b}"));
+    }
+    req.send().await.unwrap()
+}
+
+/// An organiser-signed `DELETE` (the test client has no helper for it).
+async fn to_delete(app: &TestApp, path: &str) -> reqwest::Response {
+    let h = proto::sign_request(&app.to, "DELETE", path, autobracket_server::db::now_unix(), &[]);
+    reqwest::Client::new()
+        .delete(format!("{}{path}", app.url))
+        .header("x-ab-key", h.key)
+        .header("x-ab-time", h.time)
+        .header("x-ab-nonce", h.nonce)
+        .header("x-ab-sig", h.sig)
+        .send()
+        .await
+        .unwrap()
+}
+
+/// A new worker key labelled `label`: `(id, key)`.
+async fn worker_key(app: &TestApp, label: &str) -> (i64, String) {
+    let res = app.as_to().post_json("/v1/admin/clips/keys", &json!({ "label": label })).await;
+    assert_eq!(res.status(), 200);
+    let v: Value = res.json().await.unwrap();
+    (v["id"].as_i64().unwrap(), v["key"].as_str().unwrap().to_owned())
+}
+
+async fn audit_actions(db: &SqlitePool) -> Vec<(String, Option<String>)> {
+    sqlx::query_as("SELECT action, target FROM audit_log WHERE action LIKE 'clips.%' ORDER BY id")
+        .fetch_all(db)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_worker_key_is_shown_once_and_kept_hashed() {
+    let art = tempfile::tempdir().unwrap();
+    let app = app(art.path()).await;
+    let db = &app.state.db;
+    let (id, key) = worker_key(&app, "desktop").await;
+    assert!(key.starts_with("cw_"), "{key}");
+    assert_eq!(key.len(), 3 + 64);
+    assert!(key[3..].bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+
+    let row: (String, String, Option<i64>) =
+        sqlx::query_as("SELECT label, key_sha256, revoked_at FROM clip_worker_keys WHERE id = ?")
+            .bind(id)
+            .fetch_one(db)
+            .await
+            .unwrap();
+    assert_eq!(row, ("desktop".to_owned(), hex::encode(Sha256::digest(key.as_bytes())), None));
+    // No column holds the key itself.
+    let dump: String = sqlx::query_scalar(
+        "SELECT label || key_sha256 || created_at || caps || slots || COALESCE(engine, '') FROM clip_worker_keys",
+    )
+    .fetch_one(db)
+    .await
+    .unwrap();
+    assert!(!dump.contains(&key[3..]));
+    // A second key is a different one.
+    let (id2, key2) = worker_key(&app, "laptop").await;
+    assert_ne!((id, &key), (id2, &key2));
+    assert_eq!(audit_actions(db).await, [
+        ("clips.key.add".to_owned(), Some(id.to_string())),
+        ("clips.key.add".to_owned(), Some(id2.to_string())),
+    ]);
+    let detail: String = sqlx::query_scalar("SELECT detail_json FROM audit_log WHERE action = 'clips.key.add' LIMIT 1")
+        .fetch_one(db)
+        .await
+        .unwrap();
+    assert!(!detail.contains(&key[3..]), "the audit log never holds the key");
+}
+
+#[tokio::test]
+async fn worker_key_labels_are_checked() {
+    let art = tempfile::tempdir().unwrap();
+    let app = app(art.path()).await;
+    let to = app.as_to();
+    for label in [json!(""), json!("   "), json!("a".repeat(41)), json!("desk\ntop"), json!(null)] {
+        let res = to.post_json("/v1/admin/clips/keys", &json!({ "label": label })).await;
+        assert_eq!(res.status(), 400, "{label}");
+    }
+    assert_eq!(to.post_json("/v1/admin/clips/keys", &json!({ "label": "a".repeat(40) })).await.status(), 200);
+    // Not an organiser: no key.
+    let res = bearer_post(&app, "/v1/admin/clips/keys", None, json!({ "label": "x" })).await;
+    assert_eq!(res.status(), 401);
+    let stranger = app.player("Stranger").await;
+    assert_eq!(stranger.post_json("/v1/admin/clips/keys", &json!({ "label": "x" })).await.status(), 403);
+    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM clip_worker_keys").fetch_one(&app.state.db).await.unwrap();
+    assert_eq!(n, 1);
+}
+
+#[tokio::test]
+async fn worker_routes_take_only_a_live_worker_key() {
+    let art = tempfile::tempdir().unwrap();
+    let app = app(art.path()).await;
+    let db = &app.state.db;
+    let claim = json!({ "engine": "aaaaaaaaaaaa", "slots": 1, "caps": ["gpu", "nvenc"] });
+    let (id, key) = worker_key(&app, "desktop").await;
+
+    assert_eq!(bearer_post(&app, "/v1/clips/claim", None, claim.clone()).await.status(), 401);
+    assert_eq!(app.as_to().post_json("/v1/clips/claim", &claim).await.status(), 401, "organiser-signed");
+    let bad = format!("cw_{}", "0".repeat(64));
+    assert_eq!(bearer_post(&app, "/v1/clips/claim", Some(&bad), claim.clone()).await.status(), 401);
+    for malformed in [&key[3..], &key[..20], "cw_", &format!("{key}0"), &key.to_uppercase()] {
+        let res = bearer_post(&app, "/v1/clips/claim", Some(malformed), claim.clone()).await;
+        assert_eq!(res.status(), 401, "{}", malformed.len());
+    }
+    let used: Option<i64> =
+        sqlx::query_scalar("SELECT last_used_at FROM clip_worker_keys WHERE id = ?").bind(id).fetch_one(db).await.unwrap();
+    assert_eq!(used, None);
+
+    let res = bearer_post(&app, "/v1/clips/claim", Some(&key), claim.clone()).await;
+    assert_eq!(res.status(), 200);
+    let v: Value = res.json().await.unwrap();
+    assert_eq!(v["jobs"], json!([]));
+    let used: Option<i64> =
+        sqlx::query_scalar("SELECT last_used_at FROM clip_worker_keys WHERE id = ?").bind(id).fetch_one(db).await.unwrap();
+    assert!(used.is_some(), "last_used_at is set");
+    // The organiser's signature headers beside a live key change nothing: they are ignored.
+    let auth = format!("Bearer {key}");
+    let body = serde_json::to_vec(&claim).unwrap();
+    let res = app
+        .as_to()
+        .post_bytes("/v1/clips/claim", body, &[("authorization", &auth), ("content-type", "application/json")])
+        .await;
+    assert_eq!(res.status(), 200);
+
+    let res = to_delete(&app, &format!("/v1/admin/clips/keys/{id}")).await;
+    assert_eq!(res.status(), 200);
+    assert_eq!(res.json::<Value>().await.unwrap(), json!({ "id": id, "revoked": true }));
+    assert_eq!(bearer_post(&app, "/v1/clips/claim", Some(&key), claim.clone()).await.status(), 401);
+    // Revoking again keeps the first time; an unknown key is 404.
+    let at: Option<i64> =
+        sqlx::query_scalar("SELECT revoked_at FROM clip_worker_keys WHERE id = ?").bind(id).fetch_one(db).await.unwrap();
+    assert_eq!(to_delete(&app, &format!("/v1/admin/clips/keys/{id}")).await.status(), 200);
+    let again: Option<i64> =
+        sqlx::query_scalar("SELECT revoked_at FROM clip_worker_keys WHERE id = ?").bind(id).fetch_one(db).await.unwrap();
+    assert_eq!(at, again);
+    assert_eq!(to_delete(&app, "/v1/admin/clips/keys/999").await.status(), 404);
+    let actions: Vec<String> = audit_actions(db).await.into_iter().map(|(a, _)| a).collect();
+    assert_eq!(actions, ["clips.key.add", "clips.key.revoke"]);
+}
+
+#[tokio::test]
+async fn a_worker_key_is_not_an_organiser_key() {
+    let art = tempfile::tempdir().unwrap();
+    let app = app(art.path()).await;
+    let (id, key) = worker_key(&app, "desktop").await;
+    assert_eq!(bearer_post(&app, "/v1/admin/clips/backfill", Some(&key), json!({})).await.status(), 401);
+    assert_eq!(bearer_post(&app, "/v1/admin/clips/keys", Some(&key), json!({ "label": "x" })).await.status(), 401);
+    let res = reqwest::Client::new()
+        .delete(format!("{}/v1/admin/clips/keys/{id}", app.url))
+        .header("authorization", format!("Bearer {key}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 401);
+    let revoked: Option<i64> = sqlx::query_scalar("SELECT revoked_at FROM clip_worker_keys WHERE id = ?")
+        .bind(id)
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(revoked, None);
+}
+
+#[tokio::test]
+async fn backfill_sweeps_and_is_audited() {
+    let art = tempfile::tempdir().unwrap();
+    let app = app(art.path()).await;
+    let db = &app.state.db;
+    let f = fixture(&app).await;
+    hold(db, &f).await;
+    let res = app.as_to().post_bytes("/v1/admin/clips/backfill", Vec::new(), &[]).await;
+    assert_eq!(res.status(), 200);
+    assert_eq!(res.json::<Value>().await.unwrap(), json!({ "queued": 1, "windowed": 1, "no_replay": 0 }));
+    assert_eq!(clip(db, f.moment).await.unwrap().4, Some(-55));
+    let res = app.as_to().post_bytes("/v1/admin/clips/backfill", Vec::new(), &[]).await;
+    assert_eq!(res.json::<Value>().await.unwrap(), json!({ "queued": 0, "windowed": 0, "no_replay": 0 }));
+    let actions: Vec<String> = audit_actions(db).await.into_iter().map(|(a, _)| a).collect();
+    assert_eq!(actions, ["clips.backfill", "clips.backfill"]);
+}
+
+#[tokio::test]
+async fn clip_routes_are_off_without_the_ladder() {
+    let app = TestApp::spawn(|_| {}).await;
+    let to = app.as_to();
+    assert_eq!(to.post_json("/v1/admin/clips/keys", &json!({ "label": "x" })).await.status(), 404);
+    assert_eq!(to.post_bytes("/v1/admin/clips/backfill", Vec::new(), &[]).await.status(), 404);
+    assert_eq!(to_delete(&app, "/v1/admin/clips/keys/1").await.status(), 404);
+    let claim = json!({ "engine": "aaaaaaaaaaaa", "slots": 1, "caps": ["gpu", "nvenc"] });
+    let key = format!("cw_{}", "0".repeat(64));
+    assert_eq!(bearer_post(&app, "/v1/clips/claim", Some(&key), claim.clone()).await.status(), 404);
+    assert_eq!(bearer_post(&app, "/v1/clips/claim", None, claim).await.status(), 404);
+    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM clip_worker_keys").fetch_one(&app.state.db).await.unwrap();
+    assert_eq!(n, 0);
 }
