@@ -23,8 +23,13 @@ If any of the "no" rows matter to you, copy `/var/backups/autobracket` somewhere
 yourself (e.g. `rsync` to another host from a cron job); the files are self-contained and safe
 to copy at any moment, since each one is renamed into place only after it was verified.
 
-Not covered at all: uploaded replays (`replay_dir`, large and reproducible from the players'
-own files), the organiser key (it is not on the server: keep your own copy, README "Backups"),
+Uploaded replays are not part of this kit's snapshots, but they are archived off the server
+every night: a separate nightly job on another machine pulls new and changed replay files
+incrementally, verifies each copy by checksum, and never deletes anything locally when a file
+later disappears from the server. Generated clips are not archived, since they regenerate from
+the replays. Restoring means copying the archived replay files back into `replay_dir`.
+
+Not covered at all: the organiser key (it is not on the server: keep your own copy, README "Backups"),
 and the config in `/etc/autobracket` (no secret; keep a copy in your notes or a repo).
 
 ## What a run does
