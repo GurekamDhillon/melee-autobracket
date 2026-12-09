@@ -154,7 +154,10 @@ async fn idp_intent_hook_shapes_create_user_for_the_v4_login() {
                 "human": {
                     "profile": {"givenName": "", "familyName": ""},
                     "email": {"email": "", "sendCode": {}},
-                    "idpLinks": [{"idpId": "idp1", "userId": "4242", "userName": "nana"}],
+                    "idpLinks": [
+                        {"idpId": "idp1", "userId": "4242", "userName": "zitadel-name"},
+                        {"idpId": "other", "userId": "77"},
+                    ],
                 },
             },
         },
@@ -169,6 +172,15 @@ async fn idp_intent_hook_shapes_create_user_for_the_v4_login() {
     assert_eq!(create["human"]["profile"]["familyName"], "(Discord)");
     assert_eq!(create["human"]["email"], json!({"email": "4242@users.invalid", "isVerified": true}));
     assert_eq!(create["human"]["idpLinks"][0]["userId"], "4242", "the IdP link is kept");
+    assert_eq!(
+        create["human"]["idpLinks"][0]["userName"], "zitadel-name",
+        "Zitadel's own link name is kept"
+    );
+    assert_eq!(
+        create["human"]["idpLinks"][1],
+        json!({"idpId": "other", "userId": "77"}),
+        "another IdP's link is left alone"
+    );
     assert!(create["human"].get("metadata").is_none());
     assert_eq!(create["metadata"][0], json!({"key": "discord_id", "value": id64}));
     let add = &out["addHumanUser"];
@@ -216,6 +228,30 @@ async fn idp_intent_hook_names_the_discord_idp_link_for_a_generic_oauth_intent()
     assert_eq!(out["addHumanUser"]["idpLinks"], link);
     assert_eq!(out["createUser"]["username"], "discord-4242");
     assert_eq!(out["createUser"]["human"]["profile"]["familyName"], "(Discord)");
+}
+
+/// A Discord user object with no username and no global name: the link name and the given name
+/// fall back to the Discord id, so CreateUser has no empty name and the login app no reason to
+/// show its "complete your registration" form.
+#[tokio::test]
+async fn idp_intent_hook_falls_back_to_the_discord_id_without_a_username() {
+    let app = TestApp::spawn_identity(|_| {}).await;
+    let body = json!({
+        "fullMethod": "/zitadel.user.v2.UserService/RetrieveIdentityProviderIntent",
+        "response": {
+            "details": {},
+            "idpInformation": {"idpId": "idp1", "userId": "4242", "rawInformation": {"id": "4242"}},
+            "createUser": {
+                "human": {"profile": {}, "email": {}, "idpLinks": [{"idpId": "idp1", "userId": "4242"}]},
+            },
+        },
+    });
+    let res = hook(&app, "/hooks/zitadel/idp-intent", "k-idp", &body).await;
+    assert_eq!(res.status(), 200);
+    let out: Value = res.json().await.unwrap();
+    let human = &out["createUser"]["human"];
+    assert_eq!(human["idpLinks"][0]["userName"], "4242");
+    assert_eq!(human["profile"]["givenName"], "4242");
 }
 
 /// A user created without the `discord_id` metadata (the login app's registration form) is

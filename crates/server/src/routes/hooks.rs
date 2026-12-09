@@ -148,7 +148,11 @@ async fn idp_intent(
     .await?;
     tx.commit().await?;
 
-    let shown = global.clone().unwrap_or_else(|| username.clone());
+    // A Discord account with no username left: the id, so no name is empty (an empty given name
+    // sends the login app to its "complete your registration" form; an empty link name fails
+    // CreateUser).
+    let link_name = if username.is_empty() { id.clone() } else { username.clone() };
+    let shown = global.clone().unwrap_or_else(|| link_name.clone());
     let profile = json!({
         "givenName": shown, "familyName": "(Discord)", "displayName": shown, "nickName": username,
     });
@@ -178,7 +182,6 @@ async fn idp_intent(
     // `userName`, the login app passes them to CreateUser unchanged, and CreateUser refuses an
     // empty `IDPLink.UserName` ("value length must be between 1 and 200 runes"): the new player
     // got no account. Name the Discord link.
-    let link_name = if username.is_empty() { id.clone() } else { username.clone() };
     let name_links = |links: Option<&mut Value>| {
         for link in links.and_then(Value::as_array_mut).into_iter().flatten() {
             let ours = link.get("idpId").and_then(Value::as_str) == Some(cfg.discord_idp_id.as_str());
