@@ -254,6 +254,137 @@ async fn idp_intent_hook_falls_back_to_the_discord_id_without_a_username() {
     assert_eq!(human["profile"]["givenName"], "4242");
 }
 
+/// Signs `signed` at time `t` with `key` and sends `sent` (the same text unless a test tampers
+/// with it); returns the status and the raw body.
+async fn hook_raw(
+    app: &TestApp,
+    path: &str,
+    key: &str,
+    t: i64,
+    signed: &str,
+    sent: &str,
+) -> (u16, Vec<u8>) {
+    let mut mac = Hmac::<Sha256>::new_from_slice(key.as_bytes()).unwrap();
+    mac.update(format!("{t}.{signed}").as_bytes());
+    let sig = hex::encode(mac.finalize().into_bytes());
+    let res = reqwest::Client::new()
+        .post(format!("{}{path}", app.url))
+        .header("zitadel-signature", format!("t={t},v1={sig}"))
+        .header("content-type", "application/json")
+        .body(sent.to_string())
+        .send()
+        .await
+        .unwrap();
+    (res.status().as_u16(), res.bytes().await.unwrap().to_vec())
+}
+
+fn retry_intent(discord: &str) -> String {
+    json!({
+        "fullMethod": "/zitadel.user.v2.UserService/RetrieveIdentityProviderIntent",
+        "response": {
+            "details": {},
+            "idpInformation": {
+                "idpId": "idp1",
+                "userId": discord,
+                "rawInformation": {"id": discord, "username": "nana", "global_name": "Nana"},
+            },
+            "createUser": {
+                "human": {"profile": {}, "email": {}, "idpLinks": [{"idpId": "idp1", "userId": discord}]},
+            },
+        },
+    })
+    .to_string()
+}
+
+/// Zitadel retries a delivery with the same signed body (task 1.11: the retry used to get 400
+/// and the sign-in failed): the retry gets the first delivery's answer byte for byte, and the
+/// hook's side effects do not run again.
+#[tokio::test]
+async fn hook_retry_gets_the_first_answer_without_running_again() {
+    let app = TestApp::spawn_identity(|_| {}).await;
+    let t = now_unix();
+    // idp-intent: the Discord profile is written by the first delivery only.
+    let intent = retry_intent("4242");
+    let first = hook_raw(&app, "/hooks/zitadel/idp-intent", "k-idp", t, &intent, &intent).await;
+    assert_eq!(first.0, 200, "{}", String::from_utf8_lossy(&first.1));
+    sqlx::query("UPDATE discord_profiles SET username = 'later' WHERE discord_id = '4242'")
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    let again = hook_raw(&app, "/hooks/zitadel/idp-intent", "k-idp", t, &intent, &intent).await;
+    assert_eq!(again, first, "the retry gets the first answer verbatim");
+    let name: String =
+        sqlx::query_scalar("SELECT username FROM discord_profiles WHERE discord_id = '4242'")
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+    assert_eq!(name, "later", "the retry did not write the profile again");
+
+    // token: the Discord id is bound by the first delivery only.
+    let token = json!({
+        "user": {"id": "sub-retry"},
+        "user_metadata": [{"key": "discord_id", "value": base64::engine::general_purpose::STANDARD.encode("777")}],
+        "user_grants": [{"project_id": "p1", "resource_owner": "o1", "roles": ["autobracket-admins"]}],
+    })
+    .to_string();
+    let first = hook_raw(&app, "/hooks/zitadel/token", "k-token", t, &token, &token).await;
+    assert_eq!(first.0, 200, "{}", String::from_utf8_lossy(&first.1));
+    sqlx::query("UPDATE accounts SET discord_id = NULL WHERE sub = 'sub-retry'")
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    let again = hook_raw(&app, "/hooks/zitadel/token", "k-token", t, &token, &token).await;
+    assert_eq!(again, first, "the retry gets the first answer verbatim");
+    let bound: Option<String> =
+        sqlx::query_scalar("SELECT discord_id FROM accounts WHERE sub = 'sub-retry'")
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+    assert_eq!(bound, None, "the retry did not bind the Discord id again");
+}
+
+/// What a retry does not cover stays refused: a stale timestamp, a signature reused on another
+/// body, another hook's path; a first delivery refused for its content gets the same refusal
+/// again.
+#[tokio::test]
+async fn hook_retry_does_not_open_real_replays() {
+    let app = TestApp::spawn_identity(|_| {}).await;
+    let bad = br#"{"error":"bad request"}"#.to_vec();
+    let intent = retry_intent("4343");
+
+    // Stale (outside the freshness window): refused, and nothing was recorded.
+    let stale = now_unix() - 301;
+    let res = hook_raw(&app, "/hooks/zitadel/idp-intent", "k-idp", stale, &intent, &intent).await;
+    assert_eq!(res, (400, bad.clone()));
+
+    // A signature reused on another body: refused before and after the signed body's delivery.
+    let t = now_unix();
+    let tampered = retry_intent("4444");
+    let res = hook_raw(&app, "/hooks/zitadel/idp-intent", "k-idp", t, &intent, &tampered).await;
+    assert_eq!(res, (400, bad.clone()), "tampered before the first delivery");
+    let first = hook_raw(&app, "/hooks/zitadel/idp-intent", "k-idp", t, &intent, &intent).await;
+    assert_eq!(first.0, 200);
+    let res = hook_raw(&app, "/hooks/zitadel/idp-intent", "k-idp", t, &intent, &tampered).await;
+    assert_eq!(res, (400, bad.clone()), "tampered after the first delivery");
+    // The same signed body at another hook (another key): refused, not the cached answer.
+    let res = hook_raw(&app, "/hooks/zitadel/token", "k-idp", t, &intent, &intent).await;
+    assert_eq!(res, (400, bad.clone()), "another hook's key");
+    let profiles: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM discord_profiles WHERE discord_id IN ('4343', '4444')",
+    )
+    .fetch_one(&app.state.db)
+    .await
+    .unwrap();
+    assert_eq!(profiles, 1, "only the signed body's profile");
+
+    // A first delivery refused for its content (another IdP): the retry gets the same refusal.
+    let other = intent.replace("\"idp1\"", "\"not-discord\"");
+    let first = hook_raw(&app, "/hooks/zitadel/idp-intent", "k-idp", t, &other, &other).await;
+    assert_eq!(first, (400, bad.clone()));
+    let again = hook_raw(&app, "/hooks/zitadel/idp-intent", "k-idp", t, &other, &other).await;
+    assert_eq!(again, first);
+}
+
 /// A user created without the `discord_id` metadata (the login app's registration form) is
 /// bound from their Discord IdP link through Zitadel's API, and the metadata is written back.
 #[tokio::test]
@@ -377,7 +508,8 @@ async fn token_hook_binds_discord_from_the_idp_link_without_metadata() {
         &app,
         "/hooks/zitadel/token",
         "k-token",
-        // A different body: the same one in the same second is a replayed signature.
+        // A different body: the same one in the same second is a retry, answered from the
+        // first delivery without running the hook.
         &json!({"user": {"id": "sub-linked"}, "user_metadata": [], "user_grants": [], "again": 1}),
     )
     .await;

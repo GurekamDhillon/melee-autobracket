@@ -132,9 +132,17 @@ peers get 404, and (unless `identity.hook_refuse_forwarded = false`) so does any
 
 - **Signature first, on raw bytes, before any JSON parsing.** Header `zitadel-signature: t=<unix>,v1=<hex>[,v1=<hex>…]`
   (parts in any order, several `v1` allowed for key rotation); HMAC-SHA256 with that hook's own key over
-  `"<t>.<raw body>"`, constant-time; `|now − t| ≤ 300` in both directions; a `(t, v1)` pair seen in the
-  last 5 minutes is refused (in-memory replay cache). Any failure: 400 with body `{"error":"bad request"}`
-  and no detail. Body ≤ 256 KiB.
+  `"<t>.<raw body>"`, constant-time; `|now − t| ≤ 300` in both directions. Any failure: 400 with body
+  `{"error":"bad request"}` and no detail. Body ≤ 256 KiB.
+- **A `(t, v1)` pair runs the hook once** (in-memory cache, entries kept 10 minutes). Zitadel retries
+  a delivery with the same signed bytes, so a second sighting of a verified pair is a retry: it gets the
+  first delivery's status and body verbatim, and the hook's writes do not run again (until Dec 8 it got
+  400, which failed the sign-in). A retry while the first is still running waits up to 10 s for its
+  answer, then gets 503. A 4xx is replayed like a 200; a 5xx is not kept, so the retry runs the hook
+  again (both hooks' writes are idempotent upserts). A signature on other bytes, another hook's key or
+  a stale `t` fails verification before the cache is read, so an answer only ever goes to a request
+  that passed every check the first one did. Both hooks (`idp-intent`, `token`) use it: each answer
+  depends only on the signed body.
 - **Never log hook bodies** (the intent response carries the Discord access token). Logs carry the hook
   name, outcome and at most key names.
 - Discord-sourced strings are untrusted: control characters removed, `username` cut to 32 characters,
