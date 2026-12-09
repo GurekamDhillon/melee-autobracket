@@ -177,6 +177,47 @@ async fn idp_intent_hook_shapes_create_user_for_the_v4_login() {
     assert!(out.get("updateUser").is_none(), "no second user_action");
 }
 
+/// The intent as Zitadel v4 really sends it for Discord, a generic OAuth IdP: its user mapper has
+/// no preferred username, so protojson leaves out `userName` in `idpInformation` and in the IdP
+/// links, and `username` in both user shapes. The login app passes the links to `CreateUser`
+/// unchanged, and an empty `IDPLink.UserName` fails validation ("value length must be between 1
+/// and 200 runes"), so the new player never got an account. The hook names the Discord link.
+#[tokio::test]
+async fn idp_intent_hook_names_the_discord_idp_link_for_a_generic_oauth_intent() {
+    let app = TestApp::spawn_identity(|_| {}).await;
+    let body = json!({
+        "fullMethod": "/zitadel.user.v2.UserService/RetrieveIdentityProviderIntent",
+        "response": {
+            "details": {},
+            "idpInformation": {
+                "idpId": "idp1",
+                "userId": "4242",
+                "rawInformation": {"id": "4242", "username": "nana", "global_name": "Nana", "avatar": "abc123"},
+            },
+            "addHumanUser": {
+                "profile": {},
+                "email": {},
+                "idpLinks": [{"idpId": "idp1", "userId": "4242"}],
+            },
+            "createUser": {
+                "human": {
+                    "profile": {},
+                    "email": {},
+                    "idpLinks": [{"idpId": "idp1", "userId": "4242"}],
+                },
+            },
+        },
+    });
+    let res = hook(&app, "/hooks/zitadel/idp-intent", "k-idp", &body).await;
+    assert_eq!(res.status(), 200);
+    let out: Value = res.json().await.unwrap();
+    let link = json!([{"idpId": "idp1", "userId": "4242", "userName": "nana"}]);
+    assert_eq!(out["createUser"]["human"]["idpLinks"], link);
+    assert_eq!(out["addHumanUser"]["idpLinks"], link);
+    assert_eq!(out["createUser"]["username"], "discord-4242");
+    assert_eq!(out["createUser"]["human"]["profile"]["familyName"], "(Discord)");
+}
+
 /// A user created without the `discord_id` metadata (the login app's registration form) is
 /// bound from their Discord IdP link through Zitadel's API, and the metadata is written back.
 #[tokio::test]

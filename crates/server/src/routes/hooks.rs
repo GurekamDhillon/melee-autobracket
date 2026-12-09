@@ -172,11 +172,28 @@ async fn idp_intent(
     // `resolveCreateUser` / `buildCreateUserRequest`): shaping only `addHumanUser` left
     // `createUser` without a given/family name, so the login app showed its "complete your
     // registration" form and created the user without our metadata. Shape both.
+    //
+    // Discord is a generic OAuth IdP, whose user mapper has no preferred username
+    // (internal/idp/providers/oauth/mapper.go), so Zitadel builds the IdP links with an empty
+    // `userName`, the login app passes them to CreateUser unchanged, and CreateUser refuses an
+    // empty `IDPLink.UserName` ("value length must be between 1 and 200 runes"): the new player
+    // got no account. Name the Discord link.
+    let link_name = if username.is_empty() { id.clone() } else { username.clone() };
+    let name_links = |links: Option<&mut Value>| {
+        for link in links.and_then(Value::as_array_mut).into_iter().flatten() {
+            let ours = link.get("idpId").and_then(Value::as_str) == Some(cfg.discord_idp_id.as_str());
+            let unnamed = link.get("userName").and_then(Value::as_str).is_none_or(str::is_empty);
+            if let (true, true, Some(link)) = (ours, unnamed, link.as_object_mut()) {
+                link.insert("userName".into(), json!(link_name));
+            }
+        }
+    };
     if let Some(add) = response.get_mut("addHumanUser").and_then(Value::as_object_mut) {
         add.insert("username".into(), json!(format!("discord-{id}")));
         add.insert("profile".into(), profile.clone());
         add.insert("email".into(), email.clone());
         add.insert("metadata".into(), metadata.clone());
+        name_links(add.get_mut("idpLinks"));
     }
     if let Some(create) = response.get_mut("createUser").and_then(Value::as_object_mut) {
         create.insert("username".into(), json!(format!("discord-{id}")));
@@ -187,6 +204,7 @@ async fn idp_intent(
             human.insert("email".into(), email.clone());
             // The deprecated per-human metadata and the top-level one together fail validation.
             human.remove("metadata");
+            name_links(human.get_mut("idpLinks"));
         }
     }
     // `updateHumanUser` (UpdateHumanUserRequest) carries the profile at its top level; Zitadel v4's
