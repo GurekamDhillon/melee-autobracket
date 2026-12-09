@@ -332,9 +332,7 @@ async fn leaderboard(
             .bind(season)
             .fetch_one(&mut *conn)
             .await?;
-    let queued: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ladder_queue WHERE away = 0")
-        .fetch_one(&mut *conn)
-        .await?;
+    let queued = queue::queued_count(&mut conn, now).await?;
     type Latest = (i64, i64, i64, i64, i64, Option<i64>, Option<String>, Option<String>);
     let latest: Vec<Latest> = sqlx::query_as(concat!(
         "SELECT s.id, s.a, s.b, s.wins_a, s.wins_b, s.winner, ",
@@ -717,6 +715,9 @@ async fn set(
         "reason": reason,
         "created_at": created,
         "ended_at": ended,
+        // The signed-in viewer plays this set and it still takes games: the page offers the
+        // replay upload (`POST /ladder/api/sets/{id}/replays`, upload.rs).
+        "upload": st == "active" && me.is_some_and(|m| m == a || m == b),
         "games": games.iter().zip(&uploads).map(|(g, u)| json!({
             "game_no": g.0, "state": g.1, "reason": g.2, "seen_a": g.3 == 1, "seen_b": g.4 == 1,
             "stage": g.5, "char_a": g.6, "char_b": g.7, "winner": g.8, "stocks_a": g.9,
@@ -903,27 +904,43 @@ async fn queue_status(
     Ok(per_viewer(Json(queue::status(&state, user.account_id, now).await?), true))
 }
 
+/// Who is calling: the game client (a bearer) or the website's queue page (a web session).
+fn seen_by(headers: &HeaderMap, presence: &Presence) -> queue::Seen {
+    if headers.contains_key(header::AUTHORIZATION) {
+        queue::Seen::Client { busy: presence.busy() }
+    } else {
+        queue::Seen::Page
+    }
+}
+
 /// `POST /ladder/api/presence` (`?busy=1` allowed): the player's client or queue page is here,
 /// so their side of a pending pairing is ready and they are no longer `away`
-/// ([`queue::touch`]). A web session needs the CSRF header and Origin, as every write does; a
-/// bearer does not. Answers the queue status, as `GET /ladder/api/queue`.
+/// ([`queue::touch`]); it is also the heartbeat that keeps their queue entry alive. A web
+/// session needs the CSRF header and Origin, as every write does; a bearer does not. Answers
+/// the queue status, as `GET /ladder/api/queue`.
 async fn presence(
     State(state): State<AppState>,
     Query(presence): Query<Presence>,
+    headers: HeaderMap,
     LadderUser(user): LadderUser,
 ) -> Result<Response, ApiError> {
     cfg(&state)?;
     let now = now_unix();
-    queue::touch(&state, user.account_id, now, presence.busy()).await?;
+    queue::touch_as(&state, user.account_id, now, seen_by(&headers, &presence)).await?;
     Ok(per_viewer(Json(queue::status(&state, user.account_id, now).await?), true))
 }
 
 /// `POST /ladder/api/queue`: join. Refusals carry a `code`: `not_member`, `no_code`, `in_set` (with
 /// `set_id`), `in_bracket` (a bracket set in play, with `event_id` and `bracket_set`) or
 /// `cooldown` (with `until`).
-async fn join(State(state): State<AppState>, LadderUser(user): LadderUser) -> Result<StatusCode, ApiError> {
+async fn join(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    LadderUser(user): LadderUser,
+) -> Result<StatusCode, ApiError> {
     cfg(&state)?;
-    match queue::join(&state, user.account_id, now_unix()).await? {
+    let seen = seen_by(&headers, &Presence::default());
+    match queue::join_as(&state, user.account_id, now_unix(), seen).await? {
         Ok(()) => Ok(StatusCode::NO_CONTENT),
         Err(r) => {
             let status = match r {

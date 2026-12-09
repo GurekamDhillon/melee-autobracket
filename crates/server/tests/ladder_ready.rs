@@ -163,7 +163,9 @@ async fn an_expired_pairing_requeues_both_and_the_unseen_one_is_away() {
     assert!(ladder::queue::pair(&app.state, ready_by + 1).await.unwrap().is_empty());
     assert_eq!(status(&app, unseen).await["state"], "queued");
     // (The background tick may pair them first: either way exactly one new pairing exists.)
-    let _ = ladder::queue::pair(&app.state, ready_by + 2).await.unwrap();
+    // At the real clock: the poll just now keeps the entry alive `queue_client_alive_secs` from
+    // now, not from the ticks' made-up `ready_by` above.
+    let _ = ladder::queue::pair(&app.state, now_unix()).await.unwrap();
     let sets: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ladder_sets").fetch_one(&app.state.db).await.unwrap();
     assert_eq!(sets, 1);
 }

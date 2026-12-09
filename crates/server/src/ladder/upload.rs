@@ -23,6 +23,15 @@
 //!   in a set forfeit the set (ingest::settle).
 //! - Disagreements, disputes and `verify_sample_pct` of the rest go to the re-simulation
 //!   verifier (`AppState::resim`); a divergence marks the game disputed.
+//! - `POST /ladder/api/sets/{set}/replays`: the website's fallback for a player not on our
+//!   client (stock Slippi, no Launcher broadcast): a set's player drops their `.slp` files on the
+//!   set page (web session; one file per request). The same checks and rules as a signed upload
+//!   (the replay must be this set's game, uids against proven ones, the size cap, one copy per
+//!   side and game, both-sides-agree or the lone-upload wait), with what a signature adds taken
+//!   away: a web copy is recorded with `key_id` 0 and `web` 1, only a finished game is taken,
+//!   and it never vouches for the opponent's uid (its "opponent" is only what the file says, not
+//!   what the uploader's client saw in matchmaking). Its own uid is vouched for as any upload's:
+//!   proven, the opponent's signed upload or the opponent's broadcast; otherwise it is held.
 
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, State};
@@ -57,6 +66,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/ladder/api/games",
             post(upload).layer(DefaultBodyLimit::max(BODY_CAP)),
+        )
+        .route(
+            "/ladder/api/sets/{set}/replays",
+            post(web_upload).layer(DefaultBodyLimit::max(BODY_CAP)),
         )
         .route("/ladder/api/sets/{set}/games/{game}/confirm", post(confirm))
         .route("/ladder/api/sets/{set}/games/{game}/dispute", post(dispute))
@@ -337,9 +350,42 @@ async fn upload(
     // good on a second try.
     tx.commit().await?;
 
-    let out = record(&state, cfg, key_acc, &sg, end, &body, &sha, now).await?;
+    let origin = Origin {
+        set_id: sg.set_id,
+        key_id: sg.key_id,
+        game_no: Some(sg.game_no),
+        claim: Some((&sg.opp_uid, &sg.opp_code)),
+    };
+    let out = record(&state, cfg, key_acc, &origin, end, &body, &sha, now).await?;
+    answer(&state, user.account_id, out, &sha).await
+}
+
+/// `POST /ladder/api/sets/{set}/replays`: a set player's own `.slp` from the set page (web
+/// session, CSRF header and Origin as every write). Answers as `POST /ladder/api/games`. Refused:
+/// `not_in_set` (not a player of this active set), `too_large`, `bad_replay` (unreadable, not
+/// finished, no Slippi uids), `wrong_game`, `uid_mismatch`, `too_many_games`,
+/// `game_key_conflict`; the same file again answers the stored game.
+async fn web_upload(
+    State(state): State<AppState>,
+    user: crate::identity::WebUser,
+    Path(set_id): Path<i64>,
+    body: Bytes,
+) -> Result<Json<Value>, ApiError> {
+    let cfg = cfg(&state)?;
+    let now = now_unix();
+    if body.len() > cfg.upload_max_bytes {
+        return Err(refuse(StatusCode::PAYLOAD_TOO_LARGE, "too_large", "replay too large"));
+    }
+    let sha = hex::encode(Sha256::digest(&body));
+    let origin = Origin { set_id, key_id: 0, game_no: None, claim: None };
+    let out = record(&state, cfg, user.account_id, &origin, "game", &body, &sha, now).await?;
+    answer(&state, user.account_id, out, &sha).await
+}
+
+/// An upload's answer, after the verifier is started when wanted.
+async fn answer(state: &AppState, account: i64, out: Recorded, sha: &str) -> Result<Json<Value>, ApiError> {
     if out.verify {
-        spawn_verify(state.clone(), out.set_id, out.game_id, sha.clone());
+        spawn_verify(state.clone(), out.set_id, out.game_id, sha.to_string());
     }
     // The set as the site has it, from the uploader's side: the client's score and its leaving
     // the set come from here, never from a count of its own.
@@ -349,12 +395,21 @@ async fn upload(
             .fetch_optional(&state.db)
             .await?;
     let set = set.map(|(a, st, wa, wb)| {
-        let wins = if a == user.account_id { [wa, wb] } else { [wb, wa] };
+        let wins = if a == account { [wa, wb] } else { [wb, wa] };
         json!({ "state": st, "wins": wins })
     });
     Ok(Json(json!({
         "set_id": out.set_id, "game_id": out.game_id, "state": out.state, "held": out.held, "set": set,
     })))
+}
+
+/// Where a copy came from: a signed upload (its key, the client's game number and the opponent
+/// it signed for) or the website (`key_id` 0, none of those).
+struct Origin<'a> {
+    set_id: i64,
+    key_id: i64,
+    game_no: Option<i64>,
+    claim: Option<(&'a str, &'a str)>,
 }
 
 struct Recorded {
@@ -371,7 +426,7 @@ async fn record(
     state: &AppState,
     cfg: &LadderConfig,
     account: i64,
-    sg: &Signed,
+    sg: &Origin<'_>,
     end: &str,
     body: &[u8],
     sha: &str,
@@ -387,7 +442,7 @@ async fn record(
     let Some((a, b, code_a, code_b, best_of)) = set.filter(|s| s.0 == account || s.1 == account) else {
         return Err(refuse(StatusCode::CONFLICT, "not_in_set", "not your active set"));
     };
-    if sg.game_no < 1 || sg.game_no > 2 * best_of + 4 {
+    if sg.game_no.is_some_and(|n| n < 1 || n > 2 * best_of + 4) {
         return Err(refuse(StatusCode::BAD_REQUEST, "bad_game_no", "game number out of range"));
     }
     let side: i64 = i64::from(account == b && account != a);
@@ -411,7 +466,9 @@ async fn record(
     if own_uid.is_empty() || opp_uid.is_empty() {
         return Err(refuse(StatusCode::UNPROCESSABLE_ENTITY, "bad_replay", "the replay carries no Slippi uids"));
     }
-    if sg.opp_uid != opp_uid || replay::normalize_code(&sg.opp_code).as_deref() != Some(opp_code.as_str()) {
+    if sg.claim.is_some_and(|(uid, code)| {
+        uid != opp_uid || replay::normalize_code(code).as_deref() != Some(opp_code.as_str())
+    }) {
         return Err(refuse(
             StatusCode::UNPROCESSABLE_ENTITY,
             "opponent_mismatch",
@@ -609,15 +666,15 @@ async fn record(
     };
     sqlx::query(
         "INSERT INTO ladder_uploads (game_id, set_id, side, account_id, key_id, client_game_no,
-             replay_sha256, own_uid, opp_uid, opp_code, end_kind, trace_sha256, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             replay_sha256, own_uid, opp_uid, opp_code, end_kind, trace_sha256, created_at, web)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(game_id)
     .bind(sg.set_id)
     .bind(side)
     .bind(account)
     .bind(sg.key_id)
-    .bind(sg.game_no)
+    .bind(sg.game_no.unwrap_or(0))
     .bind(sha)
     .bind(&own_uid)
     .bind(&opp_uid)
@@ -625,6 +682,7 @@ async fn record(
     .bind(end)
     .bind(&trace)
     .bind(now)
+    .bind(i64::from(sg.key_id == 0))
     .execute(&mut *tx)
     .await?;
     if verify {
@@ -658,7 +716,7 @@ async fn record(
         .await?;
     tx.commit().await?;
     store_replay(state, sg.set_id, sha, body);
-    tracing::info!(set = sg.set_id, game = game_id, side, end, state = %st, held, "ladder upload");
+    tracing::info!(set = sg.set_id, game = game_id, side, end, state = %st, held, web = sg.key_id == 0, "ladder upload");
     Ok(Recorded { set_id: sg.set_id, game_id, state: st, held: held == 1, verify })
 }
 
@@ -709,6 +767,7 @@ async fn disputed(
 
 /// Per side: may that side's uploads count? Its account's uid is proven, or the opponent's
 /// signed upload in this set (another account and key) names the uid the side's uploads carry.
+/// A web copy (`key_id` 0) never vouches: its opponent uid is only what the file says.
 pub(super) async fn vouched(conn: &mut SqliteConnection, set_id: i64) -> Result<[bool; 2], sqlx::Error> {
     let (a, b): (i64, i64) = sqlx::query_as("SELECT a, b FROM ladder_sets WHERE id = ?")
         .bind(set_id)
@@ -725,7 +784,7 @@ pub(super) async fn vouched(conn: &mut SqliteConnection, set_id: i64) -> Result<
         let attested: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM ladder_uploads u JOIN ladder_uploads v
                  ON v.set_id = u.set_id AND v.side != u.side AND v.opp_uid = u.own_uid
-                    AND v.account_id != u.account_id AND v.key_id != u.key_id
+                    AND v.account_id != u.account_id AND v.key_id != u.key_id AND v.key_id <> 0
              WHERE u.set_id = ? AND u.side = ?",
         )
         .bind(set_id)
@@ -743,7 +802,7 @@ pub(super) async fn prove_vouched(conn: &mut SqliteConnection, set_id: i64, now:
     let rows: Vec<(i64, String)> = sqlx::query_as(
         "SELECT DISTINCT u.account_id, u.own_uid FROM ladder_uploads u
          JOIN ladder_uploads v ON v.set_id = u.set_id AND v.side != u.side AND v.opp_uid = u.own_uid
-              AND v.account_id != u.account_id AND v.key_id != u.key_id
+              AND v.account_id != u.account_id AND v.key_id != u.key_id AND v.key_id <> 0
          JOIN ladder_games g ON g.id = u.game_id AND g.state = 'counted'
          WHERE u.set_id = ?",
     )

@@ -1,11 +1,13 @@
 # Ladder: members-only rated quick queue
 
-The ladder site is `melee.rs` (placeholder until it is set up). Players use plain Slippi
-(Launcher and Dolphin) and nothing else. There is no uploader, companion app or client plugin.
-Every client goes through the same flow, and Slippi's behaviour is the spec. That includes
-Hero's Melee Unlocked and our own Rust build ("a faster Slippi client"): they broadcast their
-51441 feed through Slippi Launcher and connect by Slippi Direct like anyone else. No ladder
-feature depends on the client.
+The ladder site is `melee.rs` (placeholder until it is set up). Players can use plain Slippi
+(Launcher and Dolphin): they queue on the website, broadcast through Slippi Launcher and connect
+by Slippi Direct, and Slippi's behaviour is the spec. Results reach the site three ways: the
+Launcher broadcasts; our own Rust build's direct report (it queues in-game and uploads each
+finished game itself, signed; see [The game's own client](#the-games-own-client)); and, as a
+fallback for a player on stock Slippi without a broadcast, their `.slp` files dropped on the set
+page ([Website replay upload](#website-replay-upload)). No ladder rule depends on the client: all
+three feed the same counting rules.
 
 ## How a player plays
 
@@ -206,6 +208,18 @@ account's Spectator ID. Its **Spectate Remote Control** feature (Launcher settin
   pending pairing drops it the same way and re-queues the other player. A player in a pending
   pairing cannot join or change their linked code; uploads and broadcasts are not accepted for
   a pending set.
+- **Queue liveness.** A queue entry lives only while its player is seen: the game client's poll
+  (bearer `GET /ladder/api/queue`, `GET /ladder/api/me` or `POST /ladder/api/presence`) sets
+  `ladder_queue.client_until` to now + `queue_client_alive_secs` (10 s; the client polls every
+  3 s while queued), or + `queue_busy_alive_secs` (600 s) after a `busy=1` poll, since the client
+  does not poll during an online fight; the web queue page's `POST /ladder/api/presence` (every
+  3 s while open; a hidden tab may run it once a minute) sets `page_until` to now +
+  `queue_page_alive_secs` (180 s). Joining counts as a sighting from whichever sent it. An entry
+  with both in the past is never paired, is not in the leaderboard's `queued` count, and is
+  dropped by the tick; the player's status is then `idle` (a stale entry joined again gets a new
+  queue time). A busy poll keeps the entry alive but is still no presence for the ready check.
+  A re-queue after a dropped pairing keeps the entry until the next sighting (180 s, or 600 s for
+  the `away` side, which is neither paired nor counted meanwhile).
 - **Client field.** Each game records what the file shows about its client. Broadcast copies
   are written by the watching Launcher, which writes the metadata, so this is usually
   `slippi-stream (gecko <hash>)`. Our engine's own exports carry a marker (`gd-rust`). Hero's
@@ -266,9 +280,36 @@ The game uploads each finished ladder game itself, signed by a key made for that
   forfeited by the side that dropped (`forfeit: did not come back`; a bracket set advances the bracket).
 - A player may leave a set in play: `POST /ladder/api/sets/{id}/forfeit` (the game's "Forfeit set?") gives the set
   to the opponent (`forfeit: left the set`).
+- Website replay upload: see [below](#website-replay-upload); a web copy is an upload with `key_id` 0 and `web` 1.
 - Verifier: disagreements, disputes and `verify_sample_pct` of other uploads are re-simulated by `AppState::resim`
   (the `[verifier]` setting); the answer is kept in `ladder_games.verify`, and a divergence, early end or crash
   disputes the game. With `verifier.mode = "off"` the answer is `skipped`.
+
+### Website replay upload
+
+A set player not on our client (stock Slippi, no Launcher broadcast) drops their `.slp` files on the set page
+after playing: `POST /ladder/api/sets/{id}/replays` with one file's bytes as the body (web session: CSRF header
+and Origin; the page sends one request per file). The drop zone shows only to the set's two signed-in players
+while the set is active (`upload: true` in `GET /ladder/api/sets/{id}`). There is no no-JS form: every site write
+needs the `x-ab-csrf` header, which a plain form cannot send.
+
+It runs the signed upload's own checks (`upload::record`): the set must be the caller's active set (409
+`not_in_set`), `upload_max_bytes` (413 `too_large`), a readable finished replay with Slippi uids (422
+`bad_replay`), this set's two codes (422 `wrong_game`), each uid against that code's proven uid (403
+`uid_mismatch`), `too_many_games`, one copy per side and game (the same file again answers the stored game;
+another file for that game is 409 `game_key_conflict`). Answer as `POST /ladder/api/games`.
+
+Trust. A client upload's signature proves that the copy came from an install key registered to that account, that
+the request is fresh (time, nonce), and what the uploader's client saw in Slippi's matchmaking as the opponent (uid
+and code). It does not prove the file is genuine; that comes from the other side agreeing, or the verifier. A web
+copy is authenticated by the same account sign-in but has no key and no matchmaking claim: its "opponent uid" is
+only what the file says. So a web copy is recorded and counted exactly like an upload (a side's copy: both sides
+agreeing counts at once, a lone copy waits for the opponent's confirm or `lone_upload_secs`, a disagreement is
+disputed), with one thing taken away: it **never vouches for the opponent's uid** (`upload::vouched` and
+`prove_vouched` take only signed copies, `key_id <> 0`). The uploader's own copy is held unless their uid is
+proven, or vouched for by the opponent's signed upload or broadcast. Two web copies from players with unproven
+uids stay held: neither proves the other. Only finished games are taken (no `left`/`desync`: a stock client does
+not say who left).
 
 ## How the ruleset is enforced
 
@@ -394,7 +435,8 @@ Sign-up and check-in stay on the website.
 | POST | `/ladder/api/sets/{id}/games/{n}/keep` | the set's two players | keeps procedure game `n`'s wrong-stage game; it counts once both have; 204; 404 `no_keep` |
 | POST | `/ladder/api/admin/sets/{id}/procedure` `{action, ...}` | organisers (also `/admin/api/ladder/sets/{id}/procedure`) | `undo`, `set_stage {stage}`, `set_first {side}`, `restart_game`, `pause`, `resume`, `extend {secs}`; audited; 204; 400 `bad_action`, 404 `no_procedure`, 409 with the engine's code |
 | GET | `/admin/api/ladder/procedures` | organisers | the live bracket sets with a procedure, for the Review panel |
-| POST | `/ladder/api/presence` (`?busy=1`) | signed in (web: CSRF header and Origin) | the ready check's presence; answers the queue status |
+| POST | `/ladder/api/presence` (`?busy=1`) | signed in (web: CSRF header and Origin) | the ready check's presence and the queue entry's heartbeat; answers the queue status |
+| POST | `/ladder/api/sets/{id}/replays` | the set's two players (web session) | a `.slp` as the body ([Website replay upload](#website-replay-upload)); as `POST /ladder/api/games` |
 | GET | `/r/{share_id}`, `/r/{share_id}/{panel}.png`, `/ladder/api/recaps/{share_id}` | anyone with the link | a recap (see [Recaps](#recaps)) |
 | POST | `/ladder/api/recap/{share_id}/report` `{"game_id"}` | the set's two players | 204 |
 | GET | `/overlay/{key}/scorebug`, `/overlay/{key}/swing`, `/overlay/{key}/recap`, `/ladder/api/overlay/{key}`, `/ladder/api/overlay/{key}/recap` | anyone with the key | stream overlays (see [Stream overlays](#stream-overlays)) |
@@ -467,6 +509,9 @@ one_sided_wait_secs = 300
 no_show_secs = 600
 idle_secs = 1200
 ready_secs = 180                         # a new pairing waits this long for both clients (ready check)
+queue_client_alive_secs = 10             # a queue entry lives this long after the client's last poll (it polls every 3 s)
+queue_busy_alive_secs = 600              # ... after a busy=1 poll (no polls during an online fight, up to 8 min)
+queue_page_alive_secs = 180              # ... after the web queue page's heartbeat (hidden tabs tick about once a minute)
 no_show_cooldown_secs = 900              # doubled per repeat within no_show_memory_secs
 no_show_cooldown_max_secs = 604800
 no_show_memory_secs = 2592000

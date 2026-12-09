@@ -994,8 +994,9 @@ async fn pairing_waits_for_the_window_to_cover_the_gap() {
     drop(conn);
     // Queue directly with a known join time (the background tick uses the real clock).
     for acc in [a, b] {
-        sqlx::query("INSERT INTO ladder_queue (account_id, joined_at) VALUES (?, ?)")
-            .bind(acc).bind(now + 1000)
+        // Alive (queue liveness) past the pairing times below.
+        sqlx::query("INSERT INTO ladder_queue (account_id, joined_at, client_until) VALUES (?, ?, ?)")
+            .bind(acc).bind(now + 1000).bind(now + 100_000)
             .execute(&app.state.db).await.unwrap();
     }
     assert!(ladder::queue::pair(&app.state, now + 1000 + 10).await.unwrap().is_empty(), "gap 300 > window 200");

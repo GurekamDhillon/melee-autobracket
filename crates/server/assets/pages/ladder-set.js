@@ -88,6 +88,47 @@
     return tr;
   }
 
+  // The upload's refusals by code (the pages never show a server message).
+  const UPLOAD_REFUSAL = {
+    not_in_set: "Wrong set", too_large: "Too large", bad_replay: "Unreadable replay",
+    wrong_game: "Wrong game", uid_mismatch: "Uid mismatch",
+    too_many_games: "Game limit", game_key_conflict: "Already uploaded",
+  };
+
+  // A set player not on our client drops their .slp files here (one request per file, as the
+  // file's bytes); the games table then shows each game as recorded.
+  function uploads(setId) {
+    const drop = $("ld-drop"), input = $("ld-files"), state = $("ld-drop-state");
+    drop.hidden = false;
+    async function send(files) {
+      const lines = [];
+      let any = false;
+      for (const f of files) {
+        state.textContent = "Uploading " + f.name + "…";
+        const r = await fetch("/ladder/api/sets/" + encodeURIComponent(setId) + "/replays", {
+          method: "POST",
+          headers: { "x-ab-csrf": "1", accept: "application/json", "content-type": "application/octet-stream" },
+          body: f,
+        }).catch(() => null);
+        if (r && r.ok) { any = true; continue; }
+        const j = r ? await r.json().catch(() => null) : null;
+        lines.push(f.name + ": " + ((j && UPLOAD_REFUSAL[j.code]) || "Error " + (r ? r.status : dash)));
+      }
+      if (any && !lines.length) { location.reload(); return; }
+      state.textContent = lines.join(" · ");
+      if (any) setTimeout(() => location.reload(), 4000);
+    }
+    input.addEventListener("change", () => { if (input.files.length) send([...input.files]); input.value = ""; });
+    drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
+    drop.addEventListener("dragleave", () => drop.classList.remove("over"));
+    drop.addEventListener("drop", (e) => {
+      e.preventDefault();
+      drop.classList.remove("over");
+      const files = [...e.dataTransfer.files].filter((f) => /\.slp$/i.test(f.name));
+      if (files.length) send(files);
+    });
+  }
+
   async function me() {
     try { return (await getJson("/ladder/api/me")).account_id; } catch (_) { return null; }
   }
@@ -145,6 +186,7 @@
       }
       document.querySelector(".ld-head").before(hero);
     }
+    if (s.upload) uploads(s.id);
     creditIfArt($("main"));
     $("main").removeAttribute("aria-busy");
     // A bracket set the viewer plays: its procedure panel (ladder-procedure.js), with the

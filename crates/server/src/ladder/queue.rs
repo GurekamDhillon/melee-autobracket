@@ -129,11 +129,63 @@ impl Ruleset {
     }
 }
 
+/// Who saw a player: their game client (a bearer poll; `busy` when it says it is in another online
+/// game) or the website's queue page (a web session's `POST /ladder/api/presence`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Seen {
+    Client { busy: bool },
+    Page,
+}
+
+impl Seen {
+    /// Which queue column this sighting keeps alive (`client_until`, or `page_until` when true),
+    /// and until when.
+    fn alive(self, cfg: &LadderConfig, now: i64) -> (bool, i64) {
+        match self {
+            Seen::Client { busy: false } => (false, now + cfg.queue_client_alive_secs),
+            Seen::Client { busy: true } => (false, now + cfg.queue_busy_alive_secs),
+            Seen::Page => (true, now + cfg.queue_page_alive_secs),
+        }
+    }
+}
+
+/// Players in the queue now: alive (seen recently enough) and not `away` (the public "players
+/// queued" count).
+pub async fn queued_count(conn: &mut sqlx::SqliteConnection, now: i64) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar("SELECT COUNT(*) FROM ladder_queue WHERE away = 0 AND MAX(client_until, page_until) > ?")
+        .bind(now)
+        .fetch_one(conn)
+        .await
+}
+
+/// Drops queue entries whose player has not been seen in time (the game closed, the page shut):
+/// they are not paired and not counted even before this runs (each query checks the same).
+pub async fn drop_stale(state: &AppState, now: i64) -> Result<u64, sqlx::Error> {
+    let done = sqlx::query("DELETE FROM ladder_queue WHERE MAX(client_until, page_until) <= ?")
+        .bind(now)
+        .execute(&state.db)
+        .await?;
+    if done.rows_affected() > 0 {
+        tracing::info!(dropped = done.rows_affected(), "stale ladder queue entries dropped");
+    }
+    Ok(done.rows_affected())
+}
+
 pub fn window(cfg: &LadderConfig, waited: i64) -> f64 {
     (cfg.window_base + cfg.window_per_sec * waited.max(0) as f64).min(cfg.window_max)
 }
 
 pub async fn join(state: &AppState, account: i64, now: i64) -> Result<Result<(), Refusal>, sqlx::Error> {
+    join_as(state, account, now, Seen::Client { busy: false }).await
+}
+
+/// Joins, the join itself being a sighting by `seen` (the client or the queue page).
+pub async fn join_as(
+    state: &AppState,
+    account: i64,
+    now: i64,
+    seen: Seen,
+) -> Result<Result<(), Refusal>, sqlx::Error> {
     let cfg = state.cfg.ladder.as_ref().expect("ladder routes only exist with [ladder]");
     let mut tx = begin_write(&state.db).await?;
     if !super::members::is_member(&mut tx, cfg.members_only, &cfg.member_allow, account).await? {
@@ -163,13 +215,21 @@ pub async fn join(state: &AppState, account: i64, now: i64) -> Result<Result<(),
     if let Some(until) = until {
         return Ok(Err(Refusal::Cooldown { until }));
     }
-    // Joining again is also a sign of life: it clears `away`.
+    // Joining again is also a sign of life: it clears `away`. A stale entry not dropped yet is
+    // joined afresh (a new queue time).
+    let (page, until) = seen.alive(cfg, now);
     sqlx::query(
-        "INSERT INTO ladder_queue (account_id, joined_at) VALUES (?, ?)
-         ON CONFLICT (account_id) DO UPDATE SET away = 0",
+        "INSERT INTO ladder_queue (account_id, joined_at, client_until, page_until)
+             VALUES (?1, ?2, CASE WHEN ?4 THEN 0 ELSE ?3 END, CASE WHEN ?4 THEN ?3 ELSE 0 END)
+         ON CONFLICT (account_id) DO UPDATE SET away = 0,
+             client_until = CASE WHEN ?4 THEN client_until ELSE ?3 END,
+             page_until = CASE WHEN ?4 THEN ?3 ELSE page_until END,
+             joined_at = CASE WHEN MAX(client_until, page_until) > ?2 THEN joined_at ELSE ?2 END",
     )
         .bind(account)
         .bind(now)
+        .bind(until)
+        .bind(page)
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
@@ -193,7 +253,7 @@ pub async fn leave(state: &AppState, account: i64, now: i64) -> Result<(), sqlx:
             .execute(&mut *tx)
             .await?;
         let (other, joined, seen) = if a == account { (b, jb, sb) } else { (a, ja, sa) };
-        requeue(&mut tx, other, joined, !seen, now).await?;
+        requeue(&mut tx, state, other, joined, !seen, now).await?;
     }
     sqlx::query("DELETE FROM ladder_queue WHERE account_id = ?")
         .bind(account)
@@ -203,21 +263,33 @@ pub async fn leave(state: &AppState, account: i64, now: i64) -> Result<(), sqlx:
     Ok(())
 }
 
-/// Puts a player back in the queue with their original join time.
+/// Puts a player back in the queue with their original join time. Their entry lives until their
+/// next sighting sets it: long enough for a hidden queue page's heartbeat, and for an `away` player
+/// (perhaps in an online fight, when the client does not poll) one fight's length. An `away` entry
+/// is neither paired nor counted meanwhile.
 async fn requeue(
     conn: &mut sqlx::SqliteConnection,
+    state: &AppState,
     account: i64,
     joined: Option<i64>,
     away: bool,
     now: i64,
 ) -> Result<(), sqlx::Error> {
+    let cfg = state.cfg.ladder.as_ref().expect("ladder on");
+    let grace = if away {
+        cfg.queue_page_alive_secs.max(cfg.queue_busy_alive_secs)
+    } else {
+        cfg.queue_page_alive_secs.max(cfg.queue_client_alive_secs)
+    };
     sqlx::query(
-        "INSERT INTO ladder_queue (account_id, joined_at, away) VALUES (?, ?, ?)
-         ON CONFLICT (account_id) DO UPDATE SET away = excluded.away",
+        "INSERT INTO ladder_queue (account_id, joined_at, away, client_until) VALUES (?, ?, ?, ?)
+         ON CONFLICT (account_id) DO UPDATE SET away = excluded.away,
+             client_until = MAX(client_until, excluded.client_until)",
     )
     .bind(account)
     .bind(joined.unwrap_or(now))
     .bind(i64::from(away))
+    .bind(now + grace)
     .execute(conn)
     .await?;
     Ok(())
@@ -225,10 +297,30 @@ async fn requeue(
 
 /// A player's client was seen (`GET queue` / `GET me`): they are no longer `away`, and their side
 /// of a pending pairing is ready; when both sides are, the set starts (the no-show clock too).
-/// `busy` (the client says it is still in another game) is no sign of life: nothing changes.
-/// Cheap when there is nothing to do: one read, no write transaction.
+/// `busy` (the client says it is still in another game) is no sign of readiness: only the queue
+/// entry is kept alive (a longer while, [`Seen::Client`]). Cheap when there is nothing to do: one
+/// update of the player's own queue row, no write transaction.
 pub async fn touch(state: &AppState, account: i64, now: i64, busy: bool) -> Result<(), sqlx::Error> {
-    if busy {
+    touch_as(state, account, now, Seen::Client { busy }).await
+}
+
+/// A sighting by the game client or the queue page: the queue entry stays alive, and (unless the
+/// client is busy) the player is ready, as [`touch`] says.
+pub async fn touch_as(state: &AppState, account: i64, now: i64, seen: Seen) -> Result<(), sqlx::Error> {
+    if let Some(cfg) = state.cfg.ladder.as_ref() {
+        let (page, until) = seen.alive(cfg, now);
+        sqlx::query(
+            "UPDATE ladder_queue SET client_until = CASE WHEN ?3 THEN client_until ELSE ?1 END,
+                 page_until = CASE WHEN ?3 THEN ?1 ELSE page_until END
+             WHERE account_id = ?2",
+        )
+            .bind(until)
+            .bind(account)
+            .bind(page)
+            .execute(&state.db)
+            .await?;
+    }
+    if seen == (Seen::Client { busy: true }) {
         return Ok(());
     }
     let work: bool = sqlx::query_scalar(
@@ -304,8 +396,8 @@ async fn expire_pending(state: &AppState, now: i64) -> Result<(), sqlx::Error> {
             .bind(id)
             .execute(&mut *tx)
             .await?;
-        requeue(&mut tx, a, ja, !sa, now).await?;
-        requeue(&mut tx, b, jb, !sb, now).await?;
+        requeue(&mut tx, state, a, ja, !sa, now).await?;
+        requeue(&mut tx, state, b, jb, !sb, now).await?;
     }
     tx.commit().await?;
     Ok(())
@@ -453,10 +545,14 @@ pub async fn pair(state: &AppState, now: i64) -> Result<Vec<i64>, sqlx::Error> {
     let cfg = state.cfg.ladder.as_ref().expect("ladder on");
     let mut tx = begin_write(&state.db).await?;
     let season = current_season(&mut tx, now).await?;
+    // Never a stale entry (a player not seen in time), even before the tick drops it.
     let queued: Vec<(i64, i64, String)> = sqlx::query_as(
         "SELECT q.account_id, q.joined_at, l.code FROM ladder_queue q
-         JOIN ladder_links l ON l.account_id = q.account_id WHERE q.away = 0 ORDER BY q.joined_at, q.account_id",
+         JOIN ladder_links l ON l.account_id = q.account_id
+         WHERE q.away = 0 AND MAX(q.client_until, q.page_until) > ?
+         ORDER BY q.joined_at, q.account_id",
     )
+    .bind(now)
     .fetch_all(&mut *tx)
     .await?;
     let mut entries = Vec::new();
@@ -539,6 +635,8 @@ pub async fn tick(state: &AppState, now: i64) -> Result<(), sqlx::Error> {
     // Pairings whose opponent never came back are dropped first (pending sets have no broadcast,
     // so none of the active-set bookkeeping above sees them).
     expire_pending(state, now).await?;
+    // Players no longer seen (the game closed, the queue page shut) leave the queue.
+    drop_stale(state, now).await?;
 
     // Bracket sets in play first: their players leave the queue before pairing (bracket.rs).
     {

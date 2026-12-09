@@ -55,6 +55,20 @@ pub struct LadderConfig {
     /// check) before it is dropped and both are re-queued.
     #[serde(default = "default_ready")]
     pub ready_secs: i64,
+    /// Queue liveness (ladder/queue.rs): a queue entry whose player has not been seen for this
+    /// long is never paired, not counted, and dropped. The game client polls every 3 s while
+    /// queued (game repo: ladder_client.rs `POLL_QUEUED`), so the default is about three polls.
+    #[serde(default = "default_queue_client_alive")]
+    pub queue_client_alive_secs: i64,
+    /// The same after the client's last poll said `busy=1` (in another online game): it does not
+    /// poll during an online fight, which runs up to 8 minutes, so this covers one fight.
+    #[serde(default = "default_queue_busy_alive")]
+    pub queue_busy_alive_secs: i64,
+    /// The same after the web queue page's last heartbeat (`POST /ladder/api/presence`, every
+    /// 3 s while it is open). A browser runs a hidden tab's timers as rarely as once a minute,
+    /// and a stock Slippi player's tab is hidden behind Dolphin, so this is about three minutes.
+    #[serde(default = "default_queue_page_alive")]
+    pub queue_page_alive_secs: i64,
     /// How long a player who did not show (not broadcasting while the opponent was) may not
     /// queue: this for the first no-show, doubled for each further one within
     /// `no_show_memory_secs`, at most `no_show_cooldown_max_secs`.
@@ -258,6 +272,15 @@ fn default_idle() -> i64 {
 fn default_ready() -> i64 {
     180
 }
+fn default_queue_client_alive() -> i64 {
+    10
+}
+fn default_queue_busy_alive() -> i64 {
+    600
+}
+fn default_queue_page_alive() -> i64 {
+    180
+}
 fn default_cooldown() -> i64 {
     900
 }
@@ -382,6 +405,9 @@ impl LadderConfig {
         }
         if self.ready_secs <= 0 {
             bail!("ladder.ready_secs must be > 0");
+        }
+        if self.queue_client_alive_secs <= 0 || self.queue_busy_alive_secs <= 0 || self.queue_page_alive_secs <= 0 {
+            bail!("ladder.queue_*_alive_secs must be > 0");
         }
         if let Some(v) = &self.viewer {
             match v.source {
