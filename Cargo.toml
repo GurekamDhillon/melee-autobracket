@@ -38,6 +38,8 @@ http-body-util = "0.1"
 bytes = "1"
 clap = { version = "4", features = ["derive"] }
 toml = "1"
+# Markdown for the Privacy and Terms pages, rendered once at startup (no CLI, no getopts).
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 async-trait = "0.1"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 tempfile = "3"

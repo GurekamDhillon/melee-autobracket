@@ -39,6 +39,18 @@ const CALENDAR_PAGES: &[&str] = &["schedule"];
 pub const VENDOR_BEGIN: &str = "/*! vendor: event-calendar */";
 pub const VENDOR_END: &str = "/*! end vendor */";
 
+/// The Privacy and Terms pages' text: the owner's own (approved Dec 8, 2026), kept word for word
+/// in `assets/legal/` and rendered by [`legal_html`] into their page's `{{legal}}` once, when the
+/// pages are assembled.
+const LEGAL_SOURCES: &[(&str, &str)] = &[
+    ("privacy", include_str!("../../assets/legal/privacy.md")),
+    ("terms", include_str!("../../assets/legal/terms.md")),
+];
+
+/// The footer's Privacy and Terms links, exactly as the shell has them: dropped from every page
+/// by [`without_legal_links`] when `[site] legal_pages` is off.
+const LEGAL_LINKS: &str = r#"<a href="/privacy">Privacy</a><a href="/terms">Terms</a>"#;
+
 /// The pages: name, title, body fragment, page script.
 const SOURCES: &[(&str, &str, &str, &str)] = &[
     (
@@ -254,6 +266,8 @@ const ADMIN_CSS: &str = include_str!("../../assets/pages/admin.css");
 const LADDER_SET_CSS: &str = include_str!("../../assets/pages/ladder-procedure.css");
 /// The stream page's broadcast desk.
 const STREAM_CSS: &str = include_str!("../../assets/pages/stream.css");
+/// The Privacy and Terms pages' prose spacing.
+const LEGAL_CSS: &str = include_str!("../../assets/pages/legal.css");
 const PAGE_CSS: &[(&str, &str)] =
     &[
         ("recap", RECAP_CSS),
@@ -265,6 +279,8 @@ const PAGE_CSS: &[(&str, &str)] =
         ("admin", ADMIN_CSS),
         ("ladder-set", LADDER_SET_CSS),
         ("stream", STREAM_CSS),
+        ("privacy", LEGAL_CSS),
+        ("terms", LEGAL_CSS),
     ];
 
 /// A finished page and the policy that pins its inline blocks.
@@ -282,13 +298,60 @@ impl Page {
     }
 }
 
-/// Every page, assembled on first use.
+/// Every page, assembled on first use (Privacy and Terms with their markdown rendered in).
 static PAGES: LazyLock<HashMap<&'static str, Page>> = LazyLock::new(|| {
     SOURCES
         .iter()
-        .map(|(name, title, body, script)| (*name, assemble(name, title, body, script)))
+        .map(|(name, title, body, script)| {
+            let body = match LEGAL_SOURCES.iter().find(|(page, _)| page == name) {
+                Some((_, md)) => body.replacen("{{legal}}", &legal_html(md, title), 1),
+                None => (*body).to_owned(),
+            };
+            (*name, assemble(name, title, &body, script))
+        })
         .collect()
 });
+
+/// The legal page markdown `md` as HTML, for the page titled `title`: its own `# <title>`
+/// heading is left out (the page's title row says it). Raw HTML in the markdown is shown as
+/// text, and links and images keep only their words, so nothing in it can add markup, a
+/// script or an address.
+fn legal_html(md: &str, title: &str) -> String {
+    use pulldown_cmark::{html, Event, Parser, Tag, TagEnd};
+    let md = md.strip_prefix(&format!("# {title}\n")).unwrap_or(md);
+    let events = Parser::new(md).filter_map(|event| match event {
+        Event::Html(text) | Event::InlineHtml(text) => Some(Event::Text(text)),
+        Event::Start(Tag::Link { .. } | Tag::Image { .. } | Tag::HtmlBlock)
+        | Event::End(TagEnd::Link | TagEnd::Image | TagEnd::HtmlBlock) => None,
+        event => Some(event),
+    });
+    let mut out = String::new();
+    html::push_html(&mut out, events);
+    out
+}
+
+/// `[site] legal_pages = false` (installed at startup only then): every page loses the
+/// footer's Privacy and Terms links ([`LEGAL_LINKS`]). Only HTML is touched, and the policy
+/// stays as it is (its hashes pin the inline script and style, not the footer).
+pub(crate) async fn without_legal_links(res: Response) -> Response {
+    let html = res
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .is_some_and(|v| v.as_bytes().starts_with(b"text/html"));
+    if !html {
+        return res;
+    }
+    let (mut parts, body) = res.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, usize::MAX).await else {
+        return ApiError::internal("a page's body could not be read").into_response();
+    };
+    let body = match std::str::from_utf8(&bytes) {
+        Ok(text) if text.contains(LEGAL_LINKS) => axum::body::Body::from(text.replacen(LEGAL_LINKS, "", 1)),
+        _ => axum::body::Body::from(bytes),
+    };
+    parts.headers.remove(header::CONTENT_LENGTH);
+    Response::from_parts(parts, body)
+}
 
 /// Every overlay, assembled on first use: site.css, (recap.css,) overlay.css; site.js,
 /// overlay.js, (recap-panels.js,) the overlay's own script. Same policy as every page.
@@ -695,6 +758,24 @@ pub async fn schedule(State(state): State<AppState>) -> Response {
     crate::art::with_art(&state, page("schedule")).await
 }
 
+/// `GET /privacy`: the Privacy page; 404 with `[site] legal_pages = false`.
+pub async fn privacy(State(state): State<AppState>) -> Response {
+    legal_page(&state, "privacy")
+}
+
+/// `GET /terms`: the Terms page; 404 with `[site] legal_pages = false`.
+pub async fn terms(State(state): State<AppState>) -> Response {
+    legal_page(&state, "terms")
+}
+
+fn legal_page(state: &AppState, name: &'static str) -> Response {
+    if state.cfg.site.legal_pages {
+        page(name)
+    } else {
+        ApiError::new(StatusCode::NOT_FOUND, "no such page").into_response()
+    }
+}
+
 /// `GET /history`: completed events and their placings.
 pub async fn history() -> Response {
     page("history")
@@ -871,8 +952,8 @@ mod tests {
         assert_eq!(html.matches("</head>").count(), 1);
     }
 
-    /// The phase 2b pages exist (not routed yet), and only the helper that widens `img-src`
-    /// does so, in place.
+    /// The account pages (not routed yet) and the legal pages carry the base policy, and only
+    /// the helper that widens `img-src` does so, in place.
     #[test]
     fn new_pages_serve_with_csp() {
         for name in ["account", "admin", "privacy", "terms"] {
@@ -1005,6 +1086,33 @@ mod tests {
         assert!(js.contains("FONT_FILES.map(async ([family, weight, path]) =>"));
         // The page's words: labels only.
         assert!(!js.to_lowercase().contains("wrapped"));
+    }
+
+    /// Privacy and Terms: the markdown's own title is the page's title row, not a second
+    /// heading; raw HTML in the markdown is shown as text and links are plain text, so nothing
+    /// in it can add markup or script.
+    #[test]
+    fn legal_markdown_renders_escaped() {
+        let md = concat!(
+            "# Terms\n\n",
+            "A <script>alert(1)</script> b.\n\n",
+            "<img src=x onerror=alert(1)>\n\n",
+            "## Head\n\n",
+            "- one `two` **three**\n\n",
+            "[link](javascript:alert(1)) ![pic](x.png)\n",
+        );
+        let html = super::legal_html(md, "Terms");
+        assert!(!html.contains("<h1>"), "{html}");
+        assert!(html.contains("<h2>Head</h2>"), "{html}");
+        assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"), "{html}");
+        assert!(html.contains("&lt;img src=x onerror=alert(1)&gt;"), "{html}");
+        assert!(html.contains("<li>one <code>two</code> <strong>three</strong></li>"), "{html}");
+        assert!(html.contains("link pic"), "{html}");
+        for bad in ["<script", "<img", "<a ", "javascript:"] {
+            assert!(!html.contains(bad), "{bad}: {html}");
+        }
+        // A heading that is not the page's title stays.
+        assert!(super::legal_html("# Other\n", "Terms").contains("<h1>Other</h1>"));
     }
 
     /// The one wasm carries both pages' exports: Moonwalk's `mw_*` and the recap's `sm_*`.

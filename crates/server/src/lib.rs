@@ -202,7 +202,15 @@ pub async fn build_app(cfg: Config, resim: Arc<dyn Resim>) -> anyhow::Result<(Ro
         )
         // A browser's 404 on a page path becomes the HTML page; inside `json_errors`, which
         // lets the marked page through.
-        .layer(axum::middleware::from_fn(routes::html_not_found))
+        .layer(axum::middleware::from_fn(routes::html_not_found));
+    // `[site] legal_pages = false`: no Privacy or Terms link in any page's footer (the 404
+    // page's too), chosen once here.
+    let app = if state.cfg.site.legal_pages {
+        app
+    } else {
+        app.layer(axum::middleware::map_response(routes::without_legal_links))
+    };
+    let app = app
         // Outermost, so the rate limiter's refusals are JSON too.
         .layer(axum::middleware::map_response(routes::json_errors))
         .with_state(state.clone());

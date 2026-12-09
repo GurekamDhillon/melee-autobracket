@@ -26,6 +26,8 @@ async fn all_pages(app: &TestApp) -> Vec<String> {
         "/history".to_owned(),
         "/players".to_owned(),
         "/players/Maple".to_owned(),
+        "/privacy".to_owned(),
+        "/terms".to_owned(),
         format!("/events/{event}"),
     ]
 }
@@ -1112,8 +1114,8 @@ async fn every_page_assembles_and_uses_new_tokens() {
         for gone in REMOVED_CLASSES {
             assert!(!tokens.iter().any(|t| t == gone), "{name}: asks for the removed class {gone:?}");
         }
-        if ["account", "privacy", "terms"].contains(name) {
-            continue; // placeholders, unrouted: an empty <main>
+        if *name == "account" {
+            continue; // a placeholder, unrouted: an empty <main>
         }
         // The recap and Moonwalk draw their own title rows.
         let head = match *name {

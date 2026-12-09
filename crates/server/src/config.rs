@@ -92,7 +92,7 @@ pub struct Config {
     /// hooks). Absent: those routes are 404.
     #[serde(default)]
     pub identity: Option<IdentityConfig>,
-    /// Who runs this server, for the privacy and terms pages.
+    /// The site's own options: the Privacy and Terms pages (`legal_pages`), who runs it.
     #[serde(default)]
     pub site: SiteConfig,
     /// The rated quick-queue ladder (docs/ladder.md). Absent: off, its routes are 404.
@@ -339,12 +339,22 @@ impl IdentityConfig {
     }
 }
 
-/// The `[site]` table: shown on the privacy and terms pages.
-#[derive(Deserialize, Clone, Debug, Default)]
+/// The `[site]` table.
+#[derive(Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct SiteConfig {
     pub operator: Option<String>,
     pub contact: Option<String>,
+    /// The Privacy and Terms pages (`/privacy`, `/terms`) and their footer links. On by
+    /// default; off, both pages are 404 and the footer has neither link.
+    #[serde(default = "default_true")]
+    pub legal_pages: bool,
+}
+
+impl Default for SiteConfig {
+    fn default() -> Self {
+        SiteConfig { operator: None, contact: None, legal_pages: true }
+    }
 }
 
 /// Shortest accepted `identity.proxy_secret`.
@@ -1062,6 +1072,7 @@ serve_unapproved_locally = true
         assert_eq!(id.jwks_url(), "https://auth.example.org/oauth/v2/keys");
         assert_eq!(id.hook_keys.token, "kt");
         assert_eq!(cfg.site.operator, None);
+        assert!(cfg.site.legal_pages, "the legal pages are on by default");
         let debug = format!("{cfg:?}");
         for secret in [
             "0123456789abcdef0123456789abcdef",
@@ -1080,6 +1091,9 @@ serve_unapproved_locally = true
         assert_eq!(cfg.identity.unwrap().jwks_url(), "http://127.0.0.1:9/keys");
         assert_eq!(cfg.site.operator.as_deref(), Some("GD"));
         assert_eq!(cfg.site.contact.as_deref(), Some("x@example.org"));
+        assert!(cfg.site.legal_pages, "a [site] table without the key keeps them on");
+        let off = Config::parse(&format!("to_keys = [\"{KEY}\"]\n[site]\nlegal_pages = false\n")).unwrap();
+        assert!(!off.site.legal_pages);
         // No identity table: no identity.
         assert!(Config::parse(&format!("to_keys = [\"{KEY}\"]\n"))
             .unwrap()

@@ -1,0 +1,8 @@
+/* The Privacy and Terms pages: their rendered markdown in one panel, on the site's own type. */
+.legal { max-width: 48rem; }
+.legal h2 { margin: var(--sp-6) 0 var(--sp-3); }
+.legal h2:first-child { margin-top: 0; }
+.legal p, .legal ul { margin: 0 0 var(--sp-4); }
+.legal ul { padding-left: var(--sp-5); }
+.legal li + li { margin-top: var(--sp-1); }
+.legal > :last-child { margin-bottom: 0; }

@@ -1522,6 +1522,8 @@ This continues the route table of [section 4](#4-routes).
 | GET | `/signin` | anyone | – | 302 `/oauth2/sign_in` | – |
 | GET | `/me` | anyone | – | 302, see below | – |
 | GET | `/profile` | anyone | – | 302, see below | – |
+| GET | `/privacy` | anyone | – | 200, the Privacy page | 404 with `[site] legal_pages = false` |
+| GET | `/terms` | anyone | – | 200, the Terms page | 404 with `[site] legal_pages = false` |
 
 **Guessed addresses.** The paths above answer a redirect to the page that has the thing; a
 query string carries over (`/login?rd=%2Fladder` goes to `/oauth2/sign_in?rd=%2Fladder`). Only
@@ -1530,6 +1532,11 @@ query string carries over (`/login?rd=%2Fladder` goes to `/oauth2/sign_in?rd=%2F
 `/oauth2/sign_in?rd=%2Fme`; signed in with a linked Slippi code, to `/ladder/players/{account_id}`;
 else with a player row, to `/players/{tag}` (percent-encoded); else to `/account/`. Both are 404
 without `[identity]`.
+
+**Privacy and Terms.** `/privacy` and `/terms` are the site's legal pages, rendered once at
+startup from the markdown in `crates/server/assets/legal/` (any raw HTML in it is shown as text);
+the footer links them. `[site] legal_pages` (on by default) turns both off: then they are 404 and
+the footer has no Privacy or Terms link.
 
 **Not found.** A 404 on a page path answers with the site's HTML "not found" page (the
 `not-found` page, `Cache-Control: no-store`) when the request is `GET` or `HEAD` and its

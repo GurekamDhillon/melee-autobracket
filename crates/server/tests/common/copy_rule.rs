@@ -127,6 +127,9 @@ pub const LABELS: &[&str] = &[
     "Event ▸",
     "Watch ▸",
     "melee.rs ▸",
+    // the footer's legal links (owner OK 2026-12-08)
+    "Privacy",
+    "Terms",
     // names
     "Mr. Game & Watch",
     "Fountain of Dreams",
@@ -378,6 +381,8 @@ pub fn js_built(js: &str) -> Vec<String> {
 /// that read as sentences (class lists of the page's own stylesheet aside), and any text the
 /// script builds from pieces.
 pub fn prose_in(page: &str) -> Vec<String> {
+    let page = without_legal_text(page);
+    let page = page.as_str();
     let classes = class_names(page);
     let script = page.split("<script>").nth(1).and_then(|s| s.split("</script>").next()).unwrap_or("");
     // A vendored library's own strings (its errors, its defaults) are not the page's copy.
@@ -435,4 +440,19 @@ pub fn title_words(title: &str, names: &[&str]) -> Vec<String> {
         rest = rest.replace(n, " ");
     }
     words(&rest).into_iter().map(str::to_owned).collect()
+}
+
+/// `page` without the Privacy or Terms page's rendered text (its `<article class="ld-panel
+/// legal">`): that prose is the owner's own, approved Dec 8, 2026. Only those two pages, and only
+/// that article; the rest of them (the shell, the title row, the script) is still checked.
+fn without_legal_text(page: &str) -> String {
+    const OPEN: &str = r#"<article class="ld-panel legal">"#;
+    let legal = [r#"<body data-page="privacy">"#, r#"<body data-page="terms">"#];
+    match (legal.iter().any(|b| page.contains(b)), page.find(OPEN)) {
+        (true, Some(start)) => {
+            let end = page[start..].find("</article>").map_or(page.len(), |e| start + e);
+            format!("{}{}", &page[..start], &page[end..])
+        }
+        _ => page.to_owned(),
+    }
 }

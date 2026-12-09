@@ -288,23 +288,28 @@ async fn me_redirects_by_what_the_account_has() {
     }
 }
 
-#[tokio::test]
-async fn footer_links_the_sections() {
-    let app = TestApp::spawn(|_| {}).await;
-    let page = browser(&app, "/").await.text().await.unwrap();
+/// The footer's links as (label, href), in order.
+fn footer_links(page: &str) -> Vec<(String, String)> {
     let footer = page.split(r#"<footer class="site">"#).nth(1).unwrap().split("</footer>").next().unwrap();
     let nav = footer.split(r#"<nav class="foot-nav""#).nth(1).unwrap().split("</nav>").next().unwrap();
-    let links: Vec<(&str, &str)> = nav
-        .split("<a ")
+    nav.split("<a ")
         .skip(1)
         .map(|a| {
             let href = a.split(r#"href=""#).nth(1).unwrap().split('"').next().unwrap();
             let label = a.split('>').nth(1).unwrap().split('<').next().unwrap();
-            (label, href)
+            (label.to_owned(), href.to_owned())
         })
-        .collect();
-    let labels: Vec<&str> = links.iter().map(|l| l.0).collect();
-    assert_eq!(labels, ["Ladder", "Events", "History", "Players", "Watch", "Moonwalk"]);
+        .collect()
+}
+
+#[tokio::test]
+async fn footer_links_the_sections() {
+    let app = TestApp::spawn(|_| {}).await;
+    let page = browser(&app, "/").await.text().await.unwrap();
+    let links = footer_links(&page);
+    let labels: Vec<&str> = links.iter().map(|l| l.0.as_str()).collect();
+    assert_eq!(labels, ["Ladder", "Events", "History", "Players", "Watch", "Moonwalk", "Privacy", "Terms"]);
+    let links: Vec<(&str, &str)> = links.iter().map(|(l, h)| (l.as_str(), h.as_str())).collect();
     assert_eq!(
         links,
         [
@@ -314,8 +319,109 @@ async fn footer_links_the_sections() {
             ("Players", "/players"),
             ("Watch", "/stream"),
             ("Moonwalk", "/moonwalk"),
+            ("Privacy", "/privacy"),
+            ("Terms", "/terms"),
         ]
     );
+}
+
+/// The repo's copy of a legal page's markdown (`assets/legal/`), the one source its page is
+/// rendered from.
+fn legal_source(name: &str) -> String {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("assets/legal/{name}.md"));
+    std::fs::read_to_string(path).unwrap()
+}
+
+/// The words a page's `<main>` shows: tags dropped (a block's edge is a space, an inline tag's
+/// is not), entities decoded, whitespace collapsed.
+fn shown_text(html: &str) -> String {
+    let main = html.split(r#"<main id="main""#).nth(1).unwrap().split("</main>").next().unwrap();
+    let main = &main[main.find('>').unwrap() + 1..];
+    let mut text = String::new();
+    let mut tag: Option<String> = None;
+    for c in main.chars() {
+        match (&mut tag, c) {
+            (None, '<') => tag = Some(String::new()),
+            (Some(t), '>') => {
+                let name = t.trim_start_matches('/').split_whitespace().next().unwrap_or("");
+                if !["code", "strong", "em"].contains(&name) {
+                    text.push(' ');
+                }
+                tag = None;
+            }
+            (Some(t), c) => t.push(c),
+            (None, c) => text.push(c),
+        }
+    }
+    let text = text
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&");
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Privacy and Terms are on by default: the site layout, the title row, the policy every page
+/// has, and every line of the repo's markdown in the page's text, word for word.
+#[tokio::test]
+async fn legal_pages_serve_by_default() {
+    let app = TestApp::spawn(|_| {}).await;
+    for (name, title) in [("privacy", "Privacy"), ("terms", "Terms")] {
+        let res = browser(&app, &format!("/{name}")).await;
+        assert_eq!(res.status(), 200, "{name}");
+        assert!(res.headers()["content-type"].to_str().unwrap().starts_with("text/html"), "{name}");
+        let csp = res.headers()["content-security-policy"].to_str().unwrap().to_owned();
+        assert!(csp.starts_with("default-src 'none'; script-src 'sha256-"), "{name}: {csp}");
+        let page = res.text().await.unwrap();
+        assert!(page.contains(&format!(r#"<body data-page="{name}">"#)), "{name}");
+        assert!(page.contains(&format!("<title>{title} · melee.rs</title>")), "{name}");
+        assert!(
+            page.contains(&format!(r#"<div class="ld-name"><span class="ld-num ld-big">{title}</span></div>"#)),
+            "{name}: the shared title row"
+        );
+        assert!(page.contains(r#"<nav class="nav" aria-label="Site">"#), "{name}: the site layout");
+        assert!(!page.contains("{{"), "{name}: a placeholder is left");
+        let shown = shown_text(&page);
+        let source = legal_source(name);
+        assert!(source.starts_with(&format!("# {title}\n")), "{name}: the markdown's title");
+        for line in source.lines().filter(|l| !l.trim().is_empty()) {
+            let words = line.trim_start_matches('#').trim_start_matches("- ").replace("**", "").replace('`', "");
+            let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(shown.contains(&words), "{name}: the page lacks {words:?}");
+        }
+        // Rendered as markup, not shown as markdown.
+        assert!(page.contains("<h2>") && page.contains("<p>"), "{name}");
+        assert!(!shown.contains("## ") && !shown.contains("**"), "{name}");
+        // The visible text is the owner's: the copy rule skips the legal article and nothing else.
+        let rest = copy_rule::prose_in(&page);
+        assert_eq!(rest, Vec::<String>::new(), "{name}");
+    }
+    let terms = browser(&app, "/terms").await.text().await.unwrap();
+    assert!(terms.contains("<ul>\n<li>harass, threaten or abuse other players"), "lists render as lists");
+}
+
+/// `[site] legal_pages = false`: no pages (the HTML 404 for a browser, JSON for anything
+/// else) and no footer links.
+#[tokio::test]
+async fn legal_pages_off() {
+    let app = TestApp::spawn(|cfg| cfg.site.legal_pages = false).await;
+    for path in ["/privacy", "/terms"] {
+        let res = browser(&app, path).await;
+        assert_eq!(res.status(), 404, "{path}");
+        assert!(res.headers()["content-type"].to_str().unwrap().starts_with("text/html"), "{path}");
+        let body = res.text().await.unwrap();
+        assert!(body.contains(r#"<body data-page="not-found">"#), "{path}");
+        let res = plain(&app, path).await;
+        assert_eq!(res.status(), 404, "{path}");
+        assert_eq!(res.headers()["content-type"], "application/json", "{path}");
+    }
+    for path in ["/", "/ladder-nope", "/history"] {
+        let page = browser(&app, path).await.text().await.unwrap();
+        let labels: Vec<String> = footer_links(&page).into_iter().map(|l| l.0).collect();
+        assert_eq!(labels, ["Ladder", "Events", "History", "Players", "Watch", "Moonwalk"], "{path}");
+        assert!(!page.contains("/privacy") && !page.contains("/terms"), "{path}");
+    }
 }
 
 #[tokio::test]

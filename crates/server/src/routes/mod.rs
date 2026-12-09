@@ -37,6 +37,7 @@ mod verify_jobs;
 pub(crate) mod view;
 
 pub use view::{assembled_overlays, assembled_pages};
+pub(crate) use view::without_legal_links;
 pub(crate) use not_found::html_not_found;
 
 pub fn router() -> Router<AppState> {
@@ -47,6 +48,8 @@ pub fn router() -> Router<AppState> {
         .route("/stream", get(view::stream))
         .route("/schedule", get(view::schedule))
         .route("/history", get(view::history))
+        .route("/privacy", get(view::privacy))
+        .route("/terms", get(view::terms))
         .route("/players", get(view::players))
         .route("/players/{tag}", get(view::player))
         .route("/assets/fonts/{file}", get(view::font))
