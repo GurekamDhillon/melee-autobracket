@@ -258,14 +258,29 @@ async fn token_hook_binds_discord_from_the_idp_link_without_metadata() {
         .await;
         assert_eq!(res.status(), 200, "the token response never waits on the repair");
     }
-    let mut bound = None;
-    for _ in 0..100 {
-        bound = discord_of("sub-linked").await;
-        if bound.is_some() && calls.lock().unwrap().iter().any(|c| c.0.starts_with("metadata")) {
-            break;
+    // The repairs run in the background: wait until both users' links lookups and the one
+    // metadata write have happened (the unlinked user's lookup can land after the linked
+    // user's write), not for a fixed number of polls.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let bound = loop {
+        let bound = discord_of("sub-linked").await;
+        let (links, metadata) = {
+            let seen = calls.lock().unwrap();
+            (
+                seen.iter().filter(|c| c.0.starts_with("links")).count(),
+                seen.iter().filter(|c| c.0.starts_with("metadata")).count(),
+            )
+        };
+        if bound.is_some() && links >= 2 && metadata >= 1 {
+            break bound;
         }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the repairs did not finish in 10s: bound={bound:?} calls={:?}",
+            calls.lock().unwrap()
+        );
         tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    };
     assert_eq!(bound.as_deref(), Some("5150"));
     assert_eq!(discord_of("sub-unlinked").await, None);
     let got = calls.lock().unwrap().clone();
