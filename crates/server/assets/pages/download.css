@@ -1,17 +1,63 @@
-/* /download: the build panel's buttons and facts, the sha256 lines. */
-.dl-go { display: flex; flex-wrap: wrap; gap: 12px; margin: 20px 0 8px; }
-.dl-go .dl-primary { font-size: 1.125rem; padding: 14px 28px; }
-.dl-os { color: var(--color-text-muted); }
-.dl-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 10px 20px; margin-top: 16px; }
+/* /download: the poster (the home page's paper and doors). The name as the cover, the version on the slab, one
+   door per system; checksums and older builds folded away below. */
+.dl-cover { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); margin-top: 6px; min-height: 360px; }
+.dl-body { padding: 34px 36px 30px; display: grid; align-content: space-between; gap: 28px; min-width: 0; }
+.dl-title { margin: 0; font: 700 200px/0.74 var(--f-display); text-transform: uppercase; letter-spacing: -0.02em; overflow-wrap: anywhere; }
+.dl-title span { color: var(--color-accent-face); }
+.dl-line { display: flex; flex-wrap: wrap; gap: 10px 34px; margin: 0; border-top: 3px solid var(--ink); padding-top: 14px; }
+.dl-line > div { display: grid; gap: 4px; }
+.dl-line dt { font: 500 12px var(--f-mono); color: var(--ink-2); }
+.dl-line dd { margin: 0; font: 700 30px/1 var(--f-display); text-transform: uppercase; }
+.dl-slab { position: relative; background: var(--color-accent); color: #101214; display: grid; align-content: end; justify-items: end; padding: 22px 26px 10px; overflow: hidden; }
+.dl-slab small { font: 500 13px var(--f-mono); margin-bottom: 6px; }
+.dl-slab b { font: 500 150px/0.8 var(--f-mono); letter-spacing: -0.06em; font-variant-ligatures: none; white-space: nowrap; }
+/* the doors: one per system, the visitor's own hot */
+.dl-doors { grid-auto-rows: auto; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 18px; }
+.dl-doors .door { min-height: 120px; padding: 0 32px; border-top: 0; }
+.dl-doors .door + .door { border-left: 1px solid #2a2e33; }
+.dl-doors .door b { font-size: 64px; }
+.dl-doors .door small { grid-column: 1; grid-row: 2; font-size: 13px; padding-bottom: 4px; }
+.dl-doors .door .go { display: block; grid-row: 1 / 3; grid-column: 2; font-size: 64px; color: inherit; }
+.dl-doors .door.hot .go { color: #101214; }
+.dl-doors .door.off { cursor: default; color: #5d6168; }
+.dl-doors .door.off:hover { background: none; }
+.dl-doors a.door:focus-visible { outline: 3px solid var(--color-focus); outline-offset: -3px; }
+/* you need / source */
+.dl-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.dl-row h2 { font-size: 56px; }
+.dl-list { list-style: none; margin: 0; padding: 0; border-top: 3px solid var(--ink); }
+.dl-list li { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; padding: 12px 0; border-bottom: 1px solid rgba(16, 18, 20, 0.25); }
+.dl-list b { font: 700 32px/1 var(--f-display); text-transform: uppercase; }
+.dl-list span { font: 500 13px var(--f-mono); color: var(--ink-2); text-align: right; }
+.dl-src .nx-go { margin-top: 4px; }
+/* folded away: checksums and older builds */
+.dl-more { margin-top: 18px; border-top: 1px solid var(--color-rule); padding-top: 12px; }
+.dl-more summary { cursor: pointer; font: 500 13px var(--f-mono); color: var(--color-text-muted); }
+.dl-more summary:hover { color: var(--color-text); }
+.dl-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 10px 20px; margin: 16px 0 0; }
 .dl-facts > div { display: contents; }
 .dl-facts dt { color: var(--color-text-muted); font-size: 13px; }
 .dl-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .dl-sha { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .dl-sha code { font-size: 12px; font-variant-ligatures: none; overflow-wrap: anywhere; }
 .dl-copy { padding: 2px 10px; font-size: 12px; }
-.dl-prev { margin-top: 28px; }
+.dl-prev { margin-top: 18px; }
 .dl-short { font-variant-ligatures: none; }
+@media (max-width: 1100px) {
+  .dl-title { font-size: 150px; }
+  .dl-slab b { font-size: 110px; }
+}
 @media (max-width: 900px) {
-  .dl .ld-stage { grid-template-columns: minmax(0, 1fr); }
-  .dl-go .btn { flex: 1 1 100%; text-align: center; }
+  .dl-cover, .dl-row { grid-template-columns: minmax(0, 1fr); }
+  .dl-cover { min-height: 0; }
+  .dl-slab { min-height: 150px; }
+  .dl-title { font-size: 112px; }
+  .dl-doors { grid-template-columns: minmax(0, 1fr); }
+  .dl-doors .door + .door { border-left: 0; border-top: 1px solid #2a2e33; }
+  .dl-doors .door b, .dl-doors .door .go { font-size: 48px; }
+}
+@media (max-width: 480px) {
+  .dl-title { font-size: 84px; }
+  .dl-body { padding: 24px 20px 22px; }
+  .dl-slab b { font-size: 84px; }
 }

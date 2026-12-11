@@ -49,28 +49,38 @@
     return b;
   }
 
-  function drawLatest(m) {
+  // The doors: one per system, the visitor's own first and hot; `m` null before a build exists.
+  function drawDoors(m) {
     const mine = detect();
-    $("ld-stats").replaceChildren(stat("Version", m.version), stat("Date", m.date), stat("Netplay", String(m.netplay_protocol)));
-    const plats = Object.keys(m.platforms || {}).sort((a, b) => (a === mine ? -1 : b === mine ? 1 : a.localeCompare(b)));
-    $("dl-os").textContent = mine ? NAMES[mine] : "";
-    const go = plats.map((p, i) => {
-      const a = link((NAMES[p] || p) + " ▸", m.platforms[p].url, "btn" + (i === 0 && p === mine ? " btn-accent dl-primary" : ""));
-      a.setAttribute("download", "");
-      return a;
+    const plats = Object.keys(NAMES).sort((a, b) => (a === mine ? -1 : b === mine ? 1 : 0));
+    const doors = plats.map((p) => {
+      const art = m && m.platforms && m.platforms[p];
+      const d = el(art ? "a" : "div", "door" + (art ? (p === mine ? " hot" : "") : " off"));
+      d.append(el("b", null, NAMES[p]), el("small", null, art ? "v" + m.version + "  " + size(art.size) : "No build yet"));
+      if (art) {
+        d.href = art.url;
+        d.setAttribute("download", "");
+        d.append(el("span", "go", "\u25b8"));
+      }
+      return d;
     });
-    $("dl-go").replaceChildren(...go);
+    $("dl-go").replaceChildren(...doors);
+  }
+
+  function drawLatest(m) {
+    $("dl-ver").textContent = m.version;
+    $("dl-line").replaceChildren(fact("Released", m.date || "\u2013"), fact("Systems", Object.keys(m.platforms || {}).map((p) => NAMES[p] || p).join(" + ")));
+    drawDoors(m);
     const facts = [];
-    for (const p of plats) {
+    for (const p of Object.keys(m.platforms || {})) {
       const a = m.platforms[p];
       const sha = el("span", "dl-sha");
       sha.append(el("code", "t-mono", a.sha256), copyBtn(a.sha256));
-      facts.push(fact(NAMES[p] || p, a.file, "t-mono"), fact("Size", size(a.size), "t-mono"), fact("SHA-256", sha));
+      facts.push(fact(NAMES[p] || p, a.file, "t-mono"), fact("SHA-256", sha));
     }
-    facts.push(fact("Slippi", m.slippi || "–", "t-mono"));
-    if (m.required) facts.push(fact("Update", "Required"));
+    facts.push(fact("Netplay", String(m.netplay_protocol), "t-mono"));
     $("dl-facts").replaceChildren(...facts);
-    $("dl-src").replaceChildren(link("v" + m.version + " ▸", SOURCE + "/tree/v" + m.version));
+    $("dl-src").replaceChildren(link("v" + m.version + " on GitHub", SOURCE + "/tree/v" + m.version, "ink-btn"));
   }
 
   function drawPrevious(list, latest) {
@@ -92,16 +102,18 @@
     }
     $("prev").replaceChildren(...rows);
     document.querySelector(".dl-prev").hidden = !rows.length;
+    document.querySelector(".dl-more").hidden = !rows.length && !latest;
   }
 
   async function load() {
     // the repository until a release names its tag (drawLatest replaces it with the version's tree)
-    $("dl-src").replaceChildren(link("GurekamDhillon/melee ▸", SOURCE + "/tree/rust-port"));
+    $("dl-src").replaceChildren(link("Code on GitHub", SOURCE + "/tree/rust-port", "ink-btn"));
+    drawDoors(null);
     let latest = null;
     try {
       latest = payload(await getJson("/download/stable/latest.json"));
     } catch (e) {
-      setNotice("status", e && e.status === 404 ? "No build" : errorLabel(e));
+      if (!(e && e.status === 404)) setNotice("status", errorLabel(e));
     }
     if (latest) drawLatest(latest);
     try {
