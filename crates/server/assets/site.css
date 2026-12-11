@@ -511,7 +511,10 @@ footer.site {
   /* Phone: QUEUE is for a signed-in visitor, so brand, LIVE and Sign in share one row. */
   .bar:not([data-signed="in"]) .q-btn { display: none; }
   .nav { order: 3; width: 100%; gap: 18px; }
-  .nav a { min-height: 2rem; }
+  /* six links outgrow a phone: the row scrolls sideways inside itself instead of widening the page */
+  .nav { overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; }
+  .nav::-webkit-scrollbar { display: none; }
+  .nav a { min-height: 2rem; flex: 0 0 auto; }
   .foot-credit { margin-left: 0; }
 }
 /* A coarse pointer (a phone, a tablet): every shell control is at least --target. */
