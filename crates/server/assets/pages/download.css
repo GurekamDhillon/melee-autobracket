@@ -62,3 +62,8 @@
   .dl-body { padding: 24px 20px 22px; }
   .dl-slab b { font-size: 84px; }
 }
+/* the slab's big word never widens the page: the cover's tracks can shrink below it, the word steps down */
+.dl-cover > * { min-width: 0; }
+@media (max-width: 1100px) { .dl-slab b.word { font-size: 150px; } }
+@media (max-width: 900px) { .dl-slab b.word { font-size: 130px; } }
+@media (max-width: 480px) { .dl-slab b.word { font-size: 96px; } }
