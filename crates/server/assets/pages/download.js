@@ -95,6 +95,8 @@
   }
 
   async function load() {
+    // the repository until a release names its tag (drawLatest replaces it with the version's tree)
+    $("dl-src").replaceChildren(link("GurekamDhillon/melee ▸", SOURCE + "/tree/rust-port"));
     let latest = null;
     try {
       latest = payload(await getJson("/download/stable/latest.json"));
