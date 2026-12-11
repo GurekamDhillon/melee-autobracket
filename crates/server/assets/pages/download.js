@@ -87,7 +87,8 @@
     const rows = [];
     for (const env of Array.isArray(list) ? list : []) {
       const m = payload(env);
-      if (!m || (latest && m.version === latest.version && m.channel === latest.channel)) continue;
+      // players see stable builds only; test-channel entries (the updater's rehearsals) stay off this page
+      if (!m || m.channel === "test" || (latest && m.version === latest.version && m.channel === latest.channel)) continue;
       const cell = (p) => {
         const td = el("td");
         const a = m.platforms && m.platforms[p];
@@ -110,6 +111,7 @@
     $("dl-src").replaceChildren(link("Code on GitHub", SOURCE + "/tree/rust-port", "ink-btn"));
     drawDoors(null);
     $("dl-ver").textContent = "Soon";
+    $("dl-ver").classList.add("word");
     $("dl-line").replaceChildren(fact("Systems", "Windows + Linux"), fact("Melee", "NTSC 1.02"));
     let latest = null;
     try {

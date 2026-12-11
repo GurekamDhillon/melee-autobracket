@@ -11,6 +11,7 @@
 .dl-slab { position: relative; background: var(--color-accent); color: #101214; display: grid; align-content: end; justify-items: end; padding: 22px 26px 10px; overflow: hidden; }
 .dl-slab small { font: 500 13px var(--f-mono); margin-bottom: 6px; }
 .dl-slab b { font: 500 150px/0.8 var(--f-mono); letter-spacing: -0.06em; font-variant-ligatures: none; white-space: nowrap; }
+.dl-slab b.word { font: 700 190px/0.78 var(--f-display); text-transform: uppercase; letter-spacing: -0.02em; }
 /* the doors: one per system, the visitor's own hot */
 .dl-doors { grid-auto-rows: auto; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 18px; }
 .dl-doors .door { min-height: 120px; padding: 0 32px; border-top: 0; }
