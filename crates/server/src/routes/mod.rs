@@ -14,6 +14,7 @@ use crate::state::AppState;
 mod account;
 mod admin;
 mod admin_web;
+mod download;
 mod events;
 mod guesses;
 mod home;
@@ -48,6 +49,10 @@ pub fn router() -> Router<AppState> {
         .route("/stream", get(view::stream))
         .route("/schedule", get(view::schedule))
         .route("/history", get(view::history))
+        .route("/download", get(download::page))
+        .route("/download/releases.json", get(download::releases))
+        .route("/download/files/{name}", get(download::file))
+        .route("/download/{channel}/latest.json", get(download::latest))
         .route("/privacy", get(view::privacy))
         .route("/terms", get(view::terms))
         .route("/players", get(view::players))

@@ -98,6 +98,10 @@ pub struct Config {
     /// The rated quick-queue ladder (docs/ladder.md). Absent: off, its routes are 404.
     #[serde(default)]
     pub ladder: Option<crate::ladder::LadderConfig>,
+    /// The game's downloads (`/download`, routes/download.rs): the folder the release tool
+    /// mirrors the signed manifests into. Absent: the page shows no build, the files are 404.
+    #[serde(default)]
+    pub download: Option<DownloadConfig>,
     /// Win probability for recaps (docs/ladder.md).
     #[serde(default)]
     pub recaps: RecapsConfig,
@@ -339,6 +343,13 @@ impl IdentityConfig {
     }
 }
 
+/// The `[download]` table.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct DownloadConfig {
+    pub dir: std::path::PathBuf,
+}
+
 /// The `[site]` table.
 #[derive(Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -501,6 +512,7 @@ impl Config {
             identity: None,
             site: SiteConfig::default(),
             ladder: None,
+            download: None,
             recaps: RecapsConfig::default(),
             models: ModelsConfig::default(),
             art: None,

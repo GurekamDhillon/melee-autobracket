@@ -1,0 +1,17 @@
+/* /download: the build panel's buttons and facts, the sha256 lines. */
+.dl-go { display: flex; flex-wrap: wrap; gap: 12px; margin: 20px 0 8px; }
+.dl-go .dl-primary { font-size: 1.125rem; padding: 14px 28px; }
+.dl-os { color: var(--color-text-muted); }
+.dl-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 10px 20px; margin-top: 16px; }
+.dl-facts > div { display: contents; }
+.dl-facts dt { color: var(--color-text-muted); font-size: 13px; }
+.dl-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.dl-sha { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.dl-sha code { font-size: 12px; font-variant-ligatures: none; overflow-wrap: anywhere; }
+.dl-copy { padding: 2px 10px; font-size: 12px; }
+.dl-prev { margin-top: 28px; }
+.dl-short { font-variant-ligatures: none; }
+@media (max-width: 900px) {
+  .dl .ld-stage { grid-template-columns: minmax(0, 1fr); }
+  .dl-go .btn { flex: 1 1 100%; text-align: center; }
+}

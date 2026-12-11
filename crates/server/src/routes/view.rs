@@ -90,6 +90,12 @@ const SOURCES: &[(&str, &str, &str, &str)] = &[
         include_str!("../../assets/pages/history.js"),
     ),
     (
+        "download",
+        "Download",
+        include_str!("../../assets/pages/download.html"),
+        include_str!("../../assets/pages/download.js"),
+    ),
+    (
         "players",
         "Players",
         include_str!("../../assets/pages/players.html"),
@@ -268,6 +274,8 @@ const LADDER_SET_CSS: &str = include_str!("../../assets/pages/ladder-procedure.c
 const STREAM_CSS: &str = include_str!("../../assets/pages/stream.css");
 /// The Privacy and Terms pages' prose spacing.
 const LEGAL_CSS: &str = include_str!("../../assets/pages/legal.css");
+/// The download page's build panel.
+const DOWNLOAD_CSS: &str = include_str!("../../assets/pages/download.css");
 const PAGE_CSS: &[(&str, &str)] =
     &[
         ("recap", RECAP_CSS),
@@ -281,6 +289,7 @@ const PAGE_CSS: &[(&str, &str)] =
         ("stream", STREAM_CSS),
         ("privacy", LEGAL_CSS),
         ("terms", LEGAL_CSS),
+        ("download", DOWNLOAD_CSS),
     ];
 
 /// A finished page and the policy that pins its inline blocks.
