@@ -102,13 +102,15 @@
     }
     $("prev").replaceChildren(...rows);
     document.querySelector(".dl-prev").hidden = !rows.length;
-    document.querySelector(".dl-more").hidden = !rows.length && !latest;
+    document.querySelector(".dl-more").style.display = !rows.length && !latest ? "none" : "";
   }
 
   async function load() {
     // the repository until a release names its tag (drawLatest replaces it with the version's tree)
     $("dl-src").replaceChildren(link("Code on GitHub", SOURCE + "/tree/rust-port", "ink-btn"));
     drawDoors(null);
+    $("dl-ver").textContent = "Soon";
+    $("dl-line").replaceChildren(fact("Systems", "Windows + Linux"), fact("Melee", "NTSC 1.02"));
     let latest = null;
     try {
       latest = payload(await getJson("/download/stable/latest.json"));
