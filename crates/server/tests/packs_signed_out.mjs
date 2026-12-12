@@ -41,10 +41,10 @@ function oneLink(name, text, href) {
 }
 
 const make = (getJson) =>
-  new Function("el", "$", "setNotice", "errorLabel", "location", "getJson", "stat", "wrapper",
+  new Function("el", "$", "setNotice", "errorLabel", "location", "getJson", "stat", "wrapper", "watchNames",
     src + "\nreturn { signedOut, showList };")(
     el, $, () => {}, () => "error", { pathname: "/packs", search: "" }, getJson, (l, v) => el("div", null, l + v),
-    (p) => el("li", null, String(p.id)));
+    (p) => el("li", null, String(p.id)), () => {});
 
 make(null).signedOut({ status: 401 });
 oneLink("signed out", "Sign in ▸", "/oauth2/sign_in?rd=%2Fpacks");

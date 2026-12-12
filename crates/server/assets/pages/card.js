@@ -71,12 +71,21 @@
     }
   }
 
-  // The card's plain picture, or none when it has no face or the face does not load.
+  // The card's plain picture; when it has no face or the face does not load (no art pack on the
+  // server), its label in a card-shaped box, never an empty stage.
   function picture(c) {
-    if (!c.face) return;
+    const noFace = () => {
+      const box = el("div", "cv-img cv-noface pk-r-" + (c.rarity || "common"));
+      box.append(el("b", null, c.title ? (c.name || "–") + " · " + c.title : c.name || "–"));
+      return box;
+    };
+    if (!c.face) {
+      $("cv-stage").append(noFace());
+      return;
+    }
     const img = el("img", "cv-img");
     img.alt = c.name || "";
-    img.addEventListener("error", () => img.remove());
+    img.addEventListener("error", () => img.replaceWith(noFace()));
     img.src = c.face;
     $("cv-stage").append(img);
   }
