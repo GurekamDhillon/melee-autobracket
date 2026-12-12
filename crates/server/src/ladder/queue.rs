@@ -357,6 +357,21 @@ pub async fn touch_as(state: &AppState, account: i64, now: i64, seen: Seen) -> R
             .execute(&state.db)
             .await?;
     }
+    // Presence in an active ladder set (any sighting, busy too): see [`presence`]. A poll of the
+    // game client is also a client sighting, the only kind [`left`] counts.
+    let client = matches!(seen, Seen::Client { .. });
+    sqlx::query(
+        "UPDATE ladder_sets SET alive_a = CASE WHEN a = ?1 THEN MAX(alive_a, ?2) ELSE alive_a END,
+             alive_b = CASE WHEN b = ?1 THEN MAX(alive_b, ?2) ELSE alive_b END,
+             client_a = CASE WHEN a = ?1 AND ?3 THEN MAX(client_a, ?2) ELSE client_a END,
+             client_b = CASE WHEN b = ?1 AND ?3 THEN MAX(client_b, ?2) ELSE client_b END
+         WHERE state = 'active' AND event_id IS NULL AND (a = ?1 OR b = ?1)",
+    )
+    .bind(account)
+    .bind(now)
+    .bind(client)
+    .execute(&state.db)
+    .await?;
     if seen == (Seen::Client { busy: true }) {
         return Ok(());
     }
@@ -446,9 +461,12 @@ async fn expire_pending(state: &AppState, now: i64) -> Result<(), sqlx::Error> {
     Ok(())
 }
 
+/// The set that keeps `account` out of the queue: pending or active, or a bracket set under
+/// review. A disputed ladder set stays for an organiser and does not block (owner Dec 11).
 async fn active_set(conn: &mut sqlx::SqliteConnection, account: i64) -> Result<Option<i64>, sqlx::Error> {
     sqlx::query_scalar(
-        "SELECT id FROM ladder_sets WHERE state IN ('pending', 'active', 'disputed') AND (a = ? OR b = ?)
+        "SELECT id FROM ladder_sets
+         WHERE (state IN ('pending', 'active') OR (state = 'disputed' AND event_id IS NOT NULL)) AND (a = ? OR b = ?)
          ORDER BY id DESC LIMIT 1",
     )
     .bind(account)
@@ -460,10 +478,11 @@ async fn active_set(conn: &mut sqlx::SqliteConnection, account: i64) -> Result<O
 pub async fn status(state: &AppState, account: i64, now: i64) -> Result<Status, sqlx::Error> {
     let cfg = state.cfg.ladder.as_ref().expect("ladder on");
     let mut conn = state.db.acquire().await?;
-    // A bracket set first (bracket.rs), then the newest ladder set.
+    // A bracket set first (bracket.rs), then the newest ladder set. A disputed ladder set is
+    // under review, not a set to resume: the client must not connect for it (owner Dec 11).
     let set: Option<(i64, i64, i64, String, String, i64, i64, i64)> = sqlx::query_as(
         "SELECT id, a, b, code_a, code_b, best_of, wins_a, wins_b FROM ladder_sets
-         WHERE state IN ('active', 'disputed') AND (a = ? OR b = ?)
+         WHERE (state = 'active' OR (state = 'disputed' AND event_id IS NOT NULL)) AND (a = ? OR b = ?)
          ORDER BY event_id IS NULL, id DESC LIMIT 1",
     )
     .bind(account)
@@ -658,7 +677,7 @@ pub async fn broadcast_waits(state: &AppState, now: i64) -> Result<u64, sqlx::Er
 }
 
 /// Pairs queued players: oldest first, each with the closest-rated player both of whose
-/// windows cover the gap. Returns the new set ids.
+/// windows cover the gap; the only two eligible waiters after `solo_pair_secs` regardless. Returns the new set ids.
 pub async fn pair(state: &AppState, now: i64) -> Result<Vec<i64>, sqlx::Error> {
     let cfg = state.cfg.ladder.as_ref().expect("ladder on");
     let mut tx = begin_write(&state.db).await?;
@@ -682,6 +701,10 @@ pub async fn pair(state: &AppState, now: i64) -> Result<Vec<i64>, sqlx::Error> {
         let r = rating::current(&mut tx, cfg, acc, season, now).await?;
         entries.push((acc, joined, code, r.rating.rating, web));
     }
+    // The only two waiters, both waiting long enough: paired whatever the gap (owner Dec 11).
+    let solo = cfg.solo_pair_secs > 0
+        && entries.len() == 2
+        && entries.iter().all(|e| now - e.1 >= cfg.solo_pair_secs);
     let mut taken = vec![false; entries.len()];
     let mut sets = Vec::new();
     for i in 0..entries.len() {
@@ -693,7 +716,7 @@ pub async fn pair(state: &AppState, now: i64) -> Result<Vec<i64>, sqlx::Error> {
             .filter(|&j| j != i && !taken[j])
             .filter(|&j| {
                 let gap = (entries[i].3 - entries[j].3).abs();
-                gap <= wi && gap <= window(cfg, now - entries[j].1)
+                solo || (gap <= wi && gap <= window(cfg, now - entries[j].1))
             })
             .min_by(|&x, &y| {
                 let gx = (entries[i].3 - entries[x].3).abs();
@@ -788,6 +811,7 @@ pub async fn tick(state: &AppState, now: i64) -> Result<(), sqlx::Error> {
     .fetch_all(&state.db)
     .await?;
     let live: Vec<i64> = active.iter().map(|r| r.0).collect();
+    presence(state, &active, now).await?;
     for (id, a, b, code_a, code_b, created, last, bracket_set) in active {
         let mut tx = begin_write(&state.db).await?;
         super::ingest::settle(&mut tx, cfg, id, now).await?;
@@ -811,13 +835,43 @@ pub async fn tick(state: &AppState, now: i64) -> Result<(), sqlx::Error> {
             .bind(id)
             .fetch_one(&mut *tx)
             .await?;
-        if still == "active" && games == 0 && now - created >= cfg.no_show_secs {
-            // Who did not show: a player not broadcasting while the opponent was.
+        // (alive a, alive b, client a, client b, web a, web b, a game pending or held, the
+        // latest game end: a game's arrival or an upload)
+        type Presence = (i64, i64, i64, i64, bool, bool, bool, i64);
+        let (alive_a, alive_b, client_a, client_b, web_a, web_b, open_game, game_end): Presence = sqlx::query_as(
+            "SELECT s.alive_a, s.alive_b, s.client_a, s.client_b, s.web_a <> 0, s.web_b <> 0,
+                    EXISTS (SELECT 1 FROM ladder_games g WHERE g.set_id = s.id AND (g.state = 'pending' OR g.held <> 0)),
+                    MAX(COALESCE((SELECT MAX(first_seen_at) FROM ladder_games g WHERE g.set_id = s.id), 0),
+                        COALESCE((SELECT MAX(created_at) FROM ladder_uploads u WHERE u.set_id = s.id), 0))
+             FROM ladder_sets s WHERE s.id = ?",
+        )
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+        let both_gone = gone(cfg, now, created, last, [alive_a, alive_b]) == Gone::Both;
+        // The left-set forfeit: never before a game is in (the no-show rule's), never while a
+        // game is pending or held (a lone upload waiting could decide the set).
+        let leaver = (games > 0 && !open_game)
+            .then(|| left(cfg, now, created, [client_a, client_b], [web_a, web_b], game_end))
+            .flatten();
+        if still == "active" && both_gone {
+            let reason = "abandoned: both players gone";
+            end_void(&mut tx, id, reason, now).await?;
+            super::posts::queue(&mut tx, &format!("Ladder set {id} void: {reason}."), now).await?;
+            tracing::info!(set = id, alive_a, alive_b, "ladder set void: both players gone");
+        } else if let (true, Some(side)) = (still == "active", leaver) {
+            super::ingest::forfeit(&mut tx, cfg, id, side, "forfeit: left the set", now).await?;
+            tracing::info!(set = id, side, client_a, client_b, "ladder set forfeited: a player left the set");
+        } else if still == "active" && games == 0 && now - created >= cfg.no_show_secs {
+            // Who did not show: the player not seen at all while the opponent was (a game client
+            // never broadcasts), else a player not broadcasting while the opponent was.
             let a_live = state.ladder.is_broadcasting(&code_a);
             let b_live = state.ladder.is_broadcasting(&code_b);
-            let blamed = match (a_live, b_live) {
-                (true, false) => Some(b),
-                (false, true) => Some(a),
+            let blamed = match (alive_a > 0, alive_b > 0, a_live, b_live) {
+                (false, true, _, _) => Some(a),
+                (true, false, _, _) => Some(b),
+                (_, _, true, false) => Some(b),
+                (_, _, false, true) => Some(a),
                 _ => None,
             };
             let reason = match blamed {
@@ -869,6 +923,105 @@ pub async fn tick(state: &AppState, now: i64) -> Result<(), sqlx::Error> {
     // The procedure long-polls' watches of sets no longer active, with no one waiting.
     state.ladder.procs.prune(&live);
     Ok(())
+}
+
+/// Whether both of an active ladder set's players are gone ([`gone`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gone {
+    Nobody,
+    Both,
+}
+
+/// The side (0 = a, 1 = b) that left the set at `now`, for the rated "forfeit: left the set"
+/// (owner Dec 11; the caller checks a game is in and none is pending or held). Only the game
+/// client's polls and uploads count here (`client`, last sighting each; 0: none since the set
+/// started), on both sides: a web page's heartbeat or a broadcast never makes a player look
+/// present, so a player in a fight (the client does not poll then) is never measured against an
+/// opponent whose page keeps ticking. A side is gone when:
+/// - it is a client side (`web` false: a website / stock Slippi side may be unseeable and is
+///   never forfeited for it);
+/// - the other side's client was seen within `left_set_secs`;
+/// - a game ended (`game_end`: a game's arrival or an upload) after its last poll and it has not
+///   polled for `left_set_secs` since; or no game ended since its last poll (it may be in one)
+///   and it has not polled for the longest a game can run (`timer_secs` + 120 s) or
+///   `left_set_secs`, whichever is longer.
+pub fn left(cfg: &LadderConfig, now: i64, created: i64, client: [i64; 2], web: [bool; 2], game_end: i64) -> Option<i64> {
+    if cfg.left_set_secs <= 0 {
+        return None;
+    }
+    let max_game = i64::from(cfg.timer_secs) + 120;
+    (0..2usize).find_map(|side| {
+        let other = 1 - side;
+        if web[side] || client[other] == 0 || now - client[other] >= cfg.left_set_secs {
+            return None;
+        }
+        let quiet = client[side].max(created);
+        let gone = if game_end > quiet {
+            now - game_end >= cfg.left_set_secs
+        } else {
+            now - quiet >= cfg.left_set_secs.max(max_game)
+        };
+        gone.then_some(side as i64)
+    })
+}
+
+/// Whether both players are gone at `now` in a set created at `created` whose last game came at
+/// `last`, with each side's last sighting of any kind `alive` (client poll or upload, page
+/// heartbeat, broadcast, live push, a game on the relay; 0: none since the set started): neither
+/// seen nor a game for `abandoned_set_secs`. The set is then void (no rating change, no strike).
+pub fn gone(cfg: &LadderConfig, now: i64, created: i64, last: i64, alive: [i64; 2]) -> Gone {
+    let seen = alive[0].max(alive[1]).max(created).max(last);
+    if cfg.abandoned_set_secs > 0 && now - seen >= cfg.abandoned_set_secs {
+        return Gone::Both;
+    }
+    Gone::Nobody
+}
+
+/// Presence the tick sees itself: a player broadcasting now ([`super::Runtime::is_broadcasting`])
+/// or pushing their live game into the relay ([`super::relay::Followers::pusher`]) is here, and
+/// while a game of the set is on the relay (not ended, fed within [`crate::live::STALE_AFTER`])
+/// both players are: they are playing it. So a long game never reads as a player gone, even for
+/// a client that does not poll mid-fight and whose push the viewer's broadcast took the place of.
+/// Polls, heartbeats ([`touch_as`]) and uploads mark it where they happen.
+async fn presence(
+    state: &AppState,
+    active: &[(i64, i64, i64, String, String, i64, i64, bool)],
+    now: i64,
+) -> Result<(), sqlx::Error> {
+    let mut seen: Vec<(i64, bool)> = Vec::new();
+    for (id, a, b, code_a, code_b, _, _, bracket_set) in active {
+        if *bracket_set {
+            continue;
+        }
+        let pusher = state.ladder.relay.pusher(*id);
+        let playing = state
+            .live
+            .get(super::relay::LADDER_EVENT, *id)
+            .is_some_and(|l| l.playing());
+        if playing || state.ladder.is_broadcasting(code_a) || pusher == Some(*a) {
+            seen.push((*id, true));
+        }
+        if playing || state.ladder.is_broadcasting(code_b) || pusher == Some(*b) {
+            seen.push((*id, false));
+        }
+    }
+    if seen.is_empty() {
+        return Ok(());
+    }
+    let mut tx = begin_write(&state.db).await?;
+    for (id, side_a) in seen {
+        sqlx::query(
+            "UPDATE ladder_sets SET alive_a = CASE WHEN ?3 THEN MAX(alive_a, ?1) ELSE alive_a END,
+                 alive_b = CASE WHEN ?3 THEN alive_b ELSE MAX(alive_b, ?1) END
+             WHERE id = ?2 AND state = 'active'",
+        )
+            .bind(now)
+            .bind(id)
+            .bind(side_a)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await
 }
 
 /// The queue ban for a player's `strikes`-th no-show: the base, doubled per further strike,

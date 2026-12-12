@@ -80,8 +80,9 @@ async fn auto(conn: &mut SqliteConnection, live: &[SetKey]) -> Result<Option<Set
     Ok(Some((LADDER_EVENT, newest.unwrap_or_else(|| ids.iter().copied().max().unwrap_or_default()))))
 }
 
-/// Who is on air now: `(set, pinned, last)` ([`crate::channel::Channel::resolve`]).
-async fn resolve(state: &AppState, conn: &mut SqliteConnection) -> Result<(Option<SetKey>, bool, Option<SetKey>), ApiError> {
+/// Who is on air now: `(set, pinned, last)` ([`crate::channel::Channel::resolve`]). Also read by
+/// the organiser page's Live sets.
+pub(crate) async fn resolve(state: &AppState, conn: &mut SqliteConnection) -> Result<(Option<SetKey>, bool, Option<SetKey>), ApiError> {
     let live: Vec<SetKey> = if state.cfg.live_relay {
         state.live.list(None).into_iter().map(|i| (i.event_id, i.set_id)).collect()
     } else {
@@ -236,6 +237,73 @@ async fn channel_recap(conn: &mut SqliteConnection, set: i64) -> Result<Option<(
     Ok(Some((share, version)))
 }
 
+/// Whether on-air set `on`'s current game is on the relay now: started, not ended, and fed
+/// within [`crate::live::STALE_AFTER`] (a source that dropped mid-game does not keep it live).
+fn playing(state: &AppState, on: Option<SetKey>) -> bool {
+    on.is_some_and(|(event, set)| state.cfg.live_relay && state.live.get(event, set).is_some_and(|l| l.playing()))
+}
+
+/// The on-air ladder set between its games (`director.json`'s `game_live` false, a counted game
+/// in): its score so far, for the recap overlay's between-games card (owner Dec 11). `None`
+/// while a game plays, with no set, for a bracket or demo set, or before the first game counts.
+/// `players` side a first: name and games won. `games`: each counted game's number, winner side,
+/// stage, characters `[a, b]` and stocks left `[a, b]`; empty when a player turned public recaps
+/// off (`private`: only the names and the score).
+async fn between_json(state: &AppState, conn: &mut SqliteConnection, on: Option<SetKey>) -> Result<Option<Value>, ApiError> {
+    let Some((event, set)) = on.filter(|k| k.0 == LADDER_EVENT) else { return Ok(None) };
+    if state.channel.game_live(on, playing(state, on)) {
+        return Ok(None);
+    }
+    // (game no, winner side, stage, char a, char b, stocks a, stocks b)
+    type Game = (Option<i64>, Option<i64>, i64, i64, i64, Option<i64>, Option<i64>);
+    let games: Vec<Game> = sqlx::query_as(
+        "SELECT game_no, winner_side, stage, char_a, char_b, stocks_a, stocks_b FROM ladder_games
+         WHERE set_id = ? AND state = 'counted' ORDER BY game_no, id",
+    )
+    .bind(set)
+    .fetch_all(&mut *conn)
+    .await?;
+    if games.is_empty() {
+        return Ok(None);
+    }
+    let row: Option<(i64, i64, i64, i64, i64)> =
+        sqlx::query_as("SELECT a, b, best_of, wins_a, wins_b FROM ladder_sets WHERE id = ?")
+            .bind(set)
+            .fetch_optional(&mut *conn)
+            .await?;
+    let Some((a, b, best_of, wins_a, wins_b)) = row else { return Ok(None) };
+    // TODO(live_onair): the per-use `live_onair` setting (Highlights Task 13) replaces
+    // recaps_public here; both players must allow it.
+    let private = crate::ladder::routes::recap_privacy(conn, set).await?.is_some_and(|p| p.2);
+    let names = crate::recap::names(conn, &[a, b]).await?;
+    let name = |id: i64| names.get(&id).cloned().unwrap_or_else(|| format!("player {id}"));
+    let list: Vec<Value> = if private {
+        Vec::new()
+    } else {
+        games
+            .iter()
+            .map(|g| {
+                json!({
+                    "game_no": g.0,
+                    "winner": g.1.map(|w| if w == 0 { "a" } else { "b" }),
+                    "stage": g.2,
+                    "chars": [g.3, g.4],
+                    "stocks": [g.5, g.6],
+                })
+            })
+            .collect()
+    };
+    Ok(Some(json!({
+        "mode": "between",
+        "event": event,
+        "set_id": set,
+        "best_of": best_of,
+        "private": private,
+        "players": [{"name": name(a), "wins": wins_a}, {"name": name(b), "wins": wins_b}],
+        "games": list,
+    })))
+}
+
 async fn onair_body(state: &AppState) -> Result<Value, ApiError> {
     let mut conn = state.db.acquire().await?;
     let (on, pinned, last) = resolve(state, &mut conn).await?;
@@ -249,12 +317,19 @@ async fn onair_body(state: &AppState) -> Result<Value, ApiError> {
             recap = json!({"id": format!("{event}-{id}-{version}"), "set_id": id, "version": version});
         }
     }
-    Ok(json!({"mode": if pinned { "pinned" } else { "auto" }, "set": set, "recap": recap}))
+    // Between games of the on-air set: which set and how many games are in, so the recap
+    // overlay knows when to fetch its between-games card from recap.json.
+    let between = between_json(state, &mut conn, on).await?.map(|b| {
+        json!({"set_id": b["set_id"], "games": b["players"][0]["wins"].as_i64().unwrap_or(0)
+            + b["players"][1]["wins"].as_i64().unwrap_or(0)})
+    });
+    Ok(json!({"mode": if pinned { "pinned" } else { "auto" }, "set": set, "recap": recap, "between": between}))
 }
 
 /// `GET /overlay/channel/{key}/onair.json`: the set the channel shows (`set`, `null` for none),
-/// whether a director pinned it (`mode`: `auto` or `pinned`), and the recap of the last on-air set
-/// that finished (`recap`: `id`, `set_id`, `version`; `null` for none).
+/// whether a director pinned it (`mode`: `auto` or `pinned`), the recap of the last on-air set
+/// that finished (`recap`: `id`, `set_id`, `version`; `null` for none) and, between games of the
+/// on-air ladder set, `between` (`set_id`, `games` counted so far; `null` otherwise).
 async fn onair(State(state): State<AppState>, Path(key): Path<String>) -> Result<Response, ApiError> {
     check(&state, &key)?;
     Ok(private_json(onair_body(&state).await?, false))
@@ -280,14 +355,8 @@ async fn pin(
     check(&state, &key)?;
     let Json(body) = body.map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e.body_text()))?;
     match (body.auto, body.event, body.set) {
-        (true, None, None) => state.channel.pin(None),
-        (false, Some(event), Some(set)) => {
-            let live = state.cfg.live_relay && state.live.list(Some(event)).iter().any(|i| i.set_id == set);
-            if !live {
-                return Err(ApiError::new(StatusCode::NOT_FOUND, "this set is not live"));
-            }
-            state.channel.pin(Some((event, set)));
-        }
+        (true, None, None) => pin_set(&state, None)?,
+        (false, Some(event), Some(set)) => pin_set(&state, Some((event, set)))?,
         _ => {
             return Err(ApiError::new(
                 StatusCode::BAD_REQUEST,
@@ -298,13 +367,50 @@ async fn pin(
     Ok(private_json(onair_body(&state).await?, false))
 }
 
-/// `GET /overlay/channel/{key}/recap.json`: the recap of the last on-air set that finished, as
-/// the player recap overlay's JSON has it (names, season, panels, cards; no share id). 404 when
-/// there is none to show.
+/// Pins `set` on air (404 unless it is on the relay now), or with `None` goes back to the
+/// automatic choice. Shared by the channel key's `POST onair` and the organiser page.
+pub(crate) fn pin_set(state: &AppState, set: Option<SetKey>) -> Result<(), ApiError> {
+    if let Some(key) = set {
+        check_live(state, key)?;
+    }
+    state.channel.pin(set);
+    Ok(())
+}
+
+/// 404 unless `(event, set)` is on the relay now (what a pin needs).
+pub(crate) fn check_live(state: &AppState, (event, id): SetKey) -> Result<(), ApiError> {
+    let live = state.cfg.live_relay && state.live.list(Some(event)).iter().any(|i| i.set_id == id);
+    if !live {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "this set is not live"));
+    }
+    Ok(())
+}
+
+/// The Twitch title of ladder set `set`: side a's name first, always (owner Dec 11: the title
+/// does not flip when the live game's ports become known; the overlays keep port order).
+async fn ladder_title(conn: &mut SqliteConnection, set: i64) -> Result<Option<String>, ApiError> {
+    let row: Option<(i64, i64)> = sqlx::query_as("SELECT a, b FROM ladder_sets WHERE id = ?")
+        .bind(set)
+        .fetch_optional(&mut *conn)
+        .await?;
+    let Some((a, b)) = row else { return Ok(None) };
+    let names = crate::recap::names(conn, &[a, b]).await?;
+    let name = |id: i64| names.get(&id).cloned().unwrap_or_else(|| format!("player {id}"));
+    Ok(Some(crate::channel::title(&name(a), &name(b))))
+}
+
+/// `GET /overlay/channel/{key}/recap.json`: between games of the on-air ladder set, its score so
+/// far ([`between_json`], `mode: "between"`); else the recap of the last on-air set that
+/// finished, as the player recap overlay's JSON has it (names, season, panels, cards; no share
+/// id). 404 when there is none to show.
 async fn recap_json(State(state): State<AppState>, Path(key): Path<String>) -> Result<Response, ApiError> {
     check(&state, &key)?;
     let mut conn = state.db.acquire().await?;
-    let (_, _, last) = resolve(&state, &mut conn).await?;
+    let (on, _, last) = resolve(&state, &mut conn).await?;
+    // Between games of the on-air set, its score so far comes first.
+    if let Some(b) = between_json(&state, &mut conn, on).await? {
+        return Ok(private_json(b, false));
+    }
     let (_, set) = last.filter(|k| is_ladder(k.0)).ok_or_else(not_found)?;
     let (share, _) = channel_recap(&mut conn, set).await?.ok_or_else(not_found)?;
     Ok(private_json(recap_overlay_json(&mut conn, &share, set).await?, false))
@@ -314,22 +420,26 @@ async fn recap_json(State(state): State<AppState>, Path(key): Path<String>) -> R
 /// `live` (a set is on air, or one was within `[stream] channel_idle_secs`), `set` (`event`,
 /// `set` of the on-air set, as `onair.json` chooses it, else `null`), `title` (the Twitch title
 /// for an on-air ladder set, else `null`), `idle_since` (unix seconds the last on-air set left;
-/// `null` while one is on air or none yet) and `idle_secs` (the configured window).
+/// `null` while one is on air or none yet), `idle_secs` (the configured window) and `game_live`
+/// (the on-air set's current game is on the relay, started and not ended, or ended within
+/// [`crate::channel::GAME_DEBOUNCE`]; false between games and with no set; a reader treats a
+/// missing field as true).
 async fn director(State(state): State<AppState>, Path(key): Path<String>) -> Result<Response, ApiError> {
     check(&state, &key)?;
     let mut conn = state.db.acquire().await?;
     let (on, _, _) = resolve(&state, &mut conn).await?;
     let mut title = Value::Null;
-    if let Some((event, set)) = on.filter(|k| k.0 == LADDER_EVENT) {
-        let v = set_json(&state, &mut conn, (event, set)).await?;
-        if let (Some(a), Some(b)) = (v["players"][0]["name"].as_str(), v["players"][1]["name"].as_str()) {
-            title = json!(crate::channel::title(a, b));
+    if let Some((_, set)) = on.filter(|k| k.0 == LADDER_EVENT) {
+        if let Some(t) = ladder_title(&mut conn, set).await? {
+            title = json!(t);
         }
     }
     let (live, idle_since, idle_secs) = state.channel.director(now_unix());
+    let game_live = state.channel.game_live(on, playing(&state, on));
     Ok(private_json(
         json!({
             "live": live,
+            "game_live": game_live,
             "set": on.map(|(event, set)| json!({"event": event, "set": set})),
             "title": title,
             "idle_since": idle_since,

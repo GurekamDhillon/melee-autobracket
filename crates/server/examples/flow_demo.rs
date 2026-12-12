@@ -1051,10 +1051,14 @@ async fn seed(state: &AppState) -> i64 {
             for id in [hi, lo] {
                 ladder::queue::join(state, id, now).await.expect("join").expect("joined");
             }
-            // Late enough that the rating window covers any gap between the two.
-            ready(state, now + 3600).await;
+            // Alive in the queue past the pairing below (queue liveness), which is late enough
+            // that the rating window covers any gap between the two (the background tick may pair
+            // them first); then both clients are seen, so the pairing starts (the ready check).
+            exec(state, &format!("UPDATE ladder_queue SET client_until = {} WHERE account_id IN ({hi}, {lo})", now + 100_000)).await;
             ladder::queue::pair(state, now + 3600).await.expect("pair");
-            ready(state, now + 3600).await;
+            for id in [hi, lo] {
+                ladder::queue::touch(state, id, now, false).await.expect("seen");
+            }
             let seed = active_set(state, hi).await.expect("seed set");
             play_out(state, seed, winner).await.expect("seed set played");
         }
@@ -1140,6 +1144,46 @@ async fn seed_admin(state: &AppState) {
         "INSERT INTO queue (event_id, set_id, game_id, reason, state, created_at, detail) VALUES (3, 1, NULL, 'no-show', 'open', {}, NULL)",
         now - 600
     )).await;
+
+    // Live sets: an active ladder set 1–0 in game 2, on the relay and pinned on the channel; an
+    // active one idle for a while with one side unseen; a pending pairing.
+    let season: i64 = sqlx::query_scalar("SELECT MAX(id) FROM ladder_seasons").fetch_one(&state.db).await.expect("season");
+    let live_set = |a: i64, b: i64, st: &str, ago: i64, alive: (i64, i64), wins: (i64, i64)| {
+        let db = state.db.clone();
+        let st = st.to_owned();
+        async move {
+            sqlx::query_scalar::<_, i64>(
+                "INSERT INTO ladder_sets (season_id, a, b, code_a, code_b, best_of, state, wins_a, wins_b, created_at,
+                     last_activity_at, ready_by, seen_a, seen_b, alive_a, alive_b)
+                 VALUES (?1, ?2, ?3, (SELECT code FROM ladder_links WHERE account_id = ?2),
+                         (SELECT code FROM ladder_links WHERE account_id = ?3), 3, ?4, ?5, ?6, ?7, ?7,
+                         CASE WHEN ?4 = 'pending' THEN ?7 + 180 END, 1, 0, ?8, ?9) RETURNING id",
+            )
+            .bind(season)
+            .bind(a)
+            .bind(b)
+            .bind(&st)
+            .bind(wins.0)
+            .bind(wins.1)
+            .bind(now - ago)
+            .bind(alive.0)
+            .bind(alive.1)
+            .fetch_one(&db)
+            .await
+            .expect("live set")
+        }
+    };
+    let on = live_set(4, 5, "active", 420, (now - 3, now - 2), (1, 0)).await;
+    exec(state, &format!(
+        "INSERT INTO ladder_games (set_id, game_key, game_no, state, first_seen_at, stage, char_a, char_b, winner_side,
+             stocks_a, stocks_b, last_frame, client, replay_sha256, uploaded_a, uploaded_b, end_kind)
+         VALUES ({on}, 'live-1', 1, 'counted', {}, 31, 2, 20, 0, 2, 0, 9000, 'gd-rust', '', 1, 0, 'game')",
+        now - 200
+    )).await;
+    state.live.set(ladder::relay::LADDER_EVENT, on).connect(2, now);
+    state.channel.pin(Some((ladder::relay::LADDER_EVENT, on)));
+    let _idle = live_set(9, 10, "active", 900, (now - 840, now - 20), (0, 0)).await;
+    let _pending = live_set(11, 12, "pending", 30, (0, 0), (0, 0)).await;
 }
 
 /// One card pack of each kind for every test account, to open on `/packs`: the grant jobs'
@@ -1222,6 +1266,8 @@ async fn main() {
                 // Nobody is timed out of a set while clicking around.
                 no_show_secs: 7 * 86_400,
                 idle_secs: 7 * 86_400,
+                abandoned_set_secs: 0,
+                left_set_secs: 0,
                 // The seeded players are established after a few sets, so the board orders
                 // them by rating.
                 provisional_sets: 3,
@@ -1233,6 +1279,10 @@ async fn main() {
                 }),
                 ..LadderConfig::default()
             });
+            // A channel key, so the organiser page's Live sets shows the stream actions.
+            let key = std::env::temp_dir().join(format!("flow-demo-channel-{port}"));
+            std::fs::write(&key, "flowdemoc0ffee00flowdemoc0ffee00flowdemo").expect("channel key file");
+            cfg.stream.channel_overlay_key_file = Some(key);
             cfg.art = std::env::var_os("ART_DIR")
                 .map(|dir| autobracket_server::art::ArtConfig { dir: dir.into() });
         },

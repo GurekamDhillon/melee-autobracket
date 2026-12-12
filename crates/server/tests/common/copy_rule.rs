@@ -140,6 +140,8 @@ pub const LABELS: &[&str] = &[
     // the footer's legal links (owner OK 2026-12-08)
     "Privacy",
     "Terms",
+    // admin live sets (Dec 11)
+    "Put on stream",
     // names
     "Mr. Game & Watch",
     "Fountain of Dreams",

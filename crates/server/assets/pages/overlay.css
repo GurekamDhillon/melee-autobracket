@@ -180,3 +180,13 @@ img.ov-pic { width: auto; height: 72px; max-width: none; margin: -8px 0; object-
 }
 .ov-eval-fill-b { display: block; flex: 1; background: linear-gradient(90deg, #4a5262, var(--c-chart)); }
 .ov-eval-mid { position: absolute; left: 50%; top: -2px; bottom: -2px; width: 2px; background: var(--c-bg); opacity: 0.7; }
+
+/* the channel recap's between-games card: the set score, then one row per counted game */
+.ov-recap .rc-panel[data-kind="between"] { gap: 8px; padding: 6px 20px 16px; justify-content: flex-start; }
+.ov-between-score { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 12px; font-size: 1.35em; font-weight: 700; }
+.ov-between-score span:last-child { text-align: right; }
+.ov-between-score b { font-variant-numeric: tabular-nums; }
+.ov-between-game { display: grid; grid-template-columns: 2.4em 1fr auto 1fr; align-items: center; gap: 10px; font-variant-numeric: tabular-nums; opacity: 0.92; }
+.ov-between-game .ov-between-side:last-child { text-align: right; }
+.ov-between-stage { opacity: 0.75; }
+.ov-between-no { opacity: 0.6; }
