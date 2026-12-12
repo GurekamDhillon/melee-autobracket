@@ -291,6 +291,16 @@ async fn match_for(state: &AppState, account: i64) -> Result<i64, &'static str> 
     // had waited long enough for the rating window to cover any gap.
     for at in [now, now + 3600] {
         ladder::queue::pair(state, at).await.expect("pairing");
+        // Both clients see the pairing, so the set starts (a pairing waits for both players).
+        let pending: Option<(i64, i64)> =
+            sqlx::query_as("SELECT a, b FROM ladder_sets WHERE state = 'pending' AND (a = ?1 OR b = ?1) ORDER BY id DESC LIMIT 1")
+                .bind(account)
+                .fetch_optional(&state.db)
+                .await
+                .expect("pending set");
+        for id in pending.map(|(a, b)| [a, b]).into_iter().flatten() {
+            ladder::queue::touch(state, id, at, false).await.expect("ready");
+        }
         if let Some(set) = active_set(state, account).await {
             return Ok(set);
         }
@@ -975,8 +985,14 @@ async fn seed(state: &AppState) -> i64 {
             for id in [hi, lo] {
                 ladder::queue::join(state, id, now).await.expect("join").expect("joined");
             }
+            // Both stay seen (alive) until the pairing below, an hour on: stale entries never pair.
+            exec(state, &format!("UPDATE ladder_queue SET client_until = {0}, page_until = {0}", now + 7200)).await;
             // Late enough that the rating window covers any gap between the two.
             ladder::queue::pair(state, now + 3600).await.expect("pair");
+            // Both players' clients see the pairing: the set starts (pairings wait for both).
+            for id in [hi, lo] {
+                ladder::queue::touch(state, id, now + 3600, false).await.expect("ready");
+            }
             let seed = active_set(state, hi).await.expect("seed set");
             play_out(state, seed, winner).await.expect("seed set played");
         }
