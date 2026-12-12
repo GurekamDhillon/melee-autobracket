@@ -30,3 +30,12 @@ Local addition (not yet upstream): the card page's one-card viewer. `b/card-view
 `build`, which calls them; the opener draws as before) and `b/open-pack.js` exports `loadWasm` and
 `loadDrawable`. Carry these over, or upstream them, when updating from the engine;
 `tests/card_view_js.rs` checks them.
+
+Local change (not yet upstream): `shared/art.js` fits the wrapper's words by measuring them
+(`fitText`, `fitTitle`): a pack's words come from data (an event's or a season's name), so each
+line shrinks to its width, down to a minimum, then wraps at a word into two balanced lines, and a
+word too long for the minimum keeps shrinking (never clipped). A one-word title is one line. Every
+layout (nova, broadcast, season, plain and the styled back) uses it. `packFace(art, back)` draws one
+flat face (for checks), and `packFontsReady()` (awaited by `openPack`) holds the wrapper until the
+page's web fonts are in, so the words are measured and drawn in them. `tests/pack_fit_js.rs` checks
+the fitting. Carry these over, or upstream them.

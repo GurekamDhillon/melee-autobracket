@@ -22,6 +22,72 @@ function star(ctx, cx, cy, r1, r2, n, rot = -Math.PI / 2) {
 import { STYLES } from './styles.js';
 let A = STYLES.nova.art;   // art params of the pack being drawn (set by packArt)
 
+// ---- measured text fitting (melee.rs local addition, see README.md)
+// A pack's words come from data (an event's name, a season's), so no layout may assume their
+// length. `font` is a CSS font with `{px}` where the size goes. fitText shrinks `text` from `size`
+// until it is at most `max` wide, not below `min` (for one line) unless it can neither fit there
+// nor wrap; with `lines: 2` (two lines start from `size2`, default `size`) a text that does not fit at `min` on one line is split at the word
+// break that balances the two lines, which then shrink to fit as one block. Never clipped: a
+// single word too long for `min` keeps shrinking. Returns { size, lines } and leaves ctx.font set.
+const fontAt = (font, px) => font.replace('{px}', `${px}px`);
+function widest(ctx, font, px, lines) {
+  ctx.font = fontAt(font, px);
+  return Math.max(...lines.map((l) => ctx.measureText(l).width));
+}
+// the largest whole size ≤ size at which every line is at most max wide (down to 1 px)
+function shrink(ctx, font, lines, size, max) {
+  const w = widest(ctx, font, size, lines);
+  if (w <= max) return size;
+  let px = Math.max(1, Math.floor(size * max / w));   // width is near-linear in size: one guess,
+  while (px > 1 && widest(ctx, font, px, lines) > max) px--;   // then a few steps to be exact
+  return px;
+}
+// the split of words into two lines with the narrower longest line (null for one word)
+function balanced(ctx, font, words) {
+  if (words.length < 2) return null;
+  ctx.font = fontAt(font, 100);
+  let best = null, bestW = Infinity;
+  for (let i = 1; i < words.length; i++) {
+    const pair = [words.slice(0, i).join(' '), words.slice(i).join(' ')];
+    const w = Math.max(...pair.map((l) => ctx.measureText(l).width));
+    if (w < bestW) { bestW = w; best = pair; }
+  }
+  return best;
+}
+function fitText(ctx, font, text, { size, min = size, max, lines = 1, size2 = size }) {
+  text = String(text ?? '');
+  const one = shrink(ctx, font, [text], size, max);
+  if (one >= min || lines < 2) { ctx.font = fontAt(font, one); return { size: one, lines: [text] }; }
+  const pair = balanced(ctx, font, text.split(/\s+/).filter(Boolean));
+  if (!pair) { ctx.font = fontAt(font, one); return { size: one, lines: [text] }; }
+  const two = shrink(ctx, font, pair, size2, max);   // two lines start at size2 (what fits the box)
+  if (two <= one) { ctx.font = fontAt(font, one); return { size: one, lines: [text] }; }
+  ctx.font = fontAt(font, two);
+  return { size: two, lines: pair };
+}
+// Baselines for fitted lines around `y` (the one-line baseline), `lh` × size apart.
+const baselines = (fit, y, lh = 1.08) =>
+  fit.lines.map((_, i) => y + (i - (fit.lines.length - 1) / 2) * lh * fit.size);
+// A two-word title (the layouts' big stacked words): the caller's two lines if they fit at
+// `size`, else whichever of one line or a balanced two-line split of all its words is largest.
+function fitTitle(ctx, font, title, size, max) {
+  const given = (title || []).map((t) => String(t ?? '')).filter(Boolean);
+  if (!given.length) return { size, lines: [] };
+  if (widest(ctx, font, size, given) <= max) { ctx.font = fontAt(font, size); return { size, lines: given }; }
+  const words = given.join(' ').split(/\s+/).filter(Boolean);
+  const options = [[words.join(' ')], given];
+  const pair = balanced(ctx, font, words);
+  if (pair) options.push(pair);
+  let best = null;
+  for (const lines of options) {
+    const px = shrink(ctx, font, lines, size, max);
+    // two lines at the same size read as the design's stacked title: prefer them on a tie
+    if (!best || px > best.size || (px === best.size && lines.length > best.lines.length)) best = { size: px, lines };
+  }
+  ctx.font = fontAt(font, best.size);
+  return best;
+}
+
 function crimpBands(ctx, mask) {
   const band = 80;
   for (const y0 of [0, FACE_H - band]) {
@@ -57,22 +123,28 @@ function drawFront(ctx, mask) {
     ctx.lineWidth = 10 - i * 2; ctx.strokeStyle = paint(mask, '#ffe7a0', true); ctx.stroke();
   }
   ctx.textAlign = 'center';
-  ctx.font = 'italic 900 150px "Arial Black", Impact, sans-serif';
+  // the stacked title, two lines 130 apart at 150 px (baselines 255 and 385), fitted inside the
+  // border (stroke included) and kept centred on the same middle when it shrinks
+  const title = fitTitle(ctx, 'italic 900 {px} "Arial Black", Impact, sans-serif', A.title, 150, w - 48 - 2 * 30);
   const tg = ctx.createLinearGradient(0, 150, 0, 360);
   tg.addColorStop(0, A.titleFill[0]); tg.addColorStop(0.5, A.titleFill[1]); tg.addColorStop(1, A.titleFill[2]);
-  for (const [txt, y] of [[A.title[0], 255], [A.title[1], 385]]) {
+  baselines(title, 320, 130 / 150).forEach((y, i) => {
+    const txt = title.lines[i];
     ctx.lineWidth = 18; ctx.strokeStyle = paint(mask, '#1a0830', false); ctx.strokeText(txt, 370, y);
     ctx.fillStyle = paint(mask, tg, true); ctx.fillText(txt, 370, y);
-  }
-  ctx.font = 'bold 34px system-ui, sans-serif';
+  });
+  fitText(ctx, 'bold {px} system-ui, sans-serif', A.tagline, { size: 34, min: 20, max: w - 120 });
   ctx.fillStyle = paint(mask, '#e8ddff', false); ctx.fillText(A.tagline, 370, 445);
   ctx.fillStyle = paint(mask, '#140a28', false); ctx.fillRect(60, 920, 620, 110);
   ctx.lineWidth = 6; ctx.strokeStyle = paint(mask, A.accent, true); ctx.strokeRect(60, 920, 620, 110);
-  ctx.font = '900 56px "Arial Black", sans-serif'; ctx.fillStyle = paint(mask, '#ffffff', false);
-  ctx.fillText(A.label, 370, 995);
+  // the label box: one line at up to 56 px, else two lines (the box holds two at ≤ 40 px)
+  const label = fitText(ctx, '900 {px} "Arial Black", sans-serif', A.label, { size: 56, min: 34, max: 580, lines: 2, size2: 40 });
+  ctx.fillStyle = paint(mask, '#ffffff', false);
+  baselines(label, 975 + label.size * 0.36).forEach((y, i) => ctx.fillText(label.lines[i], 370, y));
   ctx.beginPath(); ctx.arc(600, 840, 62, 0, Math.PI * 2); ctx.fillStyle = paint(mask, A.badge, false); ctx.fill();
   ctx.lineWidth = 6; ctx.strokeStyle = paint(mask, '#fff', true); ctx.stroke();
-  ctx.font = '900 40px "Arial Black", sans-serif'; ctx.fillStyle = paint(mask, '#fff', false); ctx.fillText(A.count, 600, 842);
+  fitText(ctx, '900 {px} "Arial Black", sans-serif', A.count, { size: 40, max: 100 });
+  ctx.fillStyle = paint(mask, '#fff', false); ctx.fillText(A.count, 600, 842);
   ctx.font = 'bold 20px system-ui'; ctx.fillText('CARDS', 600, 870);
   ctx.lineWidth = 10; ctx.strokeStyle = paint(mask, A.border, true); ctx.strokeRect(24, 100, w - 48, h - 200);
   crimpBands(ctx, mask);
@@ -88,7 +160,8 @@ function drawBack(ctx, mask) {
   }
   ctx.fillStyle = paint(mask, '#0d0620', false); ctx.fillRect(110, 420, 520, 380);
   ctx.textAlign = 'center'; ctx.fillStyle = paint(mask, '#ddd', false);
-  ctx.font = '900 54px "Arial Black", sans-serif'; ctx.fillText(`${A.title[0]} ${A.title[1]}`, 370, 500);
+  fitText(ctx, '900 {px} "Arial Black", sans-serif', `${A.title[0]} ${A.title[1]}`, { size: 54, max: 480 });
+  ctx.fillText(`${A.title[0]} ${A.title[1]}`, 370, 500);
   ctx.font = '24px system-ui';
   ['Each pack contains 10 random cards.', 'At least one Rare or better.', 'Collect them all.'].forEach((s, i) => ctx.fillText(s, 370, 560 + i * 40));
   for (let i = 0; i < 46; i++) { ctx.fillStyle = paint(mask, '#fff', false); ctx.fillRect(250 + i * 5, 700, ((i * 7) % 3) + 1, 70); }
@@ -107,24 +180,34 @@ function drawFrontBroadcast(ctx, mask) {
   for (let i = 0; i < 26; i++) { ctx.fillStyle = paint(mask, 'rgba(255,255,255,0.08)', false); ctx.fillRect(-900, -600 + i * 48, 1800, 3); }
   ctx.restore();
   ctx.save(); ctx.transform(1, 0, -0.22, 1, 0, 0);   // slanted heavy type
-  ctx.textAlign = 'center'; ctx.font = 'italic 900 132px "Arial Black", Impact, sans-serif';
+  // two lines 130 apart at 132 px (baselines 330 and 460); the slant moves the lower line left,
+  // so the width allows for it and the strokes
+  ctx.textAlign = 'center';
+  const title = fitTitle(ctx, 'italic 900 {px} "Arial Black", Impact, sans-serif', A.title, 132, 620);
   const tg = ctx.createLinearGradient(0, 220, 0, 470);
   tg.addColorStop(0, A.titleFill[0]); tg.addColorStop(0.55, A.titleFill[1]); tg.addColorStop(1, A.titleFill[2]);
-  for (const [txt, y] of [[A.title[0], 330], [A.title[1], 460]]) {
+  baselines(title, 395, 130 / 132).forEach((y, i) => {
+    const txt = title.lines[i];
     ctx.lineWidth = 22; ctx.strokeStyle = paint(mask, '#0b0b14', false); ctx.strokeText(txt, 450, y);
     ctx.lineWidth = 6; ctx.strokeStyle = paint(mask, A.accent, true); ctx.strokeText(txt, 450, y);
     ctx.fillStyle = paint(mask, tg, false); ctx.fillText(txt, 450, y);
-  }
+  });
   ctx.restore();
   // lower third
   ctx.fillStyle = paint(mask, '#0b0b14', false); ctx.fillRect(0, 760, w, 120);
   ctx.fillStyle = paint(mask, A.badge, false); ctx.fillRect(0, 760, 210, 120);
-  ctx.textAlign = 'center'; ctx.font = '900 54px "Arial Black", sans-serif'; ctx.fillStyle = paint(mask, '#fff', false);
+  ctx.textAlign = 'center'; ctx.fillStyle = paint(mask, '#fff', false);
+  fitText(ctx, '900 {px} "Arial Black", sans-serif', A.tag, { size: 54, max: 180 });
   ctx.fillText(A.tag, 105, 840);
-  ctx.textAlign = 'left'; ctx.font = 'bold 40px system-ui, sans-serif'; ctx.fillText(A.tagline, 240, 812);
-  ctx.font = '28px system-ui, sans-serif'; ctx.fillStyle = paint(mask, '#c8c8d8', false); ctx.fillText(A.label, 240, 855);
+  ctx.textAlign = 'left';
+  fitText(ctx, 'bold {px} system-ui, sans-serif', A.tagline, { size: 40, max: w - 270 });
+  ctx.fillText(A.tagline, 240, 812);
+  const label = fitText(ctx, '{px} system-ui, sans-serif', A.label, { size: 28, min: 22, max: w - 270, lines: 2, size2: 20 });
+  ctx.fillStyle = paint(mask, '#c8c8d8', false);
+  baselines(label, label.lines.length > 1 ? 851 : 855).forEach((y, i) => ctx.fillText(label.lines[i], 240, y));
   ctx.fillStyle = paint(mask, A.accent, true); ctx.fillRect(0, 880, w, 8);
-  ctx.font = 'italic 900 64px "Arial Black", sans-serif'; ctx.textAlign = 'right'; ctx.fillStyle = paint(mask, A.accent, true);
+  ctx.textAlign = 'right'; ctx.fillStyle = paint(mask, A.accent, true);
+  fitText(ctx, 'italic 900 {px} "Arial Black", sans-serif', `${A.count} CARDS`, { size: 64, max: w - 100 });
   ctx.fillText(`${A.count} CARDS`, w - 50, 1010);
   crimpBands(ctx, mask);
 }
@@ -153,21 +236,25 @@ function drawFrontSeason(ctx, mask) {
     ctx.lineWidth = 4; ctx.strokeStyle = paint(mask, A.accent, true); ctx.stroke();
   }
   // embossed season number: shadow below-right, highlight above-left, gold body
-  ctx.textAlign = 'center'; ctx.font = '900 360px Georgia, "Times New Roman", serif';
+  ctx.textAlign = 'center';
   const num = A.number, y = 680;
+  fitText(ctx, '900 {px} Georgia, "Times New Roman", serif', num, { size: 360, max: w - 160 });
   ctx.fillStyle = paint(mask, 'rgba(0,0,0,0.85)', false); ctx.fillText(num, w / 2 + 9, y + 9);
   ctx.fillStyle = paint(mask, 'rgba(255,246,214,0.95)', true); ctx.fillText(num, w / 2 - 5, y - 5);
   const ng = ctx.createLinearGradient(0, y - 300, 0, y);
   ng.addColorStop(0, A.titleFill[0]); ng.addColorStop(0.5, A.titleFill[1]); ng.addColorStop(1, A.titleFill[2]);
   ctx.fillStyle = paint(mask, ng, true); ctx.fillText(num, w / 2, y);
   // letter-spaced wordmark
-  ctx.font = '600 44px Georgia, serif'; ctx.fillStyle = paint(mask, A.accent, true);
-  ctx.fillText(A.title.join(' ').split('').join(' '), w / 2, 280);
-  ctx.font = '26px Georgia, serif'; ctx.fillStyle = paint(mask, '#d9c9a0', false);
-  ctx.fillText(A.tagline, w / 2, 790);
+  const mark = A.title.join(' ').split('').join(' ');
+  fitText(ctx, '600 {px} Georgia, serif', mark, { size: 44, max: w - 160 });
+  ctx.fillStyle = paint(mask, A.accent, true); ctx.fillText(mark, w / 2, 280);
+  const tagline = fitText(ctx, '{px} Georgia, serif', A.tagline, { size: 26, min: 20, max: w - 160, lines: 2 });
+  ctx.fillStyle = paint(mask, '#d9c9a0', false);
+  baselines(tagline, tagline.lines.length > 1 ? 776 : 790).forEach((yy, i) => ctx.fillText(tagline.lines[i], w / 2, yy));
   ctx.fillStyle = paint(mask, A.accent, true); ctx.fillRect(w / 2 - 120, 820, 240, 3);
-  ctx.font = '600 30px Georgia, serif'; ctx.fillStyle = paint(mask, '#efe3c0', false);
-  ctx.fillText(A.label, w / 2, 900);
+  const label = fitText(ctx, '600 {px} Georgia, serif', A.label, { size: 30, min: 22, max: w - 160, lines: 2 });
+  ctx.fillStyle = paint(mask, '#efe3c0', false);
+  baselines(label, label.lines.length > 1 ? 910 : 900).forEach((yy, i) => ctx.fillText(label.lines[i], w / 2, yy));
   crimpBands(ctx, mask);
 }
 
@@ -180,10 +267,14 @@ function drawFrontPlain(ctx, mask) {
   ctx.fillStyle = paint(mask, '#f4f4f0', false); ctx.fillRect(130, 480, 480, 160);
   ctx.lineWidth = 3; ctx.strokeStyle = paint(mask, A.background[2], false); ctx.strokeRect(140, 490, 460, 140);
   ctx.textAlign = 'center'; ctx.fillStyle = paint(mask, '#222', false);
-  ctx.font = 'bold 46px system-ui, sans-serif'; ctx.fillText(A.title.join(' '), w / 2, 555);
-  ctx.font = '28px system-ui, sans-serif'; ctx.fillText(A.tagline, w / 2, 605);
-  ctx.font = 'bold 30px system-ui, sans-serif'; ctx.fillStyle = paint(mask, A.background[2], false);
-  ctx.fillText(A.label, w / 2, 960);
+  // the sticker (inner rule 460 wide): title and tagline fitted inside it
+  fitText(ctx, 'bold {px} system-ui, sans-serif', A.title.join(' '), { size: 46, max: 420 });
+  ctx.fillText(A.title.join(' '), w / 2, 555);
+  fitText(ctx, '{px} system-ui, sans-serif', A.tagline, { size: 28, max: 420 });
+  ctx.fillText(A.tagline, w / 2, 605);
+  const label = fitText(ctx, 'bold {px} system-ui, sans-serif', A.label, { size: 30, min: 22, max: w - 120, lines: 2 });
+  ctx.fillStyle = paint(mask, A.background[2], false);
+  baselines(label, 960).forEach((y, i) => ctx.fillText(label.lines[i], w / 2, y));
   crimpBands(ctx, mask);
 }
 
@@ -198,9 +289,13 @@ function drawBackStyled(ctx, mask) {
   }
   ctx.fillStyle = paint(mask, 'rgba(0,0,0,0.55)', false); ctx.fillRect(110, 440, 520, 300);
   ctx.textAlign = 'center'; ctx.fillStyle = paint(mask, '#eee', false);
-  ctx.font = '900 48px "Arial Black", sans-serif'; ctx.fillText(A.title.join(' '), 370, 520);
-  ctx.font = '24px system-ui, sans-serif';
-  (A.backLines || []).forEach((t, i) => ctx.fillText(t, 370, 580 + i * 40));
+  // the panel is 520 wide: the title on one line, else two above the same lines
+  const title = fitText(ctx, '900 {px} "Arial Black", sans-serif', A.title.filter(Boolean).join(' '), { size: 48, min: 34, max: 480, lines: 2, size2: 40 });
+  baselines(title, title.lines.length > 1 ? 498 : 520).forEach((y, i) => ctx.fillText(title.lines[i], 370, y));
+  (A.backLines || []).forEach((t, i) => {
+    fitText(ctx, '{px} system-ui, sans-serif', t, { size: 24, max: 480 });
+    ctx.fillText(t, 370, 580 + i * 40);
+  });
   for (let i = 0; i < 46; i++) { ctx.fillStyle = paint(mask, '#fff', false); ctx.fillRect(250 + i * 5, 680, ((i * 7) % 3) + 1, 46); }
   crimpBands(ctx, mask);
 }
@@ -302,6 +397,26 @@ export function packArt(_seed = 1, art = STYLES.nova.art) {
     data[i * 4 + 3] = mask[i * 4];
   }
   return { width: TEX, height: TEX, data };
+}
+
+// The page's web fonts the layouts draw with (the system ones need no load): canvas text drawn
+// before a web font has loaded is measured and drawn in the fallback, and never redrawn. Resolves
+// once they are loaded or failed, or after `ms` at most, so a slow font never holds the pack.
+const WEB_FONTS = ['700 100px "Barlow Condensed"', '500 30px Hasklig'];
+export function packFontsReady(ms = 2000) {
+  if (typeof document === 'undefined' || !document.fonts) return Promise.resolve();
+  const load = Promise.all(WEB_FONTS.map((f) => document.fonts.load(f).catch(() => null))).then(() => document.fonts.ready);
+  return Promise.race([load, new Promise((r) => setTimeout(r, ms))]).then(() => undefined);
+}
+
+// One flat face of a pack's wrapper (740×1200, before the warp onto the pouch) as a canvas: what
+// the layouts draw, for checking that their words fit (melee.rs local addition, see README.md).
+export function packFace(art = STYLES.nova.art, back = false) {
+  A = { ...STYLES.nova.art, ...art };
+  const [front, backDraw] = LAYOUTS[A.layout] || LAYOUTS.nova;
+  const [c, ctx] = canvas2d(FACE_W, FACE_H);
+  (back ? backDraw : front)(ctx, false);
+  return c;
 }
 
 // ---------------------------------------------------------------- cards

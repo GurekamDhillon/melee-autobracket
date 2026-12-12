@@ -84,6 +84,40 @@
     return li;
   }
 
+  // A wrapper's name at its kind's size when it fits; else smaller, so its longest word fits the
+  // wrapper's width (never broken inside a word) and its lines fit between the kind and the foot
+  // (never cut off by the wrapper's edge). Measured in the loaded fonts, again on a resize.
+  let measure = null;
+  function fitNames() {
+    measure = measure || document.createElement("canvas").getContext("2d");
+    for (const n of document.querySelectorAll(".pk-w-name")) {
+      n.style.fontSize = "";
+      const a = n.parentElement;
+      const cs = getComputedStyle(n);
+      const base = parseFloat(cs.fontSize);
+      const width = n.clientWidth;
+      if (!width || !base) continue;
+      measure.font = cs.fontStyle + " " + cs.fontWeight + " " + base + "px " + cs.fontFamily;
+      const words = n.textContent.toUpperCase().split(/\s+/).filter(Boolean);
+      const widest = Math.max(0, ...words.map((w) => measure.measureText(w).width));
+      let size = widest > width ? Math.max(12, Math.floor((base * width) / widest)) : base;
+      const ac = getComputedStyle(a);
+      const gap = parseFloat(ac.rowGap) || 0;
+      const room = a.clientHeight - parseFloat(ac.paddingTop) - parseFloat(ac.paddingBottom) -
+        a.firstElementChild.offsetHeight - a.lastElementChild.offsetHeight - 2 * gap;
+      if (size !== base) n.style.fontSize = size + "px";
+      while (size > 12 && room > 0 && n.offsetHeight > room) {
+        size -= 2;
+        n.style.fontSize = size + "px";
+      }
+    }
+  }
+  let fitting = null;
+  function fitNamesSoon() {
+    if (fitting) return;
+    fitting = requestAnimationFrame(() => { fitting = null; fitNames(); });
+  }
+
   async function showList() {
     let data;
     try {
@@ -96,6 +130,9 @@
     $("pk-stats").replaceChildren(stat("Packs", String(packs.length)));
     if (packs.length) {
       $("pk-list").replaceChildren(...packs.map(wrapper));
+      fitNames();
+      (document.fonts ? document.fonts.ready : Promise.resolve()).then(fitNamesSoon);
+      new ResizeObserver(fitNamesSoon).observe($("pk-list"));
     } else {
       // None to open: a way to the cards they have (the binder opens on its own collection).
       const a = el("a", "btn btn-accent", "No packs to open ▸ Your cards");
