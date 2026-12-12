@@ -48,7 +48,7 @@ async fn clip_for(state: &AppState, share: &str, uses: &[Use], viewer: Option<i6
 }
 
 /// Serves `file` (`<share>.mp4` or `<share>.jpg`) of a clip `viewer` may see for one of `uses`.
-async fn serve(
+pub(crate) async fn serve(
     state: &AppState,
     file: &str,
     uses: &[Use],
@@ -81,7 +81,7 @@ async fn serve(
 }
 
 /// Every highlight answer: `Vary: Cookie`; an error is `no-store`.
-fn finish(r: Result<Response, ApiError>) -> Response {
+pub(crate) fn finish(r: Result<Response, ApiError>) -> Response {
     let mut res = r.unwrap_or_else(|e| {
         let mut res = e.into_response();
         res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));

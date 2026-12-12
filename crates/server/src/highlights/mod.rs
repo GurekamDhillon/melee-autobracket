@@ -486,6 +486,62 @@ pub async fn featured(conn: &mut SqliteConnection, player: Option<i64>) -> Resul
     Ok(out)
 }
 
+/// Clips in the Twitch idle loop.
+pub const PLAYLIST: usize = 20;
+
+/// The Twitch idle loop: the featured clips [`Use::Twitch`] and [`Use::Feature`] allow, in rank
+/// order, then the newest automatic clips [`Use::Twitch`] allows that are not already listed,
+/// [`PLAYLIST`] in all. Each is `{"share_id", "media", "players": [{"name", "char", "costume"},
+/// …], "featured"}`; `media` is relative to the channel's `highlights.json`
+/// (`media/<share_id>.mp4`), so the channel key is never written in it.
+pub async fn playlist(conn: &mut SqliteConnection) -> Result<Vec<Value>, sqlx::Error> {
+    let featured_sql = format!(
+        "SELECT h.share_id FROM {FROM_SQL} WHERE {BASE_SQL} AND {twitch} AND {feature}
+         ORDER BY h.feature_rank, h.featured_at, h.id LIMIT ?",
+        twitch = use_sql(Use::Twitch),
+        feature = use_sql(Use::Feature),
+    );
+    let mut ids: Vec<(String, bool)> = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(featured_sql))
+        .bind(PLAYLIST as i64)
+        .fetch_all(&mut *conn)
+        .await?
+        .into_iter()
+        .map(|s| (s, true))
+        .collect();
+    let auto_sql = format!(
+        "SELECT h.share_id FROM {FROM_SQL} WHERE {BASE_SQL} AND {twitch} AND h.kind IN ('auto_swing', 'auto_kill')
+         ORDER BY h.created_at DESC, h.id DESC LIMIT ?",
+        twitch = use_sql(Use::Twitch),
+    );
+    let autos: Vec<String> =
+        sqlx::query_scalar(sqlx::AssertSqlSafe(auto_sql)).bind(PLAYLIST as i64 * 2).fetch_all(&mut *conn).await?;
+    for s in autos {
+        if ids.len() >= PLAYLIST {
+            break;
+        }
+        if !ids.iter().any(|(t, _)| *t == s) {
+            ids.push((s, false));
+        }
+    }
+    ids.truncate(PLAYLIST);
+    let mut out = Vec::new();
+    for (s, featured) in ids {
+        let Some(c) = load(conn, &s).await? else { continue };
+        let v = clip_json(conn, &c, Media::List).await?;
+        let players: Vec<Value> = v["players"]
+            .as_array()
+            .map(|ps| ps.iter().map(|p| json!({"name": p["name"], "char": p["char"], "costume": p["costume"]})).collect())
+            .unwrap_or_default();
+        out.push(json!({
+            "share_id": c.share_id,
+            "media": format!("media/{}.mp4", c.share_id),
+            "players": players,
+            "featured": featured,
+        }));
+    }
+    Ok(out)
+}
+
 /// Which addresses a [`clip_json`] points at: the share link's (`/clips/...`) or the list's
 /// (`/highlights/media/...`, which follows the list and feature settings, not the share one).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

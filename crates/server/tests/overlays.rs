@@ -224,6 +224,7 @@ async fn overlay_pages_serve_with_transparent_body_and_csp() {
         overlays.iter().map(|o| o.0).collect::<Vec<_>>(),
         [
             "overlay-channel-evalbar",
+            "overlay-channel-highlights",
             "overlay-channel-recap",
             "overlay-channel-scorebug",
             "overlay-channel-swing",

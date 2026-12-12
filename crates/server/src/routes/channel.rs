@@ -36,6 +36,38 @@ pub fn router() -> Router<AppState> {
         .route("/overlay/channel/{key}/director.json", get(director))
         .route("/overlay/channel/{key}/onair", post(pin))
         .route("/overlay/channel/{key}/recap.json", get(recap_json))
+        .route("/overlay/channel/{key}/highlights", get(|s, k| page(s, k, "overlay-channel-highlights")))
+        .route("/overlay/channel/{key}/highlights.json", get(highlights_json))
+        .route("/overlay/channel/{key}/media/{file}", get(highlight_media))
+}
+
+/// `GET /overlay/channel/{key}/highlights.json` → `{"clips": [...]}`: the Idle scene's loop
+/// ([`crate::highlights::playlist`]), each clip's `media` relative to this address.
+async fn highlights_json(State(state): State<AppState>, Path(key): Path<String>) -> Result<Response, ApiError> {
+    check(&state, &key)?;
+    let mut conn = state.db.acquire().await?;
+    let clips = crate::highlights::playlist(&mut conn).await?;
+    Ok(private_json(json!({ "clips": clips }), false))
+}
+
+/// `GET /overlay/channel/{key}/media/{share_id}.mp4`: a clip of the loop, while both players
+/// allow On Twitch (`private, no-cache`, checked on every request).
+async fn highlight_media(
+    State(state): State<AppState>,
+    Path((key, file)): Path<(String, String)>,
+    method: axum::http::Method,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    use axum::response::IntoResponse;
+    if let Err(e) = check(&state, &key) {
+        return e.into_response();
+    }
+    if !file.ends_with(".mp4") {
+        return crate::highlights::routes::finish(Err(not_found()));
+    }
+    let get = method == axum::http::Method::GET;
+    let uses = [crate::highlights::Use::Twitch];
+    crate::highlights::routes::finish(crate::highlights::routes::serve(&state, &file, &uses, None, get, &headers, false).await)
 }
 
 fn not_found() -> ApiError {

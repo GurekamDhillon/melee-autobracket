@@ -180,3 +180,20 @@ img.ov-pic { width: auto; height: 72px; max-width: none; margin: -8px 0; object-
 }
 .ov-eval-fill-b { display: block; flex: 1; background: linear-gradient(90deg, #4a5262, var(--c-chart)); }
 .ov-eval-mid { position: absolute; left: 50%; top: -2px; bottom: -2px; width: 2px; background: var(--c-bg); opacity: 0.7; }
+
+/* the Idle scene's highlights loop (overlay-channel-highlights): the clip full frame, a small
+   caption bottom left; nothing at all while the loop is empty */
+.ov-hl { position: absolute; inset: 0; background: #000; }
+.ov-hl-video { display: block; width: 100%; height: 100%; object-fit: contain; }
+.ov-hl-cap {
+  position: absolute;
+  left: 48px;
+  bottom: 48px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 20px;
+  background: color-mix(in srgb, var(--c-bg, #000) 78%, transparent);
+  border-left: 4px solid var(--c-accent);
+}
+.ov-hl-names { font-size: 34px; color: var(--c-text); }

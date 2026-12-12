@@ -458,7 +458,7 @@ Sign-up and check-in stay on the website.
 | GET | `/overlay/{key}/scorebug`, `/overlay/{key}/swing`, `/overlay/{key}/recap`, `/ladder/api/overlay/{key}`, `/ladder/api/overlay/{key}/recap` | anyone with the key | stream overlays (see [Stream overlays](#stream-overlays)) |
 | GET | `/ladder/api/overlay-key` | signed in | `{"key"}`: the caller's own overlay key (made on first use) |
 | POST | `/ladder/api/overlay-key/rotate` | signed in | `{"key"}`: a new key; the old one is 404 at once |
-| GET | `/overlay/channel/{key}/evalbar`, `/overlay/channel/{key}/scorebug`, `/overlay/channel/{key}/swing`, `/overlay/channel/{key}/recap`, `/overlay/channel/{key}/onair.json`, `/overlay/channel/{key}/director.json`, `/overlay/channel/{key}/recap.json` | anyone with the channel key | channel overlays (see [Channel overlays](#channel-overlays)) |
+| GET | `/overlay/channel/{key}/evalbar`, `/overlay/channel/{key}/scorebug`, `/overlay/channel/{key}/swing`, `/overlay/channel/{key}/recap`, `/overlay/channel/{key}/onair.json`, `/overlay/channel/{key}/director.json`, `/overlay/channel/{key}/recap.json`, `/overlay/channel/{key}/highlights`, `/overlay/channel/{key}/highlights.json`, `/overlay/channel/{key}/media/{share_id}.mp4` | anyone with the channel key | channel overlays (see [Channel overlays](#channel-overlays)) |
 | POST | `/overlay/channel/{key}/onair` | anyone with the channel key | pin the on-air set, or back to automatic |
 | GET | `/ladder/api/admin/reports` | organiser | the open game reports |
 | POST | `/ladder/api/admin/sets/{id}/resolve` `{"outcome": "a"\|"b"\|"void"}` | organiser | 204 |
@@ -780,6 +780,15 @@ Tests: `crates/server/tests/channel_overlays.rs`.
   script on the VPS that polls the director feed every 15 s and PATCHes the channel title (a null `title` becomes the fixed `melee.rs ladder`) with
   the Twitch refresh token it alone holds (`/etc/autobracket/twitch/`). The site server holds no
   Twitch secrets. `--dry-run` prints the title it would set.
+- **Highlights idle loop** (`/overlay/channel/<key>/highlights`, a Browser source on the Idle
+  scene, 1920x1080, "Control audio via OBS" on, above the idle graphic). It plays
+  `highlights.json` in order with sound and a small caption (names, characters), reading the
+  list again before each clip: the featured clips both players allow On Twitch (and Featured on
+  site), in rank order, then the newest automatic clips both players allow On Twitch, 20 in
+  all. Media comes from `/overlay/channel/<key>/media/<share_id>.mp4` (`private, no-cache`,
+  On Twitch checked on every request; the JSON names it relatively, never with the key). With
+  no clips the page is transparent, so the idle graphic shows. Its audio is the only audio on
+  the Idle scene; the idle graphic stays silent. The only channel overlay with `media-src`.
 - **Never in a channel overlay:** connect codes, account ids in `onair.json`, recap `share_id`.
 - **Open:** bracket sets pinned on air show ports (`P1`, `P2`) for names and no score.
 

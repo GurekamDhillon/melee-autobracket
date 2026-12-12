@@ -299,6 +299,14 @@ const OVERLAY_SOURCES: &[(&str, &str, &str, &str, bool)] = &[
         include_str!("../../assets/pages/overlay-recap.js"),
         true,
     ),
+    // The Idle scene's highlights loop: the only overlay that plays media.
+    (
+        "overlay-channel-highlights",
+        "Highlights",
+        include_str!("../../assets/pages/overlay-channel-highlights.html"),
+        include_str!("../../assets/pages/overlay-channel-highlights.js"),
+        false,
+    ),
 ];
 
 /// The `melee://` twin page's styles (`/l/`).
@@ -435,7 +443,11 @@ static OVERLAYS: LazyLock<HashMap<&'static str, Page>> = LazyLock::new(|| {
 {script}"))
             };
             let tab = format!("{title} · melee.rs");
-            (*name, fill(OVERLAY_SHELL, name, &tab, title, &css, body, &js))
+            let mut page = fill(OVERLAY_SHELL, name, &tab, title, &css, body, &js);
+            if *name == "overlay-channel-highlights" {
+                page.csp.push_str("; media-src 'self'");
+            }
+            (*name, page)
         })
         .collect()
 });

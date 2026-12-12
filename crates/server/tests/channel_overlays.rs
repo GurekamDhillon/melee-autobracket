@@ -476,3 +476,158 @@ async fn director_titles_truncate_the_names_and_follow_the_pin_rules() {
     let (v, _) = director(&app).await;
     assert_eq!((v["live"].clone(), v["set"].clone(), v["title"].clone()), (json!(true), json!({"event": -1, "set": s}), Value::Null));
 }
+
+// --- The highlights idle loop (Idle scene) ---
+
+/// A done set between new accounts with one counted game and `n` ready highlights of `kind`,
+/// created at `at[i]` → their ids.
+async fn ready_highlights(app: &TestApp, subs: (&str, &str), kinds: &[(&str, i64)]) -> Vec<i64> {
+    let db = &app.state.db;
+    let (ca, cb) = (format!("{}#001", subs.0.to_uppercase()), format!("{}#002", subs.1.to_uppercase()));
+    let a = player(db, subs.0, subs.0, &ca, 1500.0).await;
+    let b = player(db, subs.1, subs.1, &cb, 1500.0).await;
+    let s = set(db, a, b, 600, (2, 0)).await;
+    sqlx::query("UPDATE ladder_sets SET state = 'done', ended_at = 1 WHERE id = ?").bind(s).execute(db).await.unwrap();
+    game(db, s, 1, 0).await;
+    let g: i64 = sqlx::query_scalar("SELECT id FROM ladder_games WHERE set_id = ? AND game_no = 1").bind(s).fetch_one(db).await.unwrap();
+    let mut ids = Vec::new();
+    for (i, (kind, at)) in kinds.iter().enumerate() {
+        let share = format!("{:032x}", s * 1000 + i as i64);
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO highlights (share_id, set_id, game_id, kind, subject_side, from_frame, to_frame, created_at)
+             VALUES (?, ?, ?, ?, 0, 100, 400, ?) RETURNING id",
+        )
+        .bind(&share)
+        .bind(s)
+        .bind(g)
+        .bind(kind)
+        .bind(at)
+        .fetch_one(db)
+        .await
+        .unwrap();
+        let dir = app.state.cfg.replay_dir.join("ladder-clips");
+        std::fs::create_dir_all(&dir).unwrap();
+        let job: i64 = sqlx::query_scalar(
+            "INSERT INTO clip_jobs (job_kind, ref_id, prio, season_id, game_id, side, from_frame, to_frame, state,
+                 created_at, updated_at) SELECT 'highlight', ?, 1, season_id, ?, 0, 100, 400, 'ready', 1, 1
+             FROM ladder_sets WHERE id = ? RETURNING id",
+        )
+        .bind(id)
+        .bind(g)
+        .bind(s)
+        .fetch_one(db)
+        .await
+        .unwrap();
+        let file = format!("{job}-aaaaaaaaaaaa.mp4");
+        std::fs::write(dir.join(&file), b"\0\0\0\x10ftypisom clip").unwrap();
+        sqlx::query("UPDATE clip_jobs SET file = ?, sha256 = ? WHERE id = ?")
+            .bind(&file)
+            .bind("a".repeat(64))
+            .bind(job)
+            .execute(db)
+            .await
+            .unwrap();
+        ids.push(id);
+    }
+    ids
+}
+
+async fn share_of(db: &SqlitePool, id: i64) -> String {
+    sqlx::query_scalar("SELECT share_id FROM highlights WHERE id = ?").bind(id).fetch_one(db).await.unwrap()
+}
+
+async fn loop_ids(app: &TestApp) -> Vec<String> {
+    let res = get(app, &format!("/overlay/channel/{KEY}/highlights.json")).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()["cache-control"], "no-store");
+    let v: Value = res.json().await.unwrap();
+    v["clips"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            let s = c["share_id"].as_str().unwrap().to_owned();
+            assert_eq!(c["media"], format!("media/{s}.mp4"), "relative: the key is never in the JSON");
+            assert!(c["players"][0]["name"].is_string(), "{c}");
+            s
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn the_playlist_puts_featured_first_then_newest_auto() {
+    let (app, _d) = app(Some(KEY)).await;
+    let db = &app.state.db;
+    let ids = ready_highlights(
+        &app,
+        ("p1", "p2"),
+        &[("auto_swing", 5), ("auto_kill", 6), ("auto_swing", 10), ("auto_kill", 30), ("auto_swing", 20), ("player", 40)],
+    )
+    .await;
+    for (id, rank) in [(ids[0], 2), (ids[1], 1)] {
+        sqlx::query("UPDATE highlights SET featured_at = 1, feature_rank = ? WHERE id = ?").bind(rank).bind(id).execute(db).await.unwrap();
+    }
+    let want = [ids[1], ids[0], ids[3], ids[4], ids[2]];
+    let mut shares = Vec::new();
+    for id in want {
+        shares.push(share_of(db, id).await);
+    }
+    assert_eq!(loop_ids(&app).await, shares);
+    let v: Value = get(&app, &format!("/overlay/channel/{KEY}/highlights.json")).await.json().await.unwrap();
+    assert_eq!(v["clips"][0]["featured"], true);
+    assert_eq!(v["clips"][2]["featured"], false);
+    // 25 automatic clips: 20 in the loop.
+    let many: Vec<(&str, i64)> = (0..25).map(|i| ("auto_swing", 100 + i)).collect();
+    ready_highlights(&app, ("p3", "p4"), &many).await;
+    assert_eq!(loop_ids(&app).await.len(), 20);
+}
+
+#[tokio::test]
+async fn twitch_off_or_hidden_clips_leave_the_loop() {
+    let (app, _d) = app(Some(KEY)).await;
+    let db = &app.state.db;
+    let mine = ready_highlights(&app, ("p1", "p2"), &[("auto_swing", 10)]).await;
+    let other = ready_highlights(&app, ("p3", "p4"), &[("auto_swing", 20), ("auto_kill", 30)]).await;
+    let s_mine = share_of(db, mine[0]).await;
+    let media = format!("/overlay/channel/{KEY}/media/{s_mine}.mp4");
+    let res = get(&app, &media).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()["cache-control"], "private, no-cache");
+    assert_eq!(loop_ids(&app).await.len(), 3);
+    sqlx::query("UPDATE accounts SET hl_twitch = 0 WHERE sub = 'p1'").execute(db).await.unwrap();
+    let left = loop_ids(&app).await;
+    assert_eq!(left.len(), 2);
+    assert!(!left.contains(&s_mine));
+    assert_eq!(get(&app, &media).await.status(), StatusCode::NOT_FOUND);
+    sqlx::query("UPDATE highlights SET hidden_at = 5 WHERE id = ?").bind(other[0]).execute(db).await.unwrap();
+    assert_eq!(loop_ids(&app).await, [share_of(db, other[1]).await]);
+}
+
+#[tokio::test]
+async fn the_loop_needs_the_channel_key() {
+    let (app, _d) = app(Some(KEY)).await;
+    let ids = ready_highlights(&app, ("p1", "p2"), &[("auto_swing", 10)]).await;
+    let s = share_of(&app.state.db, ids[0]).await;
+    let page = get(&app, &format!("/overlay/channel/{KEY}/highlights")).await;
+    assert_eq!(page.status(), StatusCode::OK);
+    let csp = page.headers()["content-security-policy"].to_str().unwrap().to_owned();
+    assert!(csp.contains("media-src 'self'"), "{csp}");
+    let html = page.text().await.unwrap();
+    assert!(!html.contains(KEY));
+    assert_eq!(copy_rule::prose_in(&html), Vec::<String>::new());
+    for k in ["x", &KEY.to_uppercase(), "0123456789abcdef0123456789abcdef"] {
+        for path in [
+            format!("/overlay/channel/{k}/highlights.json"),
+            format!("/overlay/channel/{k}/highlights"),
+            format!("/overlay/channel/{k}/media/{s}.mp4"),
+        ] {
+            let res = get(&app, &path).await;
+            assert_eq!(res.status(), StatusCode::NOT_FOUND, "{path}");
+            let body = res.text().await.unwrap();
+            assert!(!body.contains(k) && !body.contains(KEY), "{path}: {body}");
+        }
+    }
+    // The other overlays do not play media.
+    let evalbar = get(&app, &format!("/overlay/channel/{KEY}/evalbar")).await;
+    assert!(!evalbar.headers()["content-security-policy"].to_str().unwrap().contains("media-src"));
+}
