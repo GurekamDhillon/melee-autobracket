@@ -164,7 +164,9 @@ account's Spectator ID. Its **Spectate Remote Control** feature (Launcher settin
 
 - **Pairing.** Players are taken oldest first and paired with the closest-rated queued player,
   as long as both players' windows cover the rating gap. A window is `window_base +
-  window_per_sec * seconds waited`, capped at `window_max`.
+  window_per_sec * seconds waited`, capped at `window_max`. When exactly two players can be
+  paired (alive, not `away`, not waiting for their broadcast) and both have waited
+  `solo_pair_secs` (default 10), they are paired whatever the gap.
 - **Games.** A game belongs to the active set whose two connect codes it carries: Game Start
   codes, else metadata codes. Copies are matched by the online match id and game number
   (Slippi 3.14+), else by the seed and setup.
@@ -189,6 +191,16 @@ account's Spectator ID. Its **Spectate Remote Control** feature (Launcher settin
   `no_show_cooldown_secs` (15 minutes), doubled for each further no-show within
   `no_show_memory_secs` (30 days), at most `no_show_cooldown_max_secs` (7 days). A set with no new game for `idle_secs` is void (abandoned). Void
   sets are not rated.
+- **Presence in a set.** Each side of an active ladder set has a last-seen time (`alive_a`,
+  `alive_b`): their game client's poll or live push, their queue page's heartbeat, their
+  broadcast, their upload. A side not seen for `left_set_secs` (default 600, longer than one
+  online fight) while the other side was seen forfeits the set ("forfeit: left the set"); both
+  sides not seen for `abandoned_set_secs` (default 600) voids it (no rating change, no strike).
+  0 turns either rule off. A killed client sends no "Forfeit set?" and no upload of the game it
+  dropped, so before these rules such a set stayed active until `no_show_secs`/`idle_secs`.
+- **Disputed sets do not block the queue.** A set under review (`disputed`) stays for an
+  organiser, but its players may queue again, and the status a client resumes at sign-in
+  (`GET /ladder/api/queue`, `me.queue`) never returns it as `matched`.
 - **Ready check.** The game client keeps the queue searching while its player plays other online
   games, and does not poll the site during an online fight, so a pairing does not start at once.
   A new pairing is `pending` (no games, no broadcast, not on any page) with a deadline
@@ -563,6 +575,9 @@ one_sided = "wait"                       # accept | wait | reject
 one_sided_wait_secs = 300
 no_show_secs = 600
 idle_secs = 1200
+abandoned_set_secs = 600                 # both players of an active set unseen this long: void (0 = off)
+solo_pair_secs = 10                      # exactly two eligible waiters, both waiting this long: paired whatever the gap (0 = off)
+left_set_secs = 600                      # one player unseen this long while the other is here: forfeit (0 = off)
 ready_secs = 180                         # a new pairing waits this long for both clients (ready check)
 queue_client_alive_secs = 10             # a queue entry lives this long after the client's last poll (it polls every 3 s)
 queue_busy_alive_secs = 600              # ... after a busy=1 poll (no polls during an online fight, up to 8 min)
@@ -766,13 +781,17 @@ Tests: `crates/server/tests/channel_overlays.rs`.
   recap of that set); 404 without one, or when a player turned public recaps off.
 - **Director feed** (`GET /overlay/channel/{key}/director.json`, `no-store`; the GPU box polls
   it every ~5 s, outbound only, and starts/stops the Twitch stream itself via obs-websocket):
-  `{"live", "set": {"event","set"}|null, "title"|null, "idle_since"|null, "idle_secs"}`.
+  `{"live", "game_live", "set": {"event","set"}|null, "title"|null, "idle_since"|null, "idle_secs"}`.
+  `game_live` is true only while the on-air set's current game is on the relay, started and not
+  ended, and for 3 s after it ended (so the box does not cut away on the last hit); false
+  between games of a set and with no set (a reader treats a missing field as true).
   `set` is what `onair.json` puts on air (automatic or pinned); demo replays and bracket sets
   only when pinned. `live` is true while a set is on air and for `[stream] channel_idle_secs`
   (default 1200; also returned as `idle_secs`) after the last on-air set left the relay;
   `idle_since` is when it left (`null` while one is on air or none yet). In memory: after a
   restart it is not live until a set shows. `title` is `melee.rs ladder: {A} vs {B}` for an
-  on-air ladder set (event 0; same names and order as `onair.json`), at most 140 characters (the
+  on-air ladder set (event 0; side a first, always: it does not flip when the live game's ports
+  become known, while `onair.json` keeps port order), at most 140 characters (the
   names are cut, not the prefix), else `null` (bracket and demo sets included). Only event and
   set ids, names; no connect codes, account ids or share ids. The state is updated whenever any
   channel route resolves the on-air set, so the overlays' polling also keeps it current.

@@ -1,6 +1,7 @@
 // D · recap between sets: once a set of the player's finishes, their recap's panels advance
 // every 6 s for two cycles, then hide until the next set. The recap already there when the page
 // loads is old news and does not show. A rebuilt recap (its win% landed) refreshes in place.
+// On the channel, between games of the on-air set the card shows that set's score so far.
 (function () {
   const $ = (id) => document.getElementById(id);
   const STEP_MS = 6000;
@@ -80,7 +81,53 @@
     }, STEP_MS);
   }
 
+  // The channel's between-games card (onair.json `between`): the on-air set's score so far and
+  // each counted game (stage, characters, stocks left), from recap.json `mode: "between"`. It
+  // shows while the set is between games and goes when the next game starts.
+  let betweenKey = null;
+  async function showBetween() {
+    let b = null;
+    try {
+      b = await AB.getJson(OV.recapApi);
+    } catch (_) {
+      return;
+    }
+    if (!b || b.mode !== "between") return;
+    stop();
+    $("bars").textContent = "";
+    $("seg").textContent = "Set · Bo" + b.best_of;
+    const host = $("panel");
+    host.textContent = "";
+    host.dataset.kind = "between";
+    const [pa, pb] = b.players;
+    const score = AB.el("div", "ov-between-score");
+    score.append(AB.el("span", null, pa.name), AB.el("b", null, pa.wins + " – " + pb.wins), AB.el("span", null, pb.name));
+    host.append(score);
+    for (const g of b.games) {
+      const row = AB.el("div", "ov-between-game" + (g.winner ? " won-" + g.winner : ""));
+      const stocks = (n) => (n === null || n === undefined ? "–" : String(n));
+      row.append(
+        AB.el("span", "ov-between-no", "G" + g.game_no),
+        AB.el("span", "ov-between-side", AB.charName(g.chars[0]) + " " + stocks(g.stocks[0])),
+        AB.el("span", "ov-between-stage", AB.stageName(g.stage)),
+        AB.el("span", "ov-between-side", stocks(g.stocks[1]) + " " + AB.charName(g.chars[1])));
+      host.append(row);
+    }
+    host.classList.remove("in-next");
+    $("credit").hidden = true;
+    OV.show($("card"), true);
+  }
+
   OV.poll(async (d) => {
+    if (OV.channel) {
+      const bw = d.between;
+      const k = bw ? bw.set_id + ":" + bw.games : null;
+      if (k !== betweenKey) {
+        betweenKey = k;
+        if (k) await showBetween();
+        else if (!timer) stop();
+      }
+    }
     const r = d.recap;
     const was = first;
     first = false;

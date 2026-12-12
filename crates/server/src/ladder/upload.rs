@@ -701,9 +701,15 @@ async fn record(
         }
     }
     super::bracket::touch(&mut tx, sg.set_id, now).await?;
-    sqlx::query("UPDATE ladder_sets SET last_activity_at = ? WHERE id = ?")
+    // The upload is activity, and its side's presence (queue.rs `gone`).
+    sqlx::query(
+        "UPDATE ladder_sets SET last_activity_at = ?1,
+             alive_a = CASE WHEN ?3 = 0 THEN ?1 ELSE alive_a END, alive_b = CASE WHEN ?3 = 1 THEN ?1 ELSE alive_b END
+         WHERE id = ?2",
+    )
         .bind(now)
         .bind(sg.set_id)
+        .bind(side)
         .execute(&mut *tx)
         .await?;
     if new_game && rejected.as_ref().is_none_or(|r| matches!(r, super::bracket::Rejected::Replay(_))) {

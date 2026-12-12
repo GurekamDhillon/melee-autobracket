@@ -83,6 +83,16 @@ impl LiveStats {
     }
 }
 
+impl LiveStats {
+    /// Sets one set's full snapshot by hand (tests: a live game's ports without frames). The
+    /// supervisor leaves a set that has a slot alone.
+    #[doc(hidden)]
+    pub fn put_full(&self, event: i64, set: i64, full: Value) {
+        let slot = Arc::new(Mutex::new(Some(Snapshot { line: Value::Null, full })));
+        self.lock().insert((event, set), slot);
+    }
+}
+
 /// Starts the supervisor: every second, each set on the relay without a reader gets one.
 pub fn start(state: &AppState) {
     if !state.cfg.live_relay {

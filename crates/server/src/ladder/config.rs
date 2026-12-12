@@ -51,6 +51,16 @@ pub struct LadderConfig {
     /// An active set with no new game this long is void (abandoned).
     #[serde(default = "default_idle")]
     pub idle_secs: i64,
+    /// An active ladder set whose two players have both not been seen (client poll or live push,
+    /// queue page heartbeat, broadcast, upload) for this long is void: no rating change, no
+    /// strike (queue.rs `tick`). 0: off.
+    #[serde(default = "default_abandoned")]
+    pub abandoned_set_secs: i64,
+    /// An active ladder set where one player has not been seen for this long while the other
+    /// has is forfeited by the one who is gone ("forfeit: left the set"). Longer than one online
+    /// fight (a client does not poll during one). 0: off.
+    #[serde(default = "default_left_set")]
+    pub left_set_secs: i64,
     /// A new pairing waits this long for both players' clients to be seen again (the ready
     /// check) before it is dropped and both are re-queued.
     #[serde(default = "default_ready")]
@@ -94,6 +104,11 @@ pub struct LadderConfig {
     pub window_per_sec: f64,
     #[serde(default = "default_window_max")]
     pub window_max: f64,
+    /// With exactly two players eligible to pair (alive, not away, not waiting for their
+    /// broadcast) and both waiting at least this long, they are paired whatever their rating gap
+    /// (owner Dec 11). With three or more the window rule holds. 0: off.
+    #[serde(default = "default_solo_pair")]
+    pub solo_pair_secs: i64,
     /// A rating is provisional until this many rated sets.
     #[serde(default = "default_provisional")]
     pub provisional_sets: i64,
@@ -277,6 +292,15 @@ fn default_no_show() -> i64 {
 fn default_idle() -> i64 {
     1200
 }
+fn default_abandoned() -> i64 {
+    600
+}
+fn default_left_set() -> i64 {
+    600
+}
+fn default_solo_pair() -> i64 {
+    10
+}
 fn default_ready() -> i64 {
     180
 }
@@ -387,6 +411,9 @@ impl LadderConfig {
             if secret.0.chars().count() < MIN_PROCEDURE_SECRET_CHARS {
                 bail!("ladder.procedure_secret must be at least {MIN_PROCEDURE_SECRET_CHARS} characters");
             }
+        }
+        if self.abandoned_set_secs < 0 || self.left_set_secs < 0 || self.solo_pair_secs < 0 {
+            bail!("ladder.abandoned_set_secs, left_set_secs and solo_pair_secs must be 0 (off) or more");
         }
         if self.upload_skew_secs < 30 || self.upload_max_bytes < 1024 || self.max_client_keys < 1 {
             bail!("ladder.upload_skew_secs must be at least 30, upload_max_bytes 1024, max_client_keys 1");

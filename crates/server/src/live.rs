@@ -249,6 +249,11 @@ impl LiveSet {
         inner.generation
     }
 
+    /// Seconds since the current game last had a message stored (or was claimed), if there is one.
+    pub fn quiet_secs(&self) -> Option<u64> {
+        self.lock().game.as_ref().map(|g| g.touched.elapsed().as_secs())
+    }
+
     /// The source feeding the current game, if there is one.
     pub fn source(&self) -> Option<Source> {
         self.lock().game.as_ref().map(|g| g.source)

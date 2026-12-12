@@ -539,6 +539,98 @@
     return wrap;
   }
 
+  // ---- Live sets: every ladder set not over, with its idle time, its stream and the outcomes --
+
+  const SET_STATE = { pending: "Pending", active: "Active", disputed: "Disputed" };
+  const END = { game: "Game", left: "Left", desync: "Desync" };
+  const SOURCE = { viewer: "Broadcast", push: "Client", host: "Host" };
+
+  // Seconds as the largest whole unit: 45s, 4m, 2h.
+  function ago(secs) {
+    if (secs === null || secs === undefined) return dash;
+    if (secs < 60) return secs + "s";
+    if (secs < 3600) return Math.floor(secs / 60) + "m";
+    return Math.floor(secs / 3600) + "h";
+  }
+
+  function liveCard(s, channel) {
+    const box = el("div", "ld-box adm-case");
+    const head = el("div", "adm-case-head");
+    const title = el("div", "adm-cell");
+    title.append(el("span", "t-label", "Set #" + s.id));
+    title.append(el("span", "ld-box-name", s.a.name + " " + s.a.wins + dash + s.b.wins + " " + s.b.name));
+    title.append(el("span", "ld-sub adm-mono", s.a.code + " · " + s.b.code + " · Bo" + s.best_of + " · Game " + s.game_no));
+    const chips = el("span", "adm-links");
+    chips.append(el("span", "ld-chip" + (s.state === "disputed" ? " ld-err adm-err" : s.state === "active" ? " ok" : ""), SET_STATE[s.state] || s.state));
+    if (s.held && s.state !== "disputed") chips.append(el("span", "ld-chip", "Held"));
+    chips.append(el("span", "ld-chip", "Idle " + ago(s.idle_secs)));
+    if (s.live) chips.append(el("span", "ld-chip ok", (s.live.ended ? "Ended" : "Live") + " · " + (SOURCE[s.live.source] || dash)));
+    if (s.pinned) chips.append(el("span", "ld-chip ok", "Pinned"));
+    else if (s.on_air) chips.append(el("span", "ld-chip ok", "On stream"));
+    head.append(title, chips);
+    box.append(head);
+    box.append(el("span", "ld-sub adm-mono", "Seen · " + s.a.name + " " + ago(s.seen_secs[0]) + " · " + s.b.name + " " + ago(s.seen_secs[1])));
+    if (s.games.length) {
+      box.append(table(
+        ["Game", "State", "End", "Winner", "Uploads"],
+        s.games.map((g) => {
+          const st = el("span", "adm-links");
+          st.append(el("span", "ld-chip" + (g.state === "disputed" ? " ld-err adm-err" : ""), GAME_STATE[g.state] || g.state));
+          if (g.held) st.append(el("span", "ld-chip", "Held"));
+          const winner = g.winner === "a" ? s.a.name : g.winner === "b" ? s.b.name : dash;
+          const up = [g.uploaded_a ? s.a.name : null, g.uploaded_b ? s.b.name : null].filter(Boolean).join(" · ") || dash;
+          return [g.game_no === null ? dash : String(g.game_no), st, END[g.end] || dash, winner, up];
+        })));
+    }
+    const acts = el("div", "adm-acts");
+    const go = (outcome) => async (b) => {
+      if (await act(b, () => api("POST", "/admin/api/ladder/sets/" + s.id + "/resolve", { outcome }))) refresh();
+    };
+    if (s.state !== "pending") {
+      acts.append(armed("Award · " + s.a.name, go("a")), armed("Award · " + s.b.name, go("b")), armed("Void", go("void")));
+    }
+    if (channel.configured && s.live) {
+      if (s.pinned) {
+        acts.append(armed("Release", async (b) => { if (await act(b, () => api("POST", "/admin/api/channel/onair/auto", {}))) refresh(); }));
+      } else {
+        acts.append(armed("Put on stream", async (b) => { if (await act(b, () => api("POST", "/admin/api/ladder/sets/" + s.id + "/onair", {}))) refresh(); }));
+      }
+    }
+    if (s.live) {
+      const watch = el("a", "btn btn-sm", "Watch ▸");
+      watch.href = s.live.href;
+      acts.append(watch);
+    }
+    const page = el("a", "btn btn-sm", "Set ▸");
+    page.href = s.page;
+    acts.append(page);
+    box.append(acts);
+    return box;
+  }
+
+  async function drawLive() {
+    const d = await load("/admin/api/ladder/live");
+    const wrap = el("div", "adm-stack");
+    const tools = [];
+    if (d.channel.configured) {
+      const on = d.channel.on_air;
+      tools.push(el("span", "ld-chip" + (on ? " ok" : ""), (d.channel.pinned ? "Pinned" : "Auto") + (on ? " · #" + on.set : "")));
+      if (d.channel.pinned) {
+        tools.push(armed("Release", async (b) => { if (await act(b, () => api("POST", "/admin/api/channel/onair/auto", {}))) refresh(); }));
+      }
+    }
+    const p = panel("Live sets", d.sets.length, ...tools);
+    if (d.sets.length) {
+      const list = el("div", "adm-cases");
+      list.append(...d.sets.map((s) => liveCard(s, d.channel)));
+      p.append(list);
+    } else {
+      p.append(table([], []));
+    }
+    wrap.append(p);
+    return wrap;
+  }
+
   // ---- Seasons ----------------------------------------------------------------------------
 
   async function drawSeasons() {
@@ -767,6 +859,7 @@
   const TABS = [
     ["events", "Events", drawEvents],
     ["disputes", "Disputes", drawDisputes],
+    ["live", "Live sets", drawLive],
     ["seasons", "Seasons", drawSeasons],
     ["reports", "Reports", drawReports],
     ["players", "Players", drawPlayers],
@@ -807,6 +900,18 @@
     b.addEventListener("click", () => show(name));
     $("adm-tabs").append(b);
   }
+  // Live sets redraws every 5 s while it is shown and the tab is visible; never under an armed
+  // button (a click's Confirm would be lost) or a form.
+  let polling = false;
+  setInterval(async () => {
+    if (polling || current !== "live" || document.hidden || body.querySelector(".armed, .adm-pop")) return;
+    polling = true;
+    try {
+      const drawn = await drawLive();
+      if (current === "live" && !body.querySelector(".armed, .adm-pop")) body.replaceChildren(drawn);
+    } catch (_) { /* the next tick tries again */ }
+    polling = false;
+  }, 5000);
   window.addEventListener("hashchange", () => { if (location.hash.slice(1) !== current) show(location.hash.slice(1)); });
   show(location.hash.slice(1));
 })();
