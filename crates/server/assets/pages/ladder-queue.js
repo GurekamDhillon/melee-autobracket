@@ -96,7 +96,11 @@
     const setLink = $("set-link");
     setLink.hidden = s.state !== "matched";
     if (s.state === "matched") setLink.href = "/ladder/sets/" + encodeURIComponent(s.set_id);
-    const label = me.member ? STATE[s.state] || s.state : "Members only";
+    // Queued from this page but not broadcasting yet: not paired until the broadcast is seen.
+    const bcast = s.state === "queued" && !!s.broadcast_wait;
+    $("bcast-wait").hidden = !bcast;
+    $("bcast-spec").textContent = me.spectator_id || dash;
+    const label = me.member ? (bcast ? STATE.waiting : STATE[s.state] || s.state) : "Members only";
     $("queue-state").textContent = label;
     $("queue-state").classList.toggle("ld-acc", s.state === "matched");
     const stats = $("ld-stats");
@@ -117,6 +121,7 @@
     $("queue-state").textContent = "Signed out";
     $("join").hidden = true;
     $("leave").hidden = true;
+    $("bcast-wait").hidden = true;
   }
 
   // Signed out, /me answers `{"account_id": null}` (older servers: 401).

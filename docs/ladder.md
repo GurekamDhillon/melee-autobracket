@@ -16,8 +16,9 @@ three feed the same counting rules.
 3. Open Slippi Dolphin first. Then, in Slippi Launcher, go to the Spectate page, Broadcast,
    "Start Broadcast", and paste the ladder's Spectator ID shown on the queue page. **Paste the
    long Spectator ID, not a connect code.** A broadcast started before Dolphin is open fails.
-4. Join the queue. When matched, the page shows the opponent's connect code: play them on Slippi
-   Direct, best of 3 (configurable).
+4. Join the queue. Until your broadcast is seen the page shows a broadcast wait with the
+   Spectator ID, and you are not paired (see "No broadcast, no pairing" below). When matched, the
+   page shows the opponent's connect code: play them on Slippi Direct, best of 3 (configurable).
 5. Results are read from the broadcasts; there is nothing to report. Your first broadcast to the
    ladder also proves your connect code is yours (see below).
 
@@ -220,6 +221,21 @@ account's Spectator ID. Its **Spectate Remote Control** feature (Launcher settin
   queue time). A busy poll keeps the entry alive but is still no presence for the ready check.
   A re-queue after a dropped pairing keeps the entry until the next sighting (180 s, or 600 s for
   the `away` side, which is neither paired nor counted meanwhile).
+- **No broadcast, no pairing** (`require_broadcast_to_pair`, default on). A join from the web
+  queue page marks the entry `web` (`ladder_queue.web`; stock Slippi, which plays through a
+  Launcher broadcast), unless the player's game client is alive in the queue. A `web` entry is
+  paired only while its linked code is broadcasting (`ladder::Runtime::is_broadcasting`: the viewer's
+  `broadcast-start-event` / `broadcast-stop-event` notices, or the Launcher's list). A change in
+  the broadcast list wakes the queue tick at once, so a start notice makes the player pairable
+  within the same moment. Until then the entry waits: it stays in the queue (and in the `queued`
+  count), and the queue status' `queued` carries `broadcast_wait {until}`. A broadcast that stops
+  while the player is queued and unpaired puts the entry back to waiting, and the wait starts
+  again. An entry that waits `broadcast_wait_secs` (600 s) is dropped: no cooldown, no post; the
+  player may join again at once. Any sighting of our game client (bearer poll, busy or not)
+  clears `web`: that client reports games directly and never waits. A dropped pairing re-queues
+  each side as it was (`ladder_sets.web_a` / `web_b`). Mid-set nothing changes: the no-show
+  rule above still decides. The web queue page shows the wait (heading, one line, the Spectator
+  ID). Off, every entry pairs as before.
 - **Client field.** Each game records what the file shows about its client. Broadcast copies
   are written by the watching Launcher, which writes the metadata, so this is usually
   `slippi-stream (gecko <hash>)`. Our engine's own exports carry a marker (`gd-rust`). Hero's
@@ -512,6 +528,8 @@ ready_secs = 180                         # a new pairing waits this long for bot
 queue_client_alive_secs = 10             # a queue entry lives this long after the client's last poll (it polls every 3 s)
 queue_busy_alive_secs = 600              # ... after a busy=1 poll (no polls during an online fight, up to 8 min)
 queue_page_alive_secs = 180              # ... after the web queue page's heartbeat (hidden tabs tick about once a minute)
+require_broadcast_to_pair = true         # a web (stock Slippi) entry pairs only while broadcasting
+broadcast_wait_secs = 600                # ... and is dropped after waiting this long (no penalty)
 no_show_cooldown_secs = 900              # doubled per repeat within no_show_memory_secs
 no_show_cooldown_max_secs = 604800
 no_show_memory_secs = 2592000

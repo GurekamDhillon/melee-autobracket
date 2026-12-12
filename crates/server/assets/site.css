@@ -1559,6 +1559,9 @@ main[aria-busy="true"]::before {
 .ld-field input:focus-visible { outline: var(--focus-ring); outline-offset: 1px; }
 .ld-err { margin-top: 10px; color: var(--color-danger); border-color: var(--color-danger); }
 .ld-spec { font: 400 13px var(--f-mono); font-variant-ligatures: none; margin-top: 8px; overflow-wrap: anywhere; color: var(--color-text); }
+/* The queue page's broadcast wait (no broadcast, no pairing): heading, one line, the Spectator ID. */
+.ld-wait { margin-top: 16px; }
+.ld-wait-line { margin: 6px 0 0; color: var(--color-text-muted); }
 
 @media (min-width: 1024px) and (max-width: 1279px) {
   .ld-stage { grid-template-columns: minmax(0, 1fr) 320px; gap: 20px; }

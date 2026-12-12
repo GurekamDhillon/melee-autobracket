@@ -555,6 +555,9 @@ async fn paired(app: &TestApp) -> (i64, i64, i64) {
     assert_eq!(link(app, "sub-2", "TEST#002").await, 204);
     assert_eq!(join(app, "sub-1").await.status(), 204);
     assert_eq!(join(app, "sub-2").await.status(), 204);
+    // These tests are about what happens after pairing, not the broadcast gate
+    // (ladder_broadcast_gate.rs): the page joins pair as if no broadcast were needed.
+    sqlx::query("UPDATE ladder_queue SET web = 0").execute(&app.state.db).await.unwrap();
     let sets = ladder::queue::pair(&app.state, now_unix()).await.unwrap();
     let id = match sets[..] {
         [id] => id,

@@ -142,7 +142,13 @@ pub const LABELS: &[&str] = &[
 
 /// Placeholder strings awaiting the owner's OK: (string, where it appears). Accepted like
 /// [`LABELS`] until then.
-pub const PENDING: &[(&str, &str)] = &[];
+pub const PENDING: &[(&str, &str)] = &[
+    ("Waiting for your broadcast", "ladder queue page: the broadcast wait's heading"),
+    (
+        "Start a broadcast in Slippi Launcher to this Spectator ID. Open Dolphin first.",
+        "ladder queue page: the broadcast wait's line",
+    ),
+];
 
 /// The words of `s`: whitespace-separated tokens that start with a letter and hold only
 /// letters, an apostrophe or an inner hyphen (`Sign-ups`), once quotes and brackets around them

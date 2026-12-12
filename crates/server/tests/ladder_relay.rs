@@ -52,6 +52,9 @@ async fn paired(app: &TestApp) -> i64 {
         assert_eq!(w.post_json("/ladder/api/link", &json!({"code": code})).await.status(), 204);
         assert_eq!(w.request(reqwest::Method::POST, "/ladder/api/queue", &[]).send().await.unwrap().status(), 204);
     }
+    // These tests are about what happens after pairing, not the broadcast gate
+    // (ladder_broadcast_gate.rs): the page joins pair as if no broadcast were needed.
+    sqlx::query("UPDATE ladder_queue SET web = 0").execute(&app.state.db).await.unwrap();
     let _ = ladder::queue::pair(&app.state, now_unix()).await.unwrap();
     activate(app).await;
     let id = sqlx::query_scalar("SELECT id FROM ladder_sets ORDER BY id DESC LIMIT 1")

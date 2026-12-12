@@ -69,6 +69,14 @@ pub struct LadderConfig {
     /// and a stock Slippi player's tab is hidden behind Dolphin, so this is about three minutes.
     #[serde(default = "default_queue_page_alive")]
     pub queue_page_alive_secs: i64,
+    /// No broadcast, no pairing (ladder/queue.rs): a player who joined from the website's queue
+    /// page (stock Slippi) is paired only while their broadcast to the Spectator ID is live.
+    /// Players on our game client report directly and never wait.
+    #[serde(default = "default_true")]
+    pub require_broadcast_to_pair: bool,
+    /// A queue entry waiting for its broadcast this long is dropped (no penalty).
+    #[serde(default = "default_broadcast_wait")]
+    pub broadcast_wait_secs: i64,
     /// How long a player who did not show (not broadcasting while the opponent was) may not
     /// queue: this for the first no-show, doubled for each further one within
     /// `no_show_memory_secs`, at most `no_show_cooldown_max_secs`.
@@ -281,6 +289,9 @@ fn default_queue_busy_alive() -> i64 {
 fn default_queue_page_alive() -> i64 {
     180
 }
+fn default_broadcast_wait() -> i64 {
+    600
+}
 fn default_cooldown() -> i64 {
     900
 }
@@ -408,6 +419,9 @@ impl LadderConfig {
         }
         if self.queue_client_alive_secs <= 0 || self.queue_busy_alive_secs <= 0 || self.queue_page_alive_secs <= 0 {
             bail!("ladder.queue_*_alive_secs must be > 0");
+        }
+        if self.broadcast_wait_secs <= 0 {
+            bail!("ladder.broadcast_wait_secs must be > 0");
         }
         if let Some(v) = &self.viewer {
             match v.source {

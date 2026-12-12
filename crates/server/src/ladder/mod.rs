@@ -65,11 +65,24 @@ pub struct Runtime {
     pub notify_addr: std::sync::OnceLock<std::net::SocketAddr>,
     /// Per bracket set, a watch of its procedure's revision ([`procedure::Hub`]).
     pub procs: procedure::Hub,
+    /// Wakes the queue tick early: the broadcast list changed, so a queued stock-Slippi player
+    /// may have become pairable (or gone back to waiting) without waiting for the next second.
+    pub wake: tokio::sync::Notify,
 }
 
 impl Runtime {
+    /// Replaces who is broadcasting now (a start or stop notice, or the Launcher's list) and,
+    /// when it changed, wakes the queue tick.
     pub fn set_broadcasts(&self, list: Vec<Broadcast>) {
-        *self.broadcasts.lock().unwrap_or_else(|e| e.into_inner()) = list;
+        let changed = {
+            let mut now = self.broadcasts.lock().unwrap_or_else(|e| e.into_inner());
+            let changed = *now != list;
+            *now = list;
+            changed
+        };
+        if changed {
+            self.wake.notify_one();
+        }
     }
 
     /// Whether `code` (normalised) is broadcasting now, by broadcast name.
@@ -187,7 +200,11 @@ pub fn start(state: &AppState) {
     let ticker = tokio::spawn(async move {
         let mut every = tokio::time::interval(std::time::Duration::from_secs(1));
         loop {
-            every.tick().await;
+            // Once a second, or at once when the broadcast list changes (no broadcast, no pairing).
+            tokio::select! {
+                _ = every.tick() => {}
+                _ = st.ladder.wake.notified() => {}
+            }
             if let Err(e) = tick(&st, crate::db::now_unix()).await {
                 tracing::warn!(error = %e, "ladder tick failed");
             }

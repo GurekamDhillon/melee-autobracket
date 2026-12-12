@@ -73,11 +73,22 @@ async fn post(url: &str, body: &Value) -> u16 {
         .as_u16()
 }
 
+/// The app with the notify listener; its tests pair web players before any notice, so the
+/// broadcast gate is off ([`spawn_gated`] turns it on).
 async fn spawn(out_dir: &Path) -> (TestApp, String) {
+    spawn_with(out_dir, false).await
+}
+
+async fn spawn_gated(out_dir: &Path) -> (TestApp, String) {
+    spawn_with(out_dir, true).await
+}
+
+async fn spawn_with(out_dir: &Path, gate: bool) -> (TestApp, String) {
     let out = out_dir.to_path_buf();
     let app = TestApp::spawn_identity(move |cfg| {
         cfg.ladder = Some(LadderConfig {
             members_only: false,
+            require_broadcast_to_pair: gate,
             site: "http://127.0.0.1:1".into(),
             viewer: Some(ViewerSection {
                 source: ViewerSource::SlippiViewer,
@@ -337,4 +348,34 @@ fn the_viewer_is_the_default_source_and_needs_an_out_dir() {
     assert!(cfg("out_dir = \"/x\"\nnotify_listen = \"[::1]:8791\"").is_ok());
     assert!(cfg("source = \"launcher\"\nurl = \"ws://127.0.0.1:49809\"").is_ok());
     assert!(cfg("source = \"launcher\"\nurl = \"ws://10.0.0.2:49809\"").is_err());
+}
+
+/// No broadcast, no pairing: two players queued from the website wait until the viewer's
+/// broadcast-start notices name them, then pair; a stop notice puts a queued player back to waiting.
+#[tokio::test]
+async fn broadcast_start_notices_make_web_players_pairable() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, url) = spawn_gated(dir.path()).await;
+    for (sub, code) in [("sub-1", "TEST#001"), ("sub-2", "TEST#002")] {
+        let w = app.web(&TestWeb::player(sub));
+        assert_eq!(w.post_json("/ladder/api/link", &json!({"code": code})).await.status(), 204);
+        assert_eq!(w.request(reqwest::Method::POST, "/ladder/api/queue", &[]).send().await.unwrap().status(), 204);
+    }
+    assert!(ladder::queue::pair(&app.state, now_unix()).await.unwrap().is_empty(), "nobody broadcasting");
+    let st: Value = app.web(&TestWeb::player("sub-1")).get("/ladder/api/queue").await.json().await.unwrap();
+    assert!(st["broadcast_wait"].is_object(), "{st}");
+    // One starts and stops: still nobody to pair with, and back to waiting.
+    assert_eq!(post(&url, &notice("broadcast-start-event", "b1", json!({}))).await, 204);
+    let st: Value = app.web(&TestWeb::player("sub-1")).get("/ladder/api/queue").await.json().await.unwrap();
+    assert!(st.get("broadcast_wait").is_none(), "{st}");
+    assert_eq!(post(&url, &notice("broadcast-stop-event", "b1", json!({}))).await, 204);
+    let st: Value = app.web(&TestWeb::player("sub-1")).get("/ladder/api/queue").await.json().await.unwrap();
+    assert!(st["broadcast_wait"].is_object(), "{st}");
+    // Both start: the pairing is made (by the woken tick or this call).
+    for id in ["b1", "b2"] {
+        assert_eq!(post(&url, &notice("broadcast-start-event", id, json!({}))).await, 204);
+    }
+    let _ = ladder::queue::pair(&app.state, now_unix()).await.unwrap();
+    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ladder_sets").fetch_one(&app.state.db).await.unwrap();
+    assert_eq!(n, 1);
 }

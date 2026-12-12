@@ -1,5 +1,11 @@
 //! The quick queue: join, leave, status, pairing by rating with a widening window, and the
 //! per-second tick (pairing, no-shows, abandoned sets, one-sided games).
+//!
+//! No broadcast, no pairing (`require_broadcast_to_pair`): an entry joined from the website's
+//! queue page (`web`: stock Slippi, which plays through a Launcher broadcast) is paired only while
+//! its player's broadcast is live ([`super::Runtime::is_broadcasting`]). Until then it waits in
+//! the queue, and after `broadcast_wait_secs` of waiting it is dropped (no penalty). Any sighting
+//! of our game client clears `web`: that client reports games directly and never waits.
 
 use serde::Serialize;
 
@@ -53,6 +59,10 @@ pub enum Status {
         joined_at: i64,
         /// The current rating window (points either side).
         window: f64,
+        /// Waiting for the player's broadcast (a stock Slippi player not broadcasting yet): not
+        /// paired until it is seen; absent when the player can be paired.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        broadcast_wait: Option<BroadcastWait>,
     },
     /// Paired: play the opponent on Slippi Direct by connect code, broadcasting to the ladder.
     Matched {
@@ -92,6 +102,13 @@ pub enum Status {
     Cooldown {
         until: i64,
     },
+}
+
+/// The status' `broadcast_wait`: the entry is dropped at `until` (unix seconds) unless the
+/// player's broadcast is seen first.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct BroadcastWait {
+    pub until: i64,
 }
 
 /// The status' `procedure`: `{"preset": "melee-standard", "version": 1}`.
@@ -216,15 +233,21 @@ pub async fn join_as(
         return Ok(Err(Refusal::Cooldown { until }));
     }
     // Joining again is also a sign of life: it clears `away`. A stale entry not dropped yet is
-    // joined afresh (a new queue time).
+    // joined afresh (a new queue time). A join from the page is a `web` entry unless the player's
+    // game client is alive in the queue; a join from the client never is. (SET reads the old row.)
     let (page, until) = seen.alive(cfg, now);
     sqlx::query(
-        "INSERT INTO ladder_queue (account_id, joined_at, client_until, page_until)
-             VALUES (?1, ?2, CASE WHEN ?4 THEN 0 ELSE ?3 END, CASE WHEN ?4 THEN ?3 ELSE 0 END)
+        "INSERT INTO ladder_queue (account_id, joined_at, client_until, page_until, web, wait_since)
+             VALUES (?1, ?2, CASE WHEN ?4 THEN 0 ELSE ?3 END, CASE WHEN ?4 THEN ?3 ELSE 0 END,
+                     ?4, CASE WHEN ?4 THEN ?2 END)
          ON CONFLICT (account_id) DO UPDATE SET away = 0,
              client_until = CASE WHEN ?4 THEN client_until ELSE ?3 END,
              page_until = CASE WHEN ?4 THEN ?3 ELSE page_until END,
-             joined_at = CASE WHEN MAX(client_until, page_until) > ?2 THEN joined_at ELSE ?2 END",
+             joined_at = CASE WHEN MAX(client_until, page_until) > ?2 THEN joined_at ELSE ?2 END,
+             web = CASE WHEN ?4 THEN client_until <= ?2 ELSE 0 END,
+             wait_since = CASE WHEN NOT ?4 OR client_until > ?2 THEN NULL
+                               WHEN MAX(client_until, page_until) > ?2 THEN COALESCE(wait_since, ?2)
+                               ELSE ?2 END",
     )
         .bind(account)
         .bind(now)
@@ -240,20 +263,20 @@ pub async fn join_as(
 /// queue (with their original time; `away` unless their client was seen).
 pub async fn leave(state: &AppState, account: i64, now: i64) -> Result<(), sqlx::Error> {
     let mut tx = begin_write(&state.db).await?;
-    let set: Option<(i64, i64, i64, Option<i64>, Option<i64>, bool, bool)> = sqlx::query_as(
-        "SELECT id, a, b, joined_a, joined_b, seen_a <> 0, seen_b <> 0 FROM ladder_sets
+    let set: Option<PendingRow> = sqlx::query_as(
+        "SELECT id, a, b, joined_a, joined_b, seen_a <> 0, seen_b <> 0, web_a <> 0, web_b <> 0 FROM ladder_sets
          WHERE state = 'pending' AND (a = ?1 OR b = ?1) ORDER BY id DESC LIMIT 1",
     )
     .bind(account)
     .fetch_optional(&mut *tx)
     .await?;
-    if let Some((id, a, b, ja, jb, sa, sb)) = set {
+    if let Some((id, a, b, ja, jb, sa, sb, wa, wb)) = set {
         sqlx::query("DELETE FROM ladder_sets WHERE id = ? AND state = 'pending'")
             .bind(id)
             .execute(&mut *tx)
             .await?;
-        let (other, joined, seen) = if a == account { (b, jb, sb) } else { (a, ja, sa) };
-        requeue(&mut tx, state, other, joined, !seen, now).await?;
+        let (other, joined, seen, web) = if a == account { (b, jb, sb, wb) } else { (a, ja, sa, wa) };
+        requeue(&mut tx, state, other, joined, !seen, web, now).await?;
     }
     sqlx::query("DELETE FROM ladder_queue WHERE account_id = ?")
         .bind(account)
@@ -262,6 +285,10 @@ pub async fn leave(state: &AppState, account: i64, now: i64) -> Result<(), sqlx:
     tx.commit().await?;
     Ok(())
 }
+
+/// A pending set as a dropped pairing reads it: id, a, b, their join times, whether each was seen,
+/// and whether each was a `web` entry.
+type PendingRow = (i64, i64, i64, Option<i64>, Option<i64>, bool, bool, bool, bool);
 
 /// Puts a player back in the queue with their original join time. Their entry lives until their
 /// next sighting sets it: long enough for a hidden queue page's heartbeat, and for an `away` player
@@ -273,6 +300,7 @@ async fn requeue(
     account: i64,
     joined: Option<i64>,
     away: bool,
+    web: bool,
     now: i64,
 ) -> Result<(), sqlx::Error> {
     let cfg = state.cfg.ladder.as_ref().expect("ladder on");
@@ -282,14 +310,15 @@ async fn requeue(
         cfg.queue_page_alive_secs.max(cfg.queue_client_alive_secs)
     };
     sqlx::query(
-        "INSERT INTO ladder_queue (account_id, joined_at, away, client_until) VALUES (?, ?, ?, ?)
+        "INSERT INTO ladder_queue (account_id, joined_at, away, client_until, web) VALUES (?, ?, ?, ?, ?)
          ON CONFLICT (account_id) DO UPDATE SET away = excluded.away,
-             client_until = MAX(client_until, excluded.client_until)",
+             client_until = MAX(client_until, excluded.client_until), web = web AND excluded.web",
     )
     .bind(account)
     .bind(joined.unwrap_or(now))
     .bind(i64::from(away))
     .bind(now + grace)
+    .bind(web)
     .execute(conn)
     .await?;
     Ok(())
@@ -305,13 +334,16 @@ pub async fn touch(state: &AppState, account: i64, now: i64, busy: bool) -> Resu
 }
 
 /// A sighting by the game client or the queue page: the queue entry stays alive, and (unless the
-/// client is busy) the player is ready, as [`touch`] says.
+/// client is busy) the player is ready, as [`touch`] says. Any sighting of the game client (busy or
+/// not) makes the entry an our-client one: it never waits for a broadcast.
 pub async fn touch_as(state: &AppState, account: i64, now: i64, seen: Seen) -> Result<(), sqlx::Error> {
     if let Some(cfg) = state.cfg.ladder.as_ref() {
         let (page, until) = seen.alive(cfg, now);
         sqlx::query(
             "UPDATE ladder_queue SET client_until = CASE WHEN ?3 THEN client_until ELSE ?1 END,
-                 page_until = CASE WHEN ?3 THEN ?1 ELSE page_until END
+                 page_until = CASE WHEN ?3 THEN ?1 ELSE page_until END,
+                 web = CASE WHEN ?3 THEN web ELSE 0 END,
+                 wait_since = CASE WHEN ?3 THEN wait_since END
              WHERE account_id = ?2",
         )
             .bind(until)
@@ -384,20 +416,20 @@ async fn expire_pending(state: &AppState, now: i64) -> Result<(), sqlx::Error> {
         return Ok(());
     }
     let mut tx = begin_write(&state.db).await?;
-    let sets: Vec<(i64, i64, i64, Option<i64>, Option<i64>, bool, bool)> = sqlx::query_as(
-        "SELECT id, a, b, joined_a, joined_b, seen_a <> 0, seen_b <> 0 FROM ladder_sets
+    let sets: Vec<PendingRow> = sqlx::query_as(
+        "SELECT id, a, b, joined_a, joined_b, seen_a <> 0, seen_b <> 0, web_a <> 0, web_b <> 0 FROM ladder_sets
          WHERE state = 'pending' AND ready_by <= ?",
     )
     .bind(now)
     .fetch_all(&mut *tx)
     .await?;
-    for (id, a, b, ja, jb, sa, sb) in sets {
+    for (id, a, b, ja, jb, sa, sb, wa, wb) in sets {
         sqlx::query("DELETE FROM ladder_sets WHERE id = ?")
             .bind(id)
             .execute(&mut *tx)
             .await?;
-        requeue(&mut tx, state, a, ja, !sa, now).await?;
-        requeue(&mut tx, state, b, jb, !sb, now).await?;
+        requeue(&mut tx, state, a, ja, !sa, wa, now).await?;
+        requeue(&mut tx, state, b, jb, !sb, wb, now).await?;
     }
     tx.commit().await?;
     Ok(())
@@ -517,14 +549,20 @@ pub async fn status(state: &AppState, account: i64, now: i64) -> Result<Status, 
             seen,
         });
     }
-    let joined: Option<i64> = sqlx::query_scalar("SELECT joined_at FROM ladder_queue WHERE account_id = ?")
-        .bind(account)
-        .fetch_optional(&mut *conn)
-        .await?;
-    if let Some(joined_at) = joined {
+    let joined: Option<(i64, bool, Option<i64>, Option<String>)> = sqlx::query_as(
+        "SELECT q.joined_at, q.web <> 0, q.wait_since, l.code FROM ladder_queue q
+         LEFT JOIN ladder_links l ON l.account_id = q.account_id WHERE q.account_id = ?",
+    )
+    .bind(account)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if let Some((joined_at, web, wait_since, code)) = joined {
+        let broadcast_wait = waits_for_broadcast(state, cfg, web, code.as_deref())
+            .then(|| BroadcastWait { until: wait_since.unwrap_or(now) + cfg.broadcast_wait_secs });
         return Ok(Status::Queued {
             joined_at,
             window: window(cfg, now - joined_at),
+            broadcast_wait,
         });
     }
     let until: Option<i64> =
@@ -539,15 +577,83 @@ pub async fn status(state: &AppState, account: i64, now: i64) -> Result<Status, 
     })
 }
 
+/// Whether a queue entry waits for its player's broadcast: the gate is on, the entry was joined
+/// from the website (`web`), and its code is not broadcasting now.
+fn waits_for_broadcast(state: &AppState, cfg: &LadderConfig, web: bool, code: Option<&str>) -> bool {
+    cfg.require_broadcast_to_pair && web && !code.is_some_and(|c| state.ladder.is_broadcasting(c))
+}
+
+/// Keeps each `web` entry's broadcast wait in step with who is broadcasting now: a broadcasting
+/// player's wait is cleared, a waiting player's starts (again, after a broadcast stopped), and an
+/// entry that has waited `broadcast_wait_secs` is dropped (no cooldown, no post). Returns the
+/// number dropped. Cheap when nobody joined from the website.
+pub async fn broadcast_waits(state: &AppState, now: i64) -> Result<u64, sqlx::Error> {
+    let cfg = state.cfg.ladder.as_ref().expect("ladder on");
+    if !cfg.require_broadcast_to_pair {
+        return Ok(0);
+    }
+    let rows: Vec<(i64, Option<i64>, String)> = sqlx::query_as(
+        "SELECT q.account_id, q.wait_since, l.code FROM ladder_queue q
+         JOIN ladder_links l ON l.account_id = q.account_id WHERE q.web <> 0",
+    )
+    .fetch_all(&state.db)
+    .await?;
+    let mut clear = Vec::new();
+    let mut start = Vec::new();
+    let mut drop = Vec::new();
+    for (acc, since, code) in rows {
+        let live = state.ladder.is_broadcasting(&code);
+        match (live, since) {
+            (true, Some(_)) => clear.push(acc),
+            (false, None) => start.push(acc),
+            (false, Some(t)) if now - t >= cfg.broadcast_wait_secs => drop.push(acc),
+            _ => {}
+        }
+    }
+    if clear.is_empty() && start.is_empty() && drop.is_empty() {
+        return Ok(0);
+    }
+    let mut tx = begin_write(&state.db).await?;
+    for acc in clear {
+        sqlx::query("UPDATE ladder_queue SET wait_since = NULL WHERE account_id = ?")
+            .bind(acc)
+            .execute(&mut *tx)
+            .await?;
+    }
+    for acc in start {
+        sqlx::query("UPDATE ladder_queue SET wait_since = ? WHERE account_id = ? AND wait_since IS NULL")
+            .bind(now)
+            .bind(acc)
+            .execute(&mut *tx)
+            .await?;
+    }
+    let mut dropped = 0;
+    for acc in &drop {
+        // Only a web entry still waiting that long (a client sighting may have cleared it).
+        dropped += sqlx::query("DELETE FROM ladder_queue WHERE account_id = ? AND web <> 0 AND wait_since <= ?")
+            .bind(acc)
+            .bind(now - cfg.broadcast_wait_secs)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+    }
+    tx.commit().await?;
+    if dropped > 0 {
+        tracing::info!(dropped, "ladder queue entries dropped: no broadcast in time");
+    }
+    Ok(dropped)
+}
+
 /// Pairs queued players: oldest first, each with the closest-rated player both of whose
 /// windows cover the gap. Returns the new set ids.
 pub async fn pair(state: &AppState, now: i64) -> Result<Vec<i64>, sqlx::Error> {
     let cfg = state.cfg.ladder.as_ref().expect("ladder on");
     let mut tx = begin_write(&state.db).await?;
     let season = current_season(&mut tx, now).await?;
-    // Never a stale entry (a player not seen in time), even before the tick drops it.
-    let queued: Vec<(i64, i64, String)> = sqlx::query_as(
-        "SELECT q.account_id, q.joined_at, l.code FROM ladder_queue q
+    // Never a stale entry (a player not seen in time), even before the tick drops it, and never
+    // one waiting for its broadcast.
+    let queued: Vec<(i64, i64, String, bool)> = sqlx::query_as(
+        "SELECT q.account_id, q.joined_at, l.code, q.web <> 0 FROM ladder_queue q
          JOIN ladder_links l ON l.account_id = q.account_id
          WHERE q.away = 0 AND MAX(q.client_until, q.page_until) > ?
          ORDER BY q.joined_at, q.account_id",
@@ -556,9 +662,12 @@ pub async fn pair(state: &AppState, now: i64) -> Result<Vec<i64>, sqlx::Error> {
     .fetch_all(&mut *tx)
     .await?;
     let mut entries = Vec::new();
-    for (acc, joined, code) in queued {
+    for (acc, joined, code, web) in queued {
+        if waits_for_broadcast(state, cfg, web, Some(&code)) {
+            continue;
+        }
         let r = rating::current(&mut tx, cfg, acc, season, now).await?;
-        entries.push((acc, joined, code, r.rating.rating));
+        entries.push((acc, joined, code, r.rating.rating, web));
     }
     let mut taken = vec![false; entries.len()];
     let mut sets = Vec::new();
@@ -584,8 +693,8 @@ pub async fn pair(state: &AppState, now: i64) -> Result<Vec<i64>, sqlx::Error> {
         let (a, b) = (&entries[i], &entries[j]);
         let id: i64 = sqlx::query_scalar(
             "INSERT INTO ladder_sets (season_id, a, b, code_a, code_b, best_of, state,
-                 created_at, last_activity_at, ready_by, seen_a, seen_b, joined_a, joined_b)
-             VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, 0, 0, ?, ?) RETURNING id",
+                 created_at, last_activity_at, ready_by, seen_a, seen_b, joined_a, joined_b, web_a, web_b)
+             VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, 0, 0, ?, ?, ?, ?) RETURNING id",
         )
         .bind(season)
         .bind(a.0)
@@ -598,6 +707,8 @@ pub async fn pair(state: &AppState, now: i64) -> Result<Vec<i64>, sqlx::Error> {
         .bind(now + cfg.ready_secs)
         .bind(a.1)
         .bind(b.1)
+        .bind(a.4)
+        .bind(b.4)
         .fetch_one(&mut *tx)
         .await?;
         sqlx::query("DELETE FROM ladder_queue WHERE account_id IN (?, ?)")
@@ -637,6 +748,8 @@ pub async fn tick(state: &AppState, now: i64) -> Result<(), sqlx::Error> {
     expire_pending(state, now).await?;
     // Players no longer seen (the game closed, the queue page shut) leave the queue.
     drop_stale(state, now).await?;
+    // No broadcast, no pairing: stock-Slippi entries wait for their broadcast, or time out.
+    broadcast_waits(state, now).await?;
 
     // Bracket sets in play first: their players leave the queue before pairing (bracket.rs).
     {
