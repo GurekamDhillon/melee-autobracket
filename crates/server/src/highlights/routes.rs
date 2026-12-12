@@ -66,6 +66,12 @@ async fn serve(
     };
     let mut res =
         crate::clips::serve_file(state, &name, &format!("{job}-"), sha.as_deref(), MEDIA_CACHE, get, headers).await?;
+    // The share link's files are what unfurls play (`og:video`, `twitter:player:stream`,
+    // `og:image`), loaded by other sites; the list's files stay same-origin.
+    if uses.contains(&Use::Share) {
+        res.headers_mut()
+            .insert("cross-origin-resource-policy", HeaderValue::from_static("cross-origin"));
+    }
     if download && ext == "mp4" {
         let v = HeaderValue::from_str(&format!("attachment; filename=\"melee-rs-{share}.mp4\""))
             .map_err(ApiError::internal)?;
@@ -172,9 +178,112 @@ async fn one_route(
     res
 }
 
+/// `GET /highlights`: the Highlights page (404 without `[ladder]`).
+async fn grid_page(State(state): State<AppState>) -> Result<Response, ApiError> {
+    if state.cfg.ladder.is_none() {
+        return Err(none());
+    }
+    Ok(crate::art::with_art(&state, crate::routes::view::media_page("highlights", "")).await)
+}
+
+/// The share page's head: an `og:video` / `twitter:player` card for clip `c` on `site`.
+async fn head_tags(state: &AppState, c: &Clip, site: &str) -> Result<String, ApiError> {
+    let site = site.trim_end_matches('/');
+    let host = site.split_once("://").map_or(site, |(_, h)| h);
+    let mut conn = state.db.acquire().await?;
+    let a = crate::ladder::display_name(&mut conn, c.a).await?;
+    let b = crate::ladder::display_name(&mut conn, c.b).await?;
+    let s = &c.share_id;
+    let title = format!("{a} vs {b}");
+    let url = format!("{site}/highlights/{s}");
+    let video = format!("{site}/clips/{s}.mp4");
+    let player = format!("{site}/highlights/{s}/embed");
+    let image = c.poster.as_ref().map(|_| format!("{site}/clips/{s}.jpg"));
+    let mut tags: Vec<(&str, &str, &str)> = vec![
+        ("property", "og:type", "video.other"),
+        ("property", "og:site_name", host),
+        ("property", "og:title", &title),
+        ("property", "og:url", &url),
+        ("property", "og:video", &video),
+        ("property", "og:video:secure_url", &video),
+        ("property", "og:video:type", "video/mp4"),
+        ("property", "og:video:width", "1920"),
+        ("property", "og:video:height", "1080"),
+    ];
+    if let Some(img) = &image {
+        tags.push(("property", "og:image", img));
+    }
+    tags.extend([
+        ("name", "twitter:card", "player"),
+        ("name", "twitter:title", title.as_str()),
+        ("name", "twitter:player", player.as_str()),
+        ("name", "twitter:player:width", "1920"),
+        ("name", "twitter:player:height", "1080"),
+        ("name", "twitter:player:stream", video.as_str()),
+        ("name", "twitter:player:stream:content_type", "video/mp4"),
+    ]);
+    if let Some(img) = &image {
+        tags.push(("name", "twitter:image", img));
+    }
+    Ok(crate::routes::view::meta_tags(&tags))
+}
+
+/// Answers for one person (the use check may let a set player through), never indexed.
+fn personal(mut res: Response) -> Response {
+    let h = res.headers_mut();
+    h.insert(header::VARY, HeaderValue::from_static("Cookie"));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
+    h.insert("x-robots-tag", HeaderValue::from_static("noindex"));
+    h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    res
+}
+
+/// `GET /highlights/{share_id}`: the share page with its video card, under [`Use::Share`] (the
+/// set's players pass); 404 otherwise.
+async fn share_page(
+    State(state): State<AppState>,
+    share: Result<Path<String>, PathRejection>,
+    user: Result<WebUser, ApiError>,
+) -> Response {
+    let r = async {
+        let Path(share) = share.map_err(|_| none())?;
+        if !is_share_id(&share) {
+            return Err(none());
+        }
+        let c = clip_for(&state, &share, &[Use::Share], user.ok().map(|u| u.account_id)).await?;
+        let site = state.cfg.ladder.as_ref().map(|l| l.site.clone()).unwrap_or_default();
+        let head = head_tags(&state, &c, &site).await?;
+        let page = crate::routes::view::media_page("highlight", &head);
+        Ok(personal(crate::art::with_art(&state, page).await))
+    }
+    .await;
+    finish(r)
+}
+
+/// `GET /highlights/{share_id}/embed`: the bare player X frames, under the same rule.
+async fn embed_page(
+    State(state): State<AppState>,
+    share: Result<Path<String>, PathRejection>,
+    user: Result<WebUser, ApiError>,
+) -> Response {
+    let r = async {
+        let Path(share) = share.map_err(|_| none())?;
+        if !is_share_id(&share) {
+            return Err(none());
+        }
+        clip_for(&state, &share, &[Use::Share], user.ok().map(|u| u.account_id)).await?;
+        Ok(personal(crate::routes::view::highlight_embed()))
+    }
+    .await;
+    finish(r)
+}
+
 /// The highlight routes.
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/highlights", get(grid_page))
+        .route("/highlights/{share}", get(share_page))
+        .route("/highlights/{share}/embed", get(embed_page))
         .route("/clips/{file}", get(share_file_route))
         .route("/highlights/media/{file}", get(media_route))
         .route("/v1/highlights", get(list_route))

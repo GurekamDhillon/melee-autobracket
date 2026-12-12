@@ -846,3 +846,98 @@ async fn the_timeline_waits_for_win_percent() {
     assert_eq!(t["last_frame"], 9000);
     assert_eq!(app.web(&TestWeb::player("stranger")).get(&clips_path(w.set)).await.status(), 404);
 }
+
+// --- The share page and its unfurl (Task 9) ---
+
+fn site(app: &TestApp) -> String {
+    app.state.cfg.ladder.as_ref().unwrap().site.trim_end_matches('/').to_owned()
+}
+
+fn meta(html: &str, key: &str) -> Option<String> {
+    for attr in ["property", "name"] {
+        let needle = format!("<meta {attr}=\"{key}\" content=\"");
+        if let Some(i) = html.find(&needle) {
+            let rest = &html[i + needle.len()..];
+            return Some(rest[..rest.find('"').unwrap()].replace("&amp;", "&"));
+        }
+    }
+    None
+}
+
+#[tokio::test]
+async fn the_share_page_unfurls_as_a_video() {
+    let app = app().await;
+    let (_, _, s) = ready(&app).await;
+    let res = get(&app, &format!("/highlights/{s}")).await;
+    assert_eq!(res.status(), 200);
+    assert_eq!(hdr(&res, "x-robots-tag"), "noindex");
+    assert_eq!(hdr(&res, "vary"), "Cookie");
+    let html = res.text().await.unwrap();
+    let site = site(&app);
+    assert_eq!(meta(&html, "og:type").as_deref(), Some("video.other"));
+    assert_eq!(meta(&html, "og:video"), Some(format!("{site}/clips/{s}.mp4")));
+    assert_eq!(meta(&html, "og:video:secure_url"), Some(format!("{site}/clips/{s}.mp4")));
+    assert_eq!(meta(&html, "og:video:width").as_deref(), Some("1920"));
+    assert_eq!(meta(&html, "og:video:height").as_deref(), Some("1080"));
+    assert_eq!(meta(&html, "og:url"), Some(format!("{site}/highlights/{s}")));
+    assert_eq!(meta(&html, "og:title").as_deref(), Some("player 1 vs player 2"));
+    assert_eq!(meta(&html, "twitter:card").as_deref(), Some("player"));
+    assert_eq!(meta(&html, "twitter:player"), Some(format!("{site}/highlights/{s}/embed")));
+    assert_eq!(meta(&html, "twitter:player:stream"), Some(format!("{site}/clips/{s}.mp4")));
+    assert_eq!(meta(&html, "og:image"), Some(format!("{site}/clips/{s}.jpg")));
+    assert!(!html.contains("AAAA#001"), "never a connect code");
+    // Without a poster: no image tags.
+    sqlx::query("UPDATE clip_jobs SET poster = NULL WHERE job_kind = 'highlight'").execute(&app.state.db).await.unwrap();
+    let html = get(&app, &format!("/highlights/{s}")).await.text().await.unwrap();
+    assert_eq!(meta(&html, "og:image"), None);
+    assert_eq!(meta(&html, "twitter:image"), None);
+    assert!(meta(&html, "og:video").is_some());
+    // The share link's files may be loaded by other sites (unfurls); the list's may not.
+    assert_eq!(hdr(&get(&app, &format!("/clips/{s}.mp4")).await, "cross-origin-resource-policy"), "cross-origin");
+    assert_eq!(hdr(&get(&app, &format!("/highlights/media/{s}.mp4")).await, "cross-origin-resource-policy"), "same-origin");
+    // The grid page.
+    let res = get(&app, "/highlights").await;
+    assert_eq!(res.status(), 200);
+    assert!(res.text().await.unwrap().contains("/v1/highlights"));
+}
+
+#[tokio::test]
+async fn share_pages_follow_the_share_rule() {
+    let app = app().await;
+    let (w, id, s) = ready(&app).await;
+    let (page, embed) = (format!("/highlights/{s}"), format!("/highlights/{s}/embed"));
+    assert_eq!((status(&app, &page).await, status(&app, &embed).await), (200, 200));
+    sqlx::query("UPDATE accounts SET hl_share = 0 WHERE id = ?").bind(w.b).execute(&app.state.db).await.unwrap();
+    assert_eq!((status(&app, &page).await, status(&app, &embed).await), (404, 404));
+    assert_eq!(status_as(&app, "a", &page).await, 200);
+    assert_eq!(status_as(&app, "b", &embed).await, 200);
+    assert_eq!(status_as(&app, "stranger", &page).await, 404);
+    sqlx::query("UPDATE accounts SET hl_share = 1 WHERE id = ?").bind(w.b).execute(&app.state.db).await.unwrap();
+    assert!(hide(&app, id, 5).await);
+    assert_eq!((status(&app, &page).await, status(&app, &embed).await), (404, 404));
+    assert_eq!(status_as(&app, "a", &page).await, 404);
+    for bad in ["/highlights/nope", "/highlights/0123456789abcdef0123456789abcdef", "/highlights/nope/embed"] {
+        assert_eq!(status(&app, bad).await, 404, "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn only_the_embed_may_be_framed_by_x() {
+    let app = app().await;
+    let (_, _, s) = ready(&app).await;
+    let csp = |res: &reqwest::Response| hdr(res, "content-security-policy");
+    let embed = csp(&get(&app, &format!("/highlights/{s}/embed")).await);
+    let page = csp(&get(&app, &format!("/highlights/{s}")).await);
+    let grid = csp(&get(&app, "/highlights").await);
+    assert!(embed.contains("frame-ancestors https://twitter.com https://*.twitter.com https://x.com https://*.x.com"), "{embed}");
+    assert!(!embed.contains("frame-ancestors 'none'"), "{embed}");
+    for p in [&page, &grid] {
+        assert!(p.contains("frame-ancestors 'none'"), "{p}");
+        assert!(!p.contains("twitter.com"), "{p}");
+    }
+    for p in [&embed, &page, &grid] {
+        assert!(p.contains("media-src 'self'"), "{p}");
+    }
+    let ladder = csp(&get(&app, "/ladder").await);
+    assert!(!ladder.contains("twitter.com") && !ladder.contains("media-src"), "{ladder}");
+}

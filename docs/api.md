@@ -1709,12 +1709,23 @@ view is `docs/ladder.md`, "Highlights"). Every route answers 404 without `[ladde
 | GET | `/v1/highlights?player=&char=&before=` | public | `{"clips": [ClipJson], "next": <highlight id>\|null}`: 30 per page, newest first |
 | GET | `/v1/highlights/{share_id}` | public (a session counts for the set's players) | one `ClipJson` |
 
+**Pages.** `GET /highlights`: the Highlights page (the list, with a player and a character
+filter). `GET /highlights/{share_id}`: one clip's page, under the share rule above (the set's
+players pass), with a video card in its head: `og:type video.other`, `og:video` and
+`og:video:secure_url` (`{site}/clips/{share_id}.mp4`, 1920x1080), `og:image` and `twitter:image`
+(`{site}/clips/{share_id}.jpg`, only with a poster), `twitter:card player`, `twitter:player`
+(`{site}/highlights/{share_id}/embed`) and `twitter:player:stream`. `GET
+/highlights/{share_id}/embed`: the bare player X frames, under the same rule. The two clip pages
+are `private, no-cache`, `Vary: Cookie`, `X-Robots-Tag: noindex`, `Referrer-Policy: no-referrer`.
+All three add `media-src 'self'` to the page policy; only the embed may be framed, and only by
+`twitter.com`, `x.com` and their subdomains.
+
 **Clip this** (one of the set's two players, signed in):
 
 | Method | Path | Request body | Answer |
 |---|---|---|---|
 | GET | `/ladder/api/sets/{id}/games/{n}/clips` | none | 200 `{"series": [[frame, p], …]\|null, "lower_port", "side_a_port", "side", "first_frame": -123, "last_frame", "mine": [{"share_id", "from", "to", "state"}], "used", "limit": 5, "open_until"}`; 202 `{"waiting": true}` while the game has no win% row yet |
-| POST | `/ladder/api/sets/{id}/games/{n}/clips` (CSRF) | `{"from", "to"}` (Slippi frames) | 201 `{"share_id"}` |
+| POST | `/ladder/api/sets/{id}/games/{n}/clips` | `{"from", "to"}` (Slippi frames), CSRF | 201 `{"share_id"}` |
 
 `n` is the game number. `p` is the lower port's win chance; `series` is null when the game has
 no usable win% line. `side` is the caller's (0 is side a). The window is made valid before it
@@ -1748,6 +1759,8 @@ Anything not shown is 404, the same as an unknown id.
 `player <id>`.
 
 **Caching.** Files: `Cache-Control: private, no-cache`, `ETag` the clip's sha-256 (the mp4),
-`Vary: Cookie`. The visibility check runs before the conditional answer, so a clip hidden or a
+`Vary: Cookie`. The share link's files (`/clips/...`) are `Cross-Origin-Resource-Policy:
+cross-origin`, since unfurls load them from other sites; `/highlights/media/...` stays
+`same-origin`. The visibility check runs before the conditional answer, so a clip hidden or a
 setting turned Off is 404 at the next request, never a 304. A 404 is `Cache-Control: no-store`.
 `/v1/highlights` is `no-cache`; `/v1/highlights/{share_id}` is `private, no-cache`.

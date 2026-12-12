@@ -54,6 +54,18 @@ const LEGAL_LINKS: &str = r#"<a href="/privacy">Privacy</a><a href="/terms">Term
 /// The pages: name, title, body fragment, page script.
 const SOURCES: &[(&str, &str, &str, &str)] = &[
     (
+        "highlights",
+        "Highlights",
+        include_str!("../../assets/pages/highlights.html"),
+        include_str!("../../assets/pages/highlights.js"),
+    ),
+    (
+        "highlight",
+        "Highlight",
+        include_str!("../../assets/pages/highlight.html"),
+        include_str!("../../assets/pages/highlight.js"),
+    ),
+    (
         "home",
         "melee.rs",
         include_str!("../../assets/pages/home.html"),
@@ -310,8 +322,12 @@ const STREAM_CSS: &str = include_str!("../../assets/pages/stream.css");
 const LEGAL_CSS: &str = include_str!("../../assets/pages/legal.css");
 /// The download page's build panel.
 const DOWNLOAD_CSS: &str = include_str!("../../assets/pages/download.css");
+/// The Highlights page and one highlight's page.
+const HIGHLIGHTS_CSS: &str = include_str!("../../assets/pages/highlights.css");
 const PAGE_CSS: &[(&str, &str)] =
     &[
+        ("highlights", HIGHLIGHTS_CSS),
+        ("highlight", HIGHLIGHTS_CSS),
         ("recap", RECAP_CSS),
         ("moonwalk", MOONWALK_CSS),
         ("link", LINK_CSS),
@@ -611,6 +627,36 @@ pub(crate) fn card() -> Response {
 fn card_csp(base: &str) -> String {
     let csp = packs_csp(base).replacen("frame-ancestors 'self'", "frame-ancestors 'none'", 1);
     format!("{csp}; media-src 'self'")
+}
+
+/// The page `name` with `extra_head` before `</head>` (as [`page_with_head`]), under its policy
+/// plus `media-src 'self'`: the highlight pages play clips from this server.
+pub(crate) fn media_page(name: &'static str, extra_head: &str) -> Response {
+    page_with(name, |p| format!("{}; media-src 'self'", p.csp), extra_head)
+}
+
+/// The hosts that may frame a highlight's player ([`highlight_embed`]): X's, for
+/// `twitter:player`. No other page may be framed by another site.
+const EMBED_ANCESTORS: &str = "frame-ancestors https://twitter.com https://*.twitter.com https://x.com https://*.x.com";
+
+/// The highlight player X frames (`/highlights/{share_id}/embed`): the bare clip, on the overlay
+/// shell (no site chrome), playing media from this server.
+static EMBED: LazyLock<Page> = LazyLock::new(|| {
+    fill(
+        OVERLAY_SHELL,
+        "highlight-embed",
+        "Highlight · melee.rs",
+        "Highlight",
+        include_str!("../../assets/pages/highlight-embed.css"),
+        include_str!("../../assets/pages/highlight-embed.html"),
+        include_str!("../../assets/pages/highlight-embed.js"),
+    )
+});
+
+/// [`EMBED`] with its headers: its policy plus `media-src 'self'`, and framing by X only.
+pub(crate) fn highlight_embed() -> Response {
+    let csp = EMBED.csp.replacen("frame-ancestors 'none'", EMBED_ANCESTORS, 1);
+    served(&EMBED, format!("{csp}; media-src 'self'"), "")
 }
 
 /// The assembled page `name` (a key of [`SOURCES`]) with its headers.

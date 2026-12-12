@@ -1056,6 +1056,9 @@ is not hidden, its set is a `done` ladder set and not test data, and both player
 their own clips by share link). A set voided or disputed later takes its clips down at once; it
 needs no job.
 
+- **Share card.** `/highlights/{share_id}` unfurls as a video in Discord and X: `og:video`
+  points at the share link's mp4, `twitter:player` at `/highlights/{share_id}/embed` (the only
+  page X may frame), and the poster is the image when there is one.
 - **Hide.** `highlights::hide` sets `hidden_at`: the clip is 404 everywhere at the next request
   (the files are `private, no-cache`, checked before any `304`). `highlights::unhide` brings it
   back.

@@ -308,7 +308,7 @@ async fn footer_links_the_sections() {
     let page = browser(&app, "/").await.text().await.unwrap();
     let links = footer_links(&page);
     let labels: Vec<&str> = links.iter().map(|l| l.0.as_str()).collect();
-    assert_eq!(labels, ["Ladder", "Events", "History", "Players", "Watch", "Moonwalk", "Privacy", "Terms"]);
+    assert_eq!(labels, ["Ladder", "Events", "History", "Players", "Watch", "Highlights", "Moonwalk", "Privacy", "Terms"]);
     let links: Vec<(&str, &str)> = links.iter().map(|(l, h)| (l.as_str(), h.as_str())).collect();
     assert_eq!(
         links,
@@ -318,6 +318,7 @@ async fn footer_links_the_sections() {
             ("History", "/history"),
             ("Players", "/players"),
             ("Watch", "/stream"),
+            ("Highlights", "/highlights"),
             ("Moonwalk", "/moonwalk"),
             ("Privacy", "/privacy"),
             ("Terms", "/terms"),
@@ -419,7 +420,7 @@ async fn legal_pages_off() {
     for path in ["/", "/ladder-nope", "/history"] {
         let page = browser(&app, path).await.text().await.unwrap();
         let labels: Vec<String> = footer_links(&page).into_iter().map(|l| l.0).collect();
-        assert_eq!(labels, ["Ladder", "Events", "History", "Players", "Watch", "Moonwalk"], "{path}");
+        assert_eq!(labels, ["Ladder", "Events", "History", "Players", "Watch", "Highlights", "Moonwalk"], "{path}");
         assert!(!page.contains("/privacy") && !page.contains("/terms"), "{path}");
     }
 }
