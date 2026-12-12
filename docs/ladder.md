@@ -828,6 +828,13 @@ moment card's page shows "Clip coming" until then.
 - **Policy.** The page's CSP is the pack page's plus `media-src 'self'`, with
   `frame-ancestors 'none'` (the pack page allows `'self'` for its overlay; the card page is never
   framed) (`routes/view.rs` `card_csp`); no other page allows media.
+- **Cards in others' packs** (`accounts.card_in_packs`, migration 0040, on by default; the
+  account page's switch, label pending the owner's OK). One setting for this use alone, apart from
+  `recaps_public` (which no longer decides what goes into packs). A player's card, move and whiff
+  cards go into another account's pack only while that player allows it (`packs::may_pack`); a
+  card that shows two players (a moment: its owner and the opponent it was landed on) needs both.
+  A player's own cards in their own pack need nobody's leave. A pack whose player cards are all
+  left out is not made; a moment whose opponent says no waits, ungranted.
 - **Binder.** `/players` links each owned card to its `view` address (the collection and pack
   answers carry `view`) and each season card to `/cards/view/player/{account}/{season_id}`
   (the leaderboard's `season_id`) when its leaderboard row has `"card": true`. An anonymised

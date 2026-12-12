@@ -28,30 +28,49 @@ async fn page(State(state): State<AppState>) -> Result<Response, ApiError> {
     Ok(crate::routes::view::page("account"))
 }
 
-/// `recaps_public`: whether the account's set recaps are public (the default). Off hides them
-/// from everyone but the two players of each set.
+/// The account's settings, one per use of the player's data (never one master switch), all on by
+/// default. The API's keys are the `accounts` column names:
+/// - `recaps_public`: the account's set recaps are public. Off hides them from everyone but the
+///   two players of each set.
+/// - `card_in_packs`: the account's cards (and cards that show it, such as a moment) may go into
+///   other accounts' packs (`crate::packs::may_pack`).
 async fn settings(State(state): State<AppState>, user: WebUser) -> Result<Json<Value>, ApiError> {
-    let on: i64 = sqlx::query_scalar("SELECT recaps_public FROM accounts WHERE id = ?")
+    let row: (i64, i64) = sqlx::query_as("SELECT recaps_public, card_in_packs FROM accounts WHERE id = ?")
         .bind(user.account_id)
         .fetch_one(&state.db)
         .await?;
-    Ok(Json(json!({"recaps_public": on != 0})))
+    Ok(Json(json!({"recaps_public": row.0 != 0, "card_in_packs": row.1 != 0})))
 }
 
+/// `POST`: any of the settings, each saved as given; the others are left as they are. Unknown
+/// keys or none: 400.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SettingsReq {
-    recaps_public: bool,
+    recaps_public: Option<bool>,
+    card_in_packs: Option<bool>,
 }
 
 async fn set_settings(
     State(state): State<AppState>,
     user: WebUser,
-    Json(req): Json<SettingsReq>,
+    body: Result<Json<SettingsReq>, axum::extract::rejection::JsonRejection>,
 ) -> Result<StatusCode, ApiError> {
-    sqlx::query("UPDATE accounts SET recaps_public = ? WHERE id = ?")
-        .bind(req.recaps_public as i64)
-        .bind(user.account_id)
-        .execute(&state.db)
-        .await?;
+    let Ok(Json(req)) = body else {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "unknown or malformed settings"));
+    };
+    if [req.recaps_public, req.card_in_packs].iter().all(Option::is_none) {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "no setting given"));
+    }
+    // One statement; a setting not given keeps its value.
+    sqlx::query(
+        "UPDATE accounts SET recaps_public = COALESCE(?, recaps_public), card_in_packs = COALESCE(?, card_in_packs)
+         WHERE id = ?",
+    )
+    .bind(req.recaps_public.map(i64::from))
+    .bind(req.card_in_packs.map(i64::from))
+    .bind(user.account_id)
+    .execute(&state.db)
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
