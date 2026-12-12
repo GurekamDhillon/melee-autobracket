@@ -796,15 +796,39 @@ pub struct LadderStage {
     pub picker: Option<&'static str>,
     /// When the pick times out and the site picks at random (unix seconds); None without a pick.
     pub pick_deadline: Option<i64>,
-    /// Stages the picker may not pick (their last win in the set); empty without a pick.
+    /// Stages the picker may not pick (their last win in the set); empty without a pick. Sent to
+    /// both players alike: it is the picker's exclusion, whoever reads it.
     pub excluded_stages: Vec<u16>,
+    /// The procedure's `last_auto`, same shape: `{"kind": "pick", "who": "me" | "opponent"}` when
+    /// `chosen_stage` is the site's random pick for a pick that timed out (`who` the player whose
+    /// pick it was), None when the picker picked it, for game 1's random stage, and while picking.
+    pub last_auto: Option<LastAutoRef>,
+}
+
+/// [`LadderStage::last_auto`]: the kind of the turn the site played (`pick`) and whose it was.
+#[derive(serde::Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct LastAutoRef {
+    pub kind: &'static str,
+    pub who: &'static str,
 }
 
 /// The stage rule of ladder set `id` as player `me` (0 = side a) sees it at `now`; None for a
-/// bracket set or a set whose procedure has not started (no `procedure_secret`, or older sets).
-pub async fn ladder_stage(conn: &mut SqliteConnection, id: i64, me: u8, now: i64) -> Result<Option<LadderStage>, sqlx::Error> {
+/// bracket set or a ladder set without the rule (no `procedure_secret`, or active before the rule
+/// came in: [`assign_ladder_def`]). A set under the rule whose procedure has not started yet
+/// ([`pending_stage`]) has the rule with nothing chosen.
+pub async fn ladder_stage(
+    conn: &mut SqliteConnection,
+    cfg: &super::LadderConfig,
+    id: i64,
+    me: u8,
+    now: i64,
+) -> Result<Option<LadderStage>, sqlx::Error> {
     let Some(l) = load(conn, id).await? else {
-        return Ok(None);
+        // Without the secret nothing starts (`start_new_except`): no pending rule to wait for.
+        if cfg.procedure_secret.is_none() {
+            return Ok(None);
+        }
+        return pending_stage(conn, id).await;
     };
     if l.link.is_some() {
         return Ok(None);
@@ -821,6 +845,40 @@ pub async fn ladder_stage(conn: &mut SqliteConnection, id: i64, me: u8, now: i64
         picker: pick.and_then(|s| s.slot).map(|s| who(s, me)),
         pick_deadline: pick.map(|s| l.row.wall(s.deadline(), now)),
         excluded_stages: if pick.is_some() { excluded(&st) } else { vec![] },
+        // As `view_json`'s: the rule's only turn is the pick, so its kind is `pick`.
+        last_auto: st.last_auto.map(|a| LastAutoRef { kind: a.kind.as_str(), who: who(a.slot, me) }),
+    }))
+}
+
+/// The pending window of ladder set `id`: active, given the rule ([`assign_ladder_def`]), not
+/// started, no game in, i.e. a set [`start_new_except`] starts on a coming tick (held back while
+/// its game is live on the relay). The status still carries the rule, at game 1 with nothing
+/// chosen and no picker, so a client never reads such a set as one without the rule. None
+/// otherwise; a set with a game in before it started never starts and plays as before.
+async fn pending_stage(conn: &mut SqliteConnection, id: i64) -> Result<Option<LadderStage>, sqlx::Error> {
+    let row: Option<(String, i64)> = sqlx::query_as(
+        "SELECT proc_def, proc_rev FROM ladder_sets s
+         WHERE id = ? AND state = 'active' AND event_id IS NULL AND proc_game = 0 AND proc_def IS NOT NULL
+             AND NOT EXISTS (SELECT 1 FROM ladder_games g WHERE g.set_id = s.id)",
+    )
+    .bind(id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some((def, rev)) = row else {
+        return Ok(None);
+    };
+    let Ok(def) = serde_json::from_str::<Procedure>(&def) else {
+        return Ok(None);
+    };
+    Ok(Some(LadderStage {
+        stage_rule: def.preset,
+        stage_rev: rev,
+        stage_game: 1,
+        chosen_stage: None,
+        picker: None,
+        pick_deadline: None,
+        excluded_stages: vec![],
+        last_auto: None,
     }))
 }
 

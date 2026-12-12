@@ -724,3 +724,17 @@ impl TestApp {
         }
     }
 }
+
+impl TestApp {
+    /// Ladder set `set`'s game is live on the relay (`true`, as the ladder viewer's claim when a
+    /// broadcast's game starts) or no longer is (`false`): while it is, the queue's tick holds back
+    /// the start of the set's stage rule (ladder/procedure.rs `start_new_except`).
+    pub fn relay_following(&self, set: i64, on: bool) {
+        let relay = &self.state.ladder.relay;
+        if on {
+            relay.claim(set);
+        } else {
+            relay.release(set);
+        }
+    }
+}

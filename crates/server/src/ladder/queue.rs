@@ -90,7 +90,8 @@ pub enum Status {
         procedure: Option<ProcRef>,
         /// A ladder set's stage rule (procedure.rs `ladder_stage`), flattened: `stage_rule`,
         /// `stage_rev`, `stage_game`, `chosen_stage`, `picker`, `pick_deadline`,
-        /// `excluded_stages`; absent for a bracket set or without one.
+        /// `excluded_stages`, `last_auto`; absent for a bracket set or without one. Present while
+        /// the rule is pending too (not started yet), with nothing chosen and no picker.
         #[serde(flatten)]
         stage: Option<super::procedure::LadderStage>,
     },
@@ -550,7 +551,7 @@ pub async fn status(state: &AppState, account: i64, now: i64) -> Result<Status, 
             event: None,
             rejoin,
             procedure: None,
-            stage: super::procedure::ladder_stage(&mut conn, id, u8::from(a != account), now).await?,
+            stage: super::procedure::ladder_stage(&mut conn, cfg, id, u8::from(a != account), now).await?,
             opponent_main,
             set_id: id,
             opponent: super::display_name(&mut conn, opp).await?,
