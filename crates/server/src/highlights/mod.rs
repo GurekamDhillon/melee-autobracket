@@ -592,6 +592,9 @@ pub async fn clip_json(conn: &mut SqliteConnection, c: &Clip, media: Media) -> R
         "media": format!("{base}/{}.mp4", c.share_id),
         "poster": c.poster.as_ref().map(|_| format!("{base}/{}.jpg", c.share_id)),
         "duration_frames": c.to_frame - c.from_frame + 1,
+        // Whether the public share page exists (both players allow Share links): lists link to
+        // it only then.
+        "shareable": visible(&c.facts, Use::Share, &c.prefs.0, &c.prefs.1),
     }))
 }
 

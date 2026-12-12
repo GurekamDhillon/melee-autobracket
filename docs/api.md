@@ -1762,7 +1762,9 @@ Anything not shown is 404, the same as an unknown id.
 
 **ClipJson.** `{"share_id", "kind": "auto_swing"|"auto_kill"|"player", "created_at", "set_id",
 "game_no", "stage", "players": [{"id", "name", "char", "costume"}, …] (side a first),
-"subject": 0|1 (whose moment), "media", "poster" (null without one), "duration_frames"}`.
+"subject": 0|1 (whose moment), "media", "poster" (null without one), "duration_frames",
+"shareable"}`. `shareable`: the public share page exists (both players allow Share links); the
+Highlights grid links a card to it only then.
 `media` and `poster` are the share link's addresses from `/v1/highlights/{share_id}` and the
 `/highlights/media/` ones from the list. Never a connect code; an anonymised player's name is
 `player <id>`.

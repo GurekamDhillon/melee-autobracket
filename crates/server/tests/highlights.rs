@@ -1155,3 +1155,20 @@ async fn hidden_or_unsettled_highlights_are_not_rendered() {
     sqlx::query("UPDATE ladder_sets SET state = 'disputed' WHERE id = ?").bind(w.set).execute(db).await.unwrap();
     assert_eq!(claim(&app, &key).await, Vec::<Value>::new());
 }
+
+#[tokio::test]
+async fn the_list_says_which_clips_have_a_share_page() {
+    let app = app().await;
+    let (w, _, s) = ready(&app).await;
+    let shareable = |v: &Value| v["clips"].as_array().unwrap().iter().find(|c| c["share_id"] == s).unwrap()["shareable"].clone();
+    let v: Value = get(&app, "/v1/highlights").await.json().await.unwrap();
+    assert_eq!(shareable(&v), true);
+    // Share links Off for one player, Highlights page still On: listed, but no share page to link to.
+    sqlx::query("UPDATE accounts SET hl_share = 0 WHERE id = ?").bind(w.a).execute(&app.state.db).await.unwrap();
+    let v: Value = get(&app, "/v1/highlights").await.json().await.unwrap();
+    assert_eq!(shareable(&v), false);
+    assert_eq!(status(&app, &format!("/highlights/{s}")).await, 404);
+    // The grid links a card only when it may.
+    let js = include_str!("../assets/pages/highlights.js");
+    assert!(js.contains("c.shareable"), "highlights.js links on shareable");
+}

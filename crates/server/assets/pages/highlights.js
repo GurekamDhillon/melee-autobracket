@@ -1,6 +1,7 @@
 // The Highlights page (/highlights): the clips of the ladder, newest first, from /v1/highlights,
 // with a player and a character filter (both kept in the address: ?player=&char=). Each clip is
-// a muted preview that plays while the pointer or the focus is on it, and links to its page.
+// a muted preview that plays while the pointer or the focus is on it, and links to its page when
+// it has one (both players allow Share links: `shareable`).
 (function () {
   const { el, getJson, setNotice, charName, stageName } = AB;
   const $ = (id) => document.getElementById(id);
@@ -14,8 +15,9 @@
   }
 
   function card(c) {
-    const a = el("a", "hl-card");
-    a.href = "/highlights/" + encodeURIComponent(c.share_id);
+    const a = el(c.shareable ? "a" : "div", "hl-card");
+    if (c.shareable) a.href = "/highlights/" + encodeURIComponent(c.share_id);
+    else a.tabIndex = 0;
     const v = el("video", "hl-video");
     v.muted = true;
     v.loop = true;
