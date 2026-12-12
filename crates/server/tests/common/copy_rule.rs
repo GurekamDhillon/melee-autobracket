@@ -5,6 +5,16 @@
 /// The strings of three or more words a page may show: the owner's approved strings, and
 /// labels that are names (a character, a stage, a round) rather than copy.
 pub const LABELS: &[&str] = &[
+    // download page (owner approved Dec 11)
+    "NTSC 1.02 disc image",
+    "Windows or Linux, 64-bit",
+    "Checksums and older builds",
+    "No build yet",
+    "Code on GitHub",
+    "v on GitHub",
+    // ladder queue page: the broadcast wait (owner approved Dec 11)
+    "Waiting for your broadcast",
+    "Start a broadcast in Slippi Launcher to this Spectator ID. Open Dolphin first.",
     // approved by the owner
     "Moonwalk",
     "Data from Lunar Melee (lunarmelee.com)",
@@ -142,13 +152,7 @@ pub const LABELS: &[&str] = &[
 
 /// Placeholder strings awaiting the owner's OK: (string, where it appears). Accepted like
 /// [`LABELS`] until then.
-pub const PENDING: &[(&str, &str)] = &[
-    ("Waiting for your broadcast", "ladder queue page: the broadcast wait's heading"),
-    (
-        "Start a broadcast in Slippi Launcher to this Spectator ID. Open Dolphin first.",
-        "ladder queue page: the broadcast wait's line",
-    ),
-];
+pub const PENDING: &[(&str, &str)] = &[];
 
 /// The words of `s`: whitespace-separated tokens that start with a letter and hold only
 /// letters, an apostrophe or an inner hyphen (`Sign-ups`), once quotes and brackets around them
