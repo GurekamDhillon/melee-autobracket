@@ -9,6 +9,8 @@ const SetProcedure = (function () {
     won_here: "sp-won", chosen: "sp-chosen",
   };
   const STAGE_MOVES = ["strike", "ban", "pick"];
+  // Waits (ms) before asking again when the set has no procedure yet (poll()).
+  const NOT_YET = [1000, 2000, 4000, 8000, 16000];
   const VERB = { strike: "Strike", ban: "Ban", pick: "Pick" };
   // "<name> is striking" (drafted wording, Dec 7).
   const DOING = { strike: " is striking", ban: " is banning", pick: " is picking", character: " is picking" };
@@ -22,9 +24,23 @@ const SetProcedure = (function () {
       STAGE_MOVES.includes(s.kind) && stage.state === "open";
   }
 
+  // A ladder set's stage rule (`stage_rule`): game 1 random, then the loser picks; no strikes,
+  // bans, characters or offers.
+  function ladderRule(state) {
+    return !!(state && state.stage_rule);
+  }
+
+  // Whether a card is crossed out: struck, banned, and on a ladder set the picker's last win
+  // (Dave's stupid rule).
+  function crossed(stage, state) {
+    return stage.state === "struck" || stage.state === "banned" ||
+      (ladderRule(state) && stage.state === "won_here");
+  }
+
   // A stage card's classes: its state, and whether it is clickable.
   function cellClass(stage, state) {
-    let c = "sp-cell " + (CELL[stage.state] || "sp-out");
+    const look = ladderRule(state) && stage.state === "won_here" ? "struck" : stage.state;
+    let c = "sp-cell " + (CELL[look] || "sp-out");
     if (canAct(stage, state)) c += " sp-act";
     if (stage.by === "organiser") c += " sp-org";
     return c;
@@ -57,7 +73,7 @@ const SetProcedure = (function () {
   function notes(state, opp) {
     const out = [];
     if (!state) return out;
-    if (state.game_no === 1 && state.phase === "procedure" && state.first_mover) {
+    if (!ladderRule(state) && state.game_no === 1 && state.phase === "procedure" && state.first_mover) {
       out.push(state.first_mover === "me" ? "Coin toss: you strike first" : opp + " strikes first");
     }
     if (state.last_auto && TIMED_OUT[state.last_auto.kind]) out.push(TIMED_OUT[state.last_auto.kind]);
@@ -142,8 +158,7 @@ const SetProcedure = (function () {
         stageArt(stage.id, "icon", "sp-pic sp-icon");
       if (pic) b.append(pic);
       else b.classList.add("sp-noart");
-      const x = stage.state === "struck" || stage.state === "banned";
-      if (x) b.append(el("span", "sp-slash"));
+      if (crossed(stage, state)) b.append(el("span", "sp-slash"));
       const by = cellBy(stage, opp);
       if (by) {
         const tag = el("span", "sp-by" + (stage.by === "me" ? " sp-by-me" : ""));
@@ -239,7 +254,8 @@ const SetProcedure = (function () {
       const main = panel.closest("main");
       if (main) main.classList.add("sp-on");
       const head = el("div", "ld-panel-head");
-      head.append(el("span", "t-label", "Set procedure"),
+      const ladder = ladderRule(state);
+      head.append(el("span", "t-label", ladder ? "Stage" : "Set procedure"),
         el("span", "t-label", "Game " + state.game_no + " · " + state.score[0] + "–" + state.score[1]));
       const turn = el("div", "sp-turn");
       const mine = state.step && state.phase === "procedure" && !state.paused &&
@@ -254,14 +270,17 @@ const SetProcedure = (function () {
       for (const s of state.stages) cards.append(stageCard(s));
       panel.append(cards);
       offerRow();
-      // Characters: mine and the opponent's, and the grid on my declaration.
-      const chars = el("dl", "sp-who");
-      for (const [label, v, side] of [["You", state.characters.me, "sp-me"], [opp, state.characters.opponent, "sp-them"]]) {
-        const box = el("div", "sp-side " + side);
-        box.append(el("dt", "t-label", label), fighter(v));
-        chars.append(box);
+      // Characters: mine and the opponent's, and the grid on my declaration (none on a ladder
+      // set: its players pick fighters in the game).
+      if (!ladder) {
+        const chars = el("dl", "sp-who");
+        for (const [label, v, side] of [["You", state.characters.me, "sp-me"], [opp, state.characters.opponent, "sp-them"]]) {
+          const box = el("div", "sp-side " + side);
+          box.append(el("dt", "t-label", label), fighter(v));
+          chars.append(box);
+        }
+        panel.append(chars);
       }
-      panel.append(chars);
       const s = state.step;
       if (s && s.kind === "character" && state.phase === "procedure" && !state.paused &&
           (s.who === "me" || s.who === "both") && state.characters.me === null) {
@@ -292,11 +311,20 @@ const SetProcedure = (function () {
     }
 
     async function poll() {
+      // A set without a procedure answers 404, but so does one whose procedure starts within the
+      // queue's next tick (a ladder set just made active): ask again a few times, further apart.
+      let misses = 0;
       for (;;) {
         const q = state ? "?rev=" + state.rev + "&wait=25" : "?wait=0";
         try {
           const r = await fetch(base + "/procedure" + q, { headers: { accept: "application/json" } });
-          if (r.status === 403 || r.status === 404) return;
+          if (r.status === 403) return;
+          if (r.status === 404) {
+            if (++misses > NOT_YET.length) return;
+            await new Promise((ok) => setTimeout(ok, NOT_YET[misses - 1]));
+            continue;
+          }
+          misses = 0;
           if (!r.ok) throw new Error(String(r.status));
           if (!busy) {
             state = await r.json();
@@ -313,5 +341,5 @@ const SetProcedure = (function () {
     poll();
   }
 
-  return { cellClass, cellBy, turnLine, notes, clock, canAct, canOffer, offerSides, offerable, mount };
+  return { cellClass, cellBy, turnLine, notes, clock, canAct, canOffer, offerSides, offerable, ladderRule, crossed, mount };
 })();

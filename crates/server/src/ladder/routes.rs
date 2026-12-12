@@ -1132,7 +1132,6 @@ async fn procedure_append(
     let now = now_unix();
     let mut tx = begin_write(&state.db).await?;
     let slot = procedure_side(&mut tx, id, account).await?;
-    super::procedure::presence(&mut tx, id, slot, procedure_caps(headers), now).await?;
     // Without `rev` and `game_no` (an offer or an answer to one), the move is for the state as
     // it is now.
     let (rev, game_no) = match at {
@@ -1141,14 +1140,23 @@ async fn procedure_append(
     };
     let mv = bracket::procedure::Mv { seq: 0, slot, kind, value, by: bracket::procedure::By::Player, at: 0 };
     let r = super::procedure::append(&mut tx, id, rev, game_no, mv, now, None).await?;
+    // Presence after the move: new `X-Procedure-Steps` bump the revision, and checked before the
+    // move they would make a client's first move (at the revision it just read) `stale`.
+    super::procedure::presence(&mut tx, id, slot, procedure_caps(headers), now).await?;
     tx.commit().await?;
     let (body, new_rev) = procedure_view(state, id, slot).await?;
     state.ladder.procs.publish(id, new_rev);
     match r {
         Ok(_) => Ok(per_viewer(Json(body), true)),
         Err(e) => {
-            tracing::info!(set = id, slot, code = e.code(), "procedure move refused (P01)");
-            Err(ApiError::coded(StatusCode::CONFLICT, e.code(), e.to_string()).with("state", body))
+            // A ladder set's stage clause is Dave's stupid rule: `dsr`.
+            let code = if e == bracket::procedure::ProcError::StageClause && body["stage_rule"].is_string() {
+                "dsr"
+            } else {
+                e.code()
+            };
+            tracing::info!(set = id, slot, code, "procedure move refused (P01)");
+            Err(ApiError::coded(StatusCode::CONFLICT, code, e.to_string()).with("state", body))
         }
     }
 }

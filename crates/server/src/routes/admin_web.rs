@@ -21,6 +21,7 @@ use super::{check_schedule, check_text, ApiError, MAX_EVENT_DESCRIPTION_CHARS, M
 use crate::audit::{self, Actor};
 use crate::db::{begin_write, now_unix};
 use crate::identity::AdminUser;
+use crate::ladder::relay::LADDER_EVENT;
 use crate::lifecycle::{self, LifecycleError};
 use crate::series::{self, Cadence, Rule};
 use crate::state::AppState;
@@ -39,6 +40,9 @@ pub fn router() -> Router<AppState> {
         .route("/admin/api/queue", get(queue))
         .route("/admin/api/queue/{id}/resolve", post(resolve_item))
         .route("/admin/api/ladder/disputes", get(disputes))
+        .route("/admin/api/ladder/live", get(live_sets))
+        .route("/admin/api/ladder/sets/{id}/onair", post(put_on_air))
+        .route("/admin/api/channel/onair/auto", post(on_air_auto))
         .route("/admin/api/ladder/sets/{id}/resolve", post(resolve_set))
         .route("/admin/api/ladder/sets/{id}/procedure", post(procedure_override))
         .route("/admin/api/ladder/procedures", get(procedures))
@@ -582,6 +586,118 @@ async fn disputes(State(state): State<AppState>, _admin: AdminUser) -> Result<Js
     Ok(Json(json!({ "sets": out })))
 }
 
+/// `GET /admin/api/ladder/live`: every ladder set not over (`pending`, `active`, `disputed`),
+/// newest first, for the Live sets tab. Per set: its players (name, code, wins), best of, the
+/// current game number, its games (state, how each ended, winner, which sides uploaded, held),
+/// `held` (a game held or disputed), `idle_secs` (since the latest of: the set's start, its last
+/// game or upload, the relay's last message), `seen_secs` (since each side was last seen,
+/// `null` for not since the set started), `live` (on the relay now: game, ended, source
+/// `viewer` | `push` | `host`, viewers, and the public live view's address) and whether the
+/// channel has it on air and pinned. `channel`: whether channel overlays are configured, and
+/// what is on air. Empty on a server without the ladder.
+async fn live_sets(State(state): State<AppState>, _admin: AdminUser) -> Result<Json<Value>, ApiError> {
+    let mut conn = state.db.acquire().await?;
+    let (on, pinned, _) = super::channel::resolve(&state, &mut conn).await?;
+    let channel = json!({
+        "configured": state.channel.has_key(),
+        "on_air": on.map(|(event, set)| json!({"event": event, "set": set})),
+        "pinned": pinned,
+    });
+    if state.cfg.ladder.is_none() {
+        return Ok(Json(json!({ "sets": [], "channel": channel })));
+    }
+    let now = now_unix();
+    let relay = if state.cfg.live_relay { state.live.list(Some(LADDER_EVENT)) } else { Vec::new() };
+    type SetRow = (i64, i64, i64, String, String, i64, String, i64, i64, Option<String>, i64, i64, i64, i64, Option<i64>);
+    let sets: Vec<SetRow> = sqlx::query_as(
+        "SELECT id, a, b, code_a, code_b, best_of, state, wins_a, wins_b, reason, created_at, last_activity_at,
+                alive_a, alive_b, ready_by
+         FROM ladder_sets WHERE event_id IS NULL AND state IN ('pending', 'active', 'disputed')
+         ORDER BY created_at DESC, id DESC",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut out = Vec::with_capacity(sets.len());
+    for (id, a, b, code_a, code_b, best_of, st, wins_a, wins_b, reason, created, last, alive_a, alive_b, ready_by) in sets {
+        type GameRow = (Option<i64>, String, Option<String>, Option<i64>, i64, i64, i64, i64);
+        let games: Vec<GameRow> = sqlx::query_as(
+            "SELECT game_no, state, end_kind, winner_side, uploaded_a, uploaded_b, held, first_seen_at
+             FROM ladder_games WHERE set_id = ? ORDER BY first_seen_at, id",
+        )
+        .bind(id)
+        .fetch_all(&mut *conn)
+        .await?;
+        let upload: Option<i64> = sqlx::query_scalar("SELECT MAX(created_at) FROM ladder_uploads WHERE set_id = ?")
+            .bind(id)
+            .fetch_one(&mut *conn)
+            .await?;
+        let side = |w: i64| if w == 0 { "a" } else { "b" };
+        let held = games.iter().any(|g| g.6 != 0 || g.1 == "disputed");
+        let counted = games.iter().filter(|g| g.1 == "counted").count() as i64;
+        let info = relay.iter().find(|i| i.set_id == id);
+        let stream = state.live.get(LADDER_EVENT, id);
+        let quiet = info.and(stream.as_ref()).and_then(|l| l.quiet_secs());
+        let source = info.and(stream.as_ref()).and_then(|l| l.source()).map(|s| match s {
+            crate::live::Source::Viewer => "viewer",
+            crate::live::Source::Push(_) => "push",
+            crate::live::Source::Host => "host",
+        });
+        let mut latest = created.max(last).max(upload.unwrap_or(0));
+        if let Some(q) = quiet {
+            latest = latest.max(now - i64::try_from(q).unwrap_or(i64::MAX / 2));
+        }
+        let seen = |t: i64| (t > 0).then(|| (now - t).max(0));
+        let game_no = match info {
+            Some(i) => i.game_no,
+            None => (counted + 1).min(best_of.max(1)),
+        };
+        let on_air = on == Some((LADDER_EVENT, id));
+        out.push(json!({
+            "id": id, "state": st, "reason": reason, "held": held, "best_of": best_of,
+            "created_at": created, "ready_by": ready_by,
+            "a": {"account_id": a, "name": crate::ladder::display_name(&mut conn, a).await?, "code": code_a, "wins": wins_a},
+            "b": {"account_id": b, "name": crate::ladder::display_name(&mut conn, b).await?, "code": code_b, "wins": wins_b},
+            "wins": [wins_a, wins_b],
+            "game_no": game_no,
+            "games": games.iter().map(|g| json!({
+                "game_no": g.0, "state": g.1, "end": g.2, "winner": g.3.map(side),
+                "uploaded_a": g.4 != 0, "uploaded_b": g.5 != 0, "held": g.6 != 0,
+            })).collect::<Vec<_>>(),
+            "idle_secs": (now - latest).max(0),
+            "seen_secs": [seen(alive_a), seen(alive_b)],
+            "live": info.map(|i| json!({
+                "game_no": i.game_no, "ended": i.ended, "source": source, "viewers": i.viewers,
+                "quiet_secs": quiet, "href": format!("/live/{LADDER_EVENT}/{id}"),
+            })),
+            "on_air": on_air,
+            "pinned": on_air && pinned,
+            "page": format!("/ladder/sets/{id}"),
+        }));
+    }
+    Ok(Json(json!({ "sets": out, "channel": channel })))
+}
+
+/// `POST /admin/api/ladder/sets/{id}/onair`: the channel shows ladder set `id` (pinned, as the
+/// channel key's `POST onair` does; 404 unless it is on the relay now). Audited.
+async fn put_on_air(State(state): State<AppState>, admin: AdminUser, Path(id): Path<i64>) -> Result<StatusCode, ApiError> {
+    // Checked, then audited, then applied: a failed audit pins nothing.
+    super::channel::check_live(&state, (LADDER_EVENT, id))?;
+    let mut tx = begin_write(&state.db).await?;
+    audit::record(&mut tx, &actor(&admin), "channel.onair.pin", Some(&id.to_string()), None).await?;
+    tx.commit().await?;
+    super::channel::pin_set(&state, Some((LADDER_EVENT, id)))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /admin/api/channel/onair/auto`: the channel goes back to its automatic choice. Audited.
+async fn on_air_auto(State(state): State<AppState>, admin: AdminUser) -> Result<StatusCode, ApiError> {
+    let mut tx = begin_write(&state.db).await?;
+    audit::record(&mut tx, &actor(&admin), "channel.onair.auto", None, None).await?;
+    tx.commit().await?;
+    super::channel::pin_set(&state, None)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 #[derive(Deserialize)]
 struct SetResolveReq {
     outcome: String,
@@ -627,11 +743,12 @@ async fn procedures(State(state): State<AppState>, _admin: AdminUser) -> Result<
     let mut out = Vec::new();
     for id in ids {
         let Some(l) = crate::ladder::procedure::load(&mut conn, id).await? else { continue };
+        let Some(link) = l.link.clone() else { continue };
         let Ok(st) = l.state() else { continue };
         out.push(json!({
             "id": id,
-            "event_id": l.link.event_id,
-            "set": l.link.set,
+            "event_id": link.event_id,
+            "set": link.set,
             "a": crate::ladder::display_name(&mut conn, l.row.a).await?,
             "b": crate::ladder::display_name(&mut conn, l.row.b).await?,
             "game_no": l.row.game,

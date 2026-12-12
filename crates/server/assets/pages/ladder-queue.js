@@ -1,6 +1,6 @@
 // The ladder queue: /ladder/queue. Link a connect code, join or leave, see the match.
 (function () {
-  const { el, getJson, setNotice, fmtWhen, art, artCredit } = AB;
+  const { el, getJson, setNotice, fmtWhen, art, artCredit, stageName } = AB;
   const $ = (id) => document.getElementById(id);
   const dash = "–";
   const STATE = { idle: "Idle", queued: "Searching", waiting: "Waiting", matched: "Matched", cooldown: "Cooldown" };
@@ -95,6 +95,10 @@
     $("leave").hidden = s.state !== "queued" && s.state !== "waiting";
     const setLink = $("set-link");
     setLink.hidden = s.state !== "matched";
+    // The ladder's stage pick is made on the set page: the button says so when it is mine.
+    const myPick = s.state === "matched" && s.picker === "me";
+    setLink.textContent = myPick ? "Pick stage ▸" : "Set ▸";
+    setLink.classList.toggle("btn-accent", myPick);
     if (s.state === "matched") setLink.href = "/ladder/sets/" + encodeURIComponent(s.set_id);
     // Queued from this page but not broadcasting yet: not paired until the broadcast is seen.
     const bcast = s.state === "queued" && !!s.broadcast_wait;
@@ -110,7 +114,14 @@
       facts([]);
     } else if (s.state === "matched") {
       stats.append(stat("Set", "#" + s.set_id), stat("Score", s.wins[0] + dash + s.wins[1], "ld-acc"));
-      facts([["Opponent", s.opponent], ["Code", s.opponent_code], ["Best of", String(s.best_of)]], s.opponent_main);
+      const pairs = [["Opponent", s.opponent], ["Code", s.opponent_code], ["Best of", String(s.best_of)]];
+      // A ladder set's stage: the chosen one, or who is picking it.
+      if (s.stage_rule) {
+        const stage = s.chosen_stage !== null && s.chosen_stage !== undefined ? stageName(s.chosen_stage)
+          : s.picker === "me" ? "Your pick" : s.picker === "opponent" ? s.opponent : dash;
+        pairs.push(["Stage", stage]);
+      }
+      facts(pairs, s.opponent_main);
     } else if (s.state === "cooldown") facts([["Until", fmtWhen(s.until).rel]]);
     else facts([]);
   }

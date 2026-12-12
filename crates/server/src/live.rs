@@ -249,6 +249,25 @@ impl LiveSet {
         inner.generation
     }
 
+    /// Whether a game is being played now: there is one, its `end_game` has not come, and its
+    /// source fed it within [`STALE_AFTER`].
+    pub fn playing(&self) -> bool {
+        self.lock().game.as_ref().is_some_and(|g| !g.ended && g.touched.elapsed() < STALE_AFTER)
+    }
+
+    /// Seconds since the current game last had a message stored (or was claimed), if there is one.
+    pub fn quiet_secs(&self) -> Option<u64> {
+        self.lock().game.as_ref().map(|g| g.touched.elapsed().as_secs())
+    }
+
+    /// Test hook: the current game's source last fed it `by` earlier (a dropped source).
+    #[doc(hidden)]
+    pub fn age(&self, by: std::time::Duration) {
+        if let Some(g) = self.lock().game.as_mut() {
+            g.touched = g.touched.checked_sub(by).unwrap_or(g.touched);
+        }
+    }
+
     /// The source feeding the current game, if there is one.
     pub fn source(&self) -> Option<Source> {
         self.lock().game.as_ref().map(|g| g.source)
