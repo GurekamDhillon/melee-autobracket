@@ -3,6 +3,7 @@
 //! `docs/ladder.md` "Highlights"). A `highlights` row is a clip-worthy moment of a ladder game;
 //! its render is a `highlight` job of [`crate::clips`] (`clip_jobs.ref_id` = the highlight).
 //!
+//! - [`admin`]: the organiser's Highlights section (feature, rank, hide).
 //! - [`pick`]: the automatic picker.
 //! - [`player`]: "Clip this" for the set's two players.
 //! - [`routes`]: the files by share link and for the lists, and the JSON ([`clip_json`], [`list`]).
@@ -13,6 +14,7 @@
 //!   both players allow that use ([`Prefs`], one account setting per use, default On).
 //!   [`BASE_SQL`] and [`use_sql`] are the same rule in SQL, for lists.
 
+pub mod admin;
 pub mod pick;
 pub mod player;
 pub mod routes;

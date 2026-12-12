@@ -1498,6 +1498,12 @@ open" go to the ladder's Discord webhook when one is configured.
 | POST | `/v1/admin/moments/{id}/svg` | organiser key | the SVG (at most 2 MiB) | 200 `{id, svg_ready: true}`: stored as the art pack's `moments/<id>.svg` (`autobracket admin moments import <dir>`) | 400 not a usable silhouette, 404 no such moment, 409 `no_art_pack` |
 | GET | `/v1/events/{id}/signup` | anyone | none | 200 `{signed_in, entered, player, checkin ({opens_at, closes_at} or null), checked_in}` | |
 | POST | `/v1/events/{id}/checkin` | signed in | none | 204 (again: 204) | 409 `code`: `no_player`, `not_entered`, `no_checkin`, `not_open` |
+| GET | `/admin/api/highlights?before=` | organiser | none | 200 `{clips: [ClipJson + {id, state, reason, hidden_at, featured_at, feature_rank, blocked}], next}`: every highlight, hidden ones too, newest first, 50 a page; `state` the render job's, `blocked` the uses (`list`, `share`, `feature`, `twitch`) a player's setting turns off | 401, 403 |
+| POST | `/admin/api/highlights/{id}/feature` | organiser | none | 204: featured last (`feature_rank` N + 1); again: 204 | 404 `no_clip`, 409 `not_ready`, 409 `feature_off` (a player's Featured on site is Off) |
+| POST | `/admin/api/highlights/{id}/unfeature` | organiser | none | 204; the featured clips renumbered 1..N | 404 `no_clip` |
+| POST | `/admin/api/highlights/{id}/hide` | organiser | none | 204: gone from every use at once (files purged 30 days later) | 404 `no_clip` |
+| POST | `/admin/api/highlights/{id}/unhide` | organiser | none | 204 (a purged clip is queued to render again) | 404 `no_clip` |
+| POST | `/admin/api/highlights/{id}/rank` | organiser | `{rank}` | 204: the featured clips renumbered 1..N with this one at `rank` (clamped) | 400 `bad_rank`, 404 `no_clip`, 409 `not_featured` |
 
 ### 8.4 Home and badge
 

@@ -762,6 +762,49 @@
     return wrap;
   }
 
+  // ---- Highlights: every clip, featured ones ranked; feature, rank, hide ----------------
+
+  let highlightsBefore = null;
+
+  async function drawHighlights() {
+    const d = await load("/admin/api/highlights" + (highlightsBefore ? "?before=" + highlightsBefore : ""));
+    const wrap = el("div", "adm-stack");
+    const post = (c, what, data) => api("POST", "/admin/api/highlights/" + c.id + "/" + what, data === undefined ? {} : data);
+    const p = panel("Highlights", d.clips.length);
+    p.append(table(["Clip", "Players", "State", "Blocked", "Featured", ""], d.clips.map((c) => {
+      const v = el("video", "adm-clip");
+      v.muted = true;
+      v.preload = "metadata";
+      if (c.poster) v.poster = c.poster;
+      if (c.state === "ready" && !c.hidden_at) v.src = c.media;
+      v.addEventListener("pointerenter", () => { if (v.src) v.play().catch(() => {}); });
+      v.addEventListener("pointerleave", () => v.pause());
+      const link = el("a", "btn btn-sm", "#" + c.id + " ▸");
+      link.href = "/highlights/" + encodeURIComponent(c.share_id);
+      const state = cell(el("span", "ld-chip" + (c.state === "ready" ? " ok" : ""), c.state || dash));
+      if (c.hidden_at) state.append(el("span", "ld-chip ld-err", "Hidden"));
+      const blocked = cell(...(c.blocked.length ? c.blocked.map((u) => el("span", "ld-chip", u)) : [dash]));
+      const featured = c.feature_rank ? "#" + c.feature_rank : dash;
+      const acts = el("span", "adm-inline");
+      const go = (what, data) => async (e) => { if (await act(e.currentTarget, () => post(c, what, data))) refresh(); };
+      if (c.featured_at) {
+        acts.append(btn("Up", null, go("rank", { rank: c.feature_rank - 1 })), btn("Down", null, go("rank", { rank: c.feature_rank + 1 })),
+          btn("Unfeature", null, go("unfeature")));
+      } else {
+        acts.append(btn("Feature", null, go("feature")));
+      }
+      if (c.hidden_at) acts.append(btn("Unhide", null, go("unhide")));
+      else acts.append(armed("Hide", async (b) => { if (await act(b, () => post(c, "hide"))) refresh(); }));
+      return [cell(v, link), c.players.map((x) => x.name).join(" · "), state, blocked, featured, acts];
+    })));
+    const pager = el("div", "adm-acts");
+    if (highlightsBefore) pager.append(btn("Newest", null, () => { highlightsBefore = null; refresh(); }));
+    if (d.next) pager.append(btn("Older", null, () => { highlightsBefore = d.next; refresh(); }));
+    if (pager.children.length) p.append(pager);
+    wrap.append(p);
+    return wrap;
+  }
+
   // ---- tabs -------------------------------------------------------------------------------
 
   const TABS = [
@@ -770,6 +813,7 @@
     ["seasons", "Seasons", drawSeasons],
     ["reports", "Reports", drawReports],
     ["players", "Players", drawPlayers],
+    ["highlights", "Highlights", drawHighlights],
     ["ruleset", "Ruleset", drawRuleset],
     ["test", "Test data", drawTestData],
   ];

@@ -941,3 +941,109 @@ async fn only_the_embed_may_be_framed_by_x() {
     let ladder = csp(&get(&app, "/ladder").await);
     assert!(!ladder.contains("twitter.com") && !ladder.contains("media-src"), "{ladder}");
 }
+
+// --- Admin Highlights section (Task 10) ---
+
+async fn admin_post(app: &TestApp, path: &str, body: Value) -> (u16, String) {
+    let res = app.web(&TestWeb::admin("sub-admin")).post_json(path, &body).await;
+    code(res).await
+}
+
+async fn ids_by_rank(db: &SqlitePool) -> Vec<i64> {
+    sqlx::query_scalar("SELECT id FROM highlights WHERE featured_at IS NOT NULL ORDER BY feature_rank")
+        .fetch_all(db)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn admins_feature_rank_and_hide() {
+    let app = app().await;
+    let db = &app.state.db;
+    ready(&app).await;
+    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM highlights ORDER BY id").fetch_all(db).await.unwrap();
+    for id in &ids {
+        assert_eq!(admin_post(&app, &format!("/admin/api/highlights/{id}/feature"), json!({})).await.0, 204);
+    }
+    // Featuring again changes nothing.
+    assert_eq!(admin_post(&app, &format!("/admin/api/highlights/{}/feature", ids[0]), json!({})).await.0, 204);
+    let ranks: Vec<i64> = sqlx::query_scalar("SELECT feature_rank FROM highlights ORDER BY id").fetch_all(db).await.unwrap();
+    assert_eq!(ranks, [1, 2, 3]);
+    assert_eq!(admin_post(&app, &format!("/admin/api/highlights/{}/rank", ids[2]), json!({"rank": 1})).await.0, 204);
+    assert_eq!(ids_by_rank(db).await, [ids[2], ids[0], ids[1]]);
+    // Clamped past the end.
+    assert_eq!(admin_post(&app, &format!("/admin/api/highlights/{}/rank", ids[2]), json!({"rank": 99})).await.0, 204);
+    assert_eq!(ids_by_rank(db).await, [ids[0], ids[1], ids[2]]);
+    assert_eq!(admin_post(&app, &format!("/admin/api/highlights/{}/unfeature", ids[0]), json!({})).await.0, 204);
+    assert_eq!(ids_by_rank(db).await, [ids[1], ids[2]]);
+    let ranks: Vec<i64> = sqlx::query_scalar("SELECT feature_rank FROM highlights WHERE featured_at IS NOT NULL ORDER BY feature_rank")
+        .fetch_all(db)
+        .await
+        .unwrap();
+    assert_eq!(ranks, [1, 2], "renumbered");
+    assert_eq!(admin_post(&app, &format!("/admin/api/highlights/{}/rank", ids[0]), json!({"rank": 1})).await, (409, "not_featured".into()));
+    // Hide: off the public list, still in the admin list with hidden_at.
+    let share: String = sqlx::query_scalar("SELECT share_id FROM highlights WHERE id = ?").bind(ids[1]).fetch_one(db).await.unwrap();
+    assert_eq!(admin_post(&app, &format!("/admin/api/highlights/{}/hide", ids[1]), json!({})).await.0, 204);
+    assert!(!listed(&app, "").await.contains(&share));
+    let res = app.web(&TestWeb::admin("sub-admin")).get("/admin/api/highlights").await;
+    assert_eq!(res.status(), 200);
+    let v: Value = res.json().await.unwrap();
+    let row = v["clips"].as_array().unwrap().iter().find(|c| c["id"] == ids[1]).unwrap().clone();
+    assert!(row["hidden_at"].is_i64(), "{row}");
+    assert_eq!(row["state"], "ready");
+    assert_eq!(row["blocked"], json!([]));
+    assert_eq!(v["clips"][0]["id"], ids[2], "newest first");
+    assert_eq!(admin_post(&app, &format!("/admin/api/highlights/{}/unhide", ids[1]), json!({})).await.0, 204);
+    assert!(listed(&app, "").await.contains(&share));
+    let actions: Vec<String> = sqlx::query_scalar("SELECT action FROM audit_log WHERE action LIKE 'highlight.%' ORDER BY rowid")
+        .fetch_all(db)
+        .await
+        .unwrap();
+    assert_eq!(
+        actions,
+        ["highlight.feature", "highlight.feature", "highlight.feature", "highlight.feature", "highlight.rank", "highlight.rank",
+         "highlight.unfeature", "highlight.hide", "highlight.unhide"]
+    );
+    assert_eq!(admin_post(&app, "/admin/api/highlights/999/hide", json!({})).await, (404, "no_clip".into()));
+}
+
+#[tokio::test]
+async fn feature_is_refused_when_a_player_said_no() {
+    let app = app().await;
+    let db = &app.state.db;
+    let (w, id, s) = ready(&app).await;
+    assert_eq!(admin_post(&app, &format!("/admin/api/highlights/{id}/feature"), json!({})).await.0, 204);
+    let mut conn = db.acquire().await.unwrap();
+    let c = highlights::load(&mut conn, &s).await.unwrap().unwrap();
+    assert!(highlights::may(&c, highlights::Use::Feature, None));
+    sqlx::query("UPDATE accounts SET hl_feature = 0 WHERE id = ?").bind(w.b).execute(db).await.unwrap();
+    let c = highlights::load(&mut conn, &s).await.unwrap().unwrap();
+    assert!(!highlights::may(&c, highlights::Use::Feature, None), "dropped without the row changing");
+    let featured: Option<i64> = sqlx::query_scalar("SELECT featured_at FROM highlights WHERE id = ?").bind(id).fetch_one(db).await.unwrap();
+    assert!(featured.is_some());
+    let other: i64 = sqlx::query_scalar("SELECT id FROM highlights WHERE id <> ? LIMIT 1").bind(id).fetch_one(db).await.unwrap();
+    assert_eq!(admin_post(&app, &format!("/admin/api/highlights/{other}/feature"), json!({})).await, (409, "feature_off".into()));
+    let v: Value = app.web(&TestWeb::admin("sub-admin")).get("/admin/api/highlights").await.json().await.unwrap();
+    assert_eq!(v["clips"][0]["blocked"], json!(["feature"]));
+    // A clip whose render is not ready.
+    sqlx::query("UPDATE accounts SET hl_feature = 1 WHERE id = ?").bind(w.b).execute(db).await.unwrap();
+    sqlx::query("UPDATE clip_jobs SET state = 'queued' WHERE job_kind = 'highlight' AND ref_id = ?").bind(other).execute(db).await.unwrap();
+    assert_eq!(admin_post(&app, &format!("/admin/api/highlights/{other}/feature"), json!({})).await, (409, "not_ready".into()));
+}
+
+#[tokio::test]
+async fn admin_highlight_routes_need_an_admin() {
+    let app = app().await;
+    let (_, id, _) = ready(&app).await;
+    let player = app.web(&TestWeb::player("a"));
+    assert_eq!(player.get("/admin/api/highlights").await.status(), 403);
+    for what in ["feature", "unfeature", "hide", "unhide"] {
+        assert_eq!(player.post_json(&format!("/admin/api/highlights/{id}/{what}"), &json!({})).await.status(), 403, "{what}");
+    }
+    assert_eq!(player.post_json(&format!("/admin/api/highlights/{id}/rank"), &json!({"rank": 1})).await.status(), 403);
+    let anon = reqwest::Client::new().get(format!("{}/admin/api/highlights", app.url)).send().await.unwrap();
+    assert_eq!(anon.status(), 401);
+    let hidden: Option<i64> = sqlx::query_scalar("SELECT hidden_at FROM highlights WHERE id = ?").bind(id).fetch_one(&app.state.db).await.unwrap();
+    assert!(hidden.is_none());
+}

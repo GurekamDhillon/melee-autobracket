@@ -65,3 +65,6 @@
   .adm-panel { padding: var(--sp-3); }
   .adm-table td, .adm-table th { padding: var(--sp-2); }
 }
+
+/* Highlights: a small preview beside the clip's link */
+.adm-clip { display: block; width: 160px; aspect-ratio: 16 / 9; object-fit: cover; margin-bottom: 6px; background: var(--color-surface-sunk); border-radius: var(--radius-md); }

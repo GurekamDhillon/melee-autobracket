@@ -55,6 +55,7 @@ pub fn router() -> Router<AppState> {
         .route("/admin/api/test-data", get(test_data))
         .route("/admin/api/test-data/seed", post(seed_test_data))
         .route("/admin/api/test-data/remove", post(remove_test_data))
+        .merge(crate::highlights::admin::router())
 }
 
 /// `GET /admin`: the organiser page; 404 on a server without sign-in.
@@ -62,7 +63,8 @@ async fn page(State(state): State<AppState>) -> Result<Response, ApiError> {
     if state.cfg.identity.is_none() {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "no such route"));
     }
-    Ok(crate::routes::view::page("admin"))
+    // The Highlights section previews clips.
+    Ok(crate::routes::view::media_page("admin", ""))
 }
 
 fn bad(msg: impl Into<String>) -> ApiError {
