@@ -1072,11 +1072,13 @@ mod tests {
     fn new_pages_serve_with_csp() {
         for name in ["account", "admin", "privacy", "terms"] {
             let page = PAGES.get(name).unwrap_or_else(|| panic!("no page {name}"));
-            assert!(
-                page.csp.contains("img-src data: https://cdn.discordapp.com;"),
-                "{name}: {}",
-                page.csp
-            );
+            // The admin page plays highlight clips, so its posters load from this server too.
+            let want = if super::MEDIA_PAGES.contains(&name) {
+                "img-src data: 'self' https://cdn.discordapp.com;"
+            } else {
+                "img-src data: https://cdn.discordapp.com;"
+            };
+            assert!(page.csp.contains(want), "{name}: {}", page.csp);
             assert_eq!(page.csp.matches("img-src").count(), 1, "{name}");
         }
         let res = page_with_img_src("account", "blob:");
