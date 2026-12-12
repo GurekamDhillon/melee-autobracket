@@ -189,4 +189,22 @@ What changes in the worker:
 
 **Twitch loop gate.** The box shows the loop on the Idle scene, so while `set` is null. A new browser source on Idle is a box change, which needs the owner's OK in that session.
 
-**Privacy (owner, Dec 11).** The existing "public recaps off" setting (`recap_visible`) also governs highlights, everywhere: the Highlights page, share pages and `.mp4` links, the Twitch loop, and featured spots. A clip that involves a player with it off is visible only to the set's two players. Turning it off later pulls that player's existing clips at once, so already-shared links return 404. Turning it back on restores them, provided the files still exist.
+**Privacy (owner, Dec 11): separate settings, not one switch.**
+
+The owner's instruction: players may accept one use and refuse another, so each use of a player's games gets its own setting on the account page. Each is a label plus On or Off, default On. That matches today's `recaps_public` default.
+
+| Setting (label) | Column | When Off |
+|---|---|---|
+| Public recaps | `recaps_public` (existing) | The recap page is visible only to the set's two players. It no longer gates highlights. |
+| Highlights page | `hl_list` | Clips involving the player are left off `/highlights` and the player pages. |
+| Share links | `hl_share` | A clip's share page and `.mp4` return 404, except to the set's two players. |
+| Featured on site | `hl_feature` | Admins can't feature their clips; existing features drop out. |
+| On Twitch | `hl_twitch` | Their clips never play in the channel's idle loop. |
+| Clips by opponents | `hl_opp_clip` | The opponent's "clip this" can't pick a moment from their games. Automatic clips and their own clips are unaffected. |
+| Live on stream | `live_onair` | Their ladder sets are never put on air on Twitch or melee.rs/stream: the director skips them, and the admin "Put on stream" is refused. |
+
+Rules:
+- A clip involves both players. A use is allowed only if **both** players allow it.
+- Turning a setting Off applies at once, everywhere that setting covers. Shared links stop working if `hl_share` goes Off. Turning it back On restores, provided the files still exist.
+- The renderer still renders clips with uses switched off, so turning a setting On later has something to show. Exception: nothing renders if every use is Off for either player.
+- The labels in the table are labels (site copy rule). Any explanatory sentence under them needs the owner's OK.
