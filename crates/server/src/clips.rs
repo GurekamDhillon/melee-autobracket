@@ -641,9 +641,11 @@ macro_rules! nothing_renders {
 /// `POST /v1/clips/claim {"engine", "slots", "caps"}` (clip worker) → `{"jobs": [...]}`. A worker
 /// with every one of [`HIGHLIGHT_NEEDS`] gets card and highlight jobs as `{"job", "job_kind",
 /// "moment" (a card's moment, else null), "game_id", "port", "from", "to", "kind", "replay"
-/// (`/v1/clips/jobs/{job}/replay`), "lease_secs", "heartbeat_secs"}`; any other worker gets card
-/// jobs only, as `{"moment", "game_id", "port", "from", "to", "kind", "replay"
-/// (`/v1/clips/{moment}/replay`), "lease_secs", "heartbeat_secs"}`. The advert is stored first (a
+/// (`/v1/clips/jobs/{job}/replay`), "skins", "lease_secs", "heartbeat_secs"}`; any other worker gets
+/// card jobs only, as `{"moment", "game_id", "port", "from", "to", "kind", "replay"
+/// (`/v1/clips/{moment}/replay`), "skins", "lease_secs", "heartbeat_secs"}`. `skins` is the game's
+/// skin render map (`skins::routes::map_json`, verified reports only; `ports` is empty when every
+/// port is retail). The advert is stored first (a
 /// claim is a heartbeat, `slots: 0` too).
 /// Hands out at most `slots` minus the leases this key holds, none to a worker lacking any of
 /// [`MOMENT_NEEDS`]. A job is one that is `queued` with its window, `rendering` with a lease
@@ -746,6 +748,12 @@ pub async fn claim_route(
         }
         let port = if side == 0 { port_a } else { port_b };
         let card = kind == JobKind::Card.as_str();
+        // Which skin each port of the game shows (the render map, `crate::skins`): approved skins of
+        // players who show them, proven to be their port's. A port that stays retail is not listed,
+        // and a worker that does not know the key ignores it.
+        let skins = crate::skins::routes::map_json(
+            &crate::skins::rules::for_game_id(&mut tx, game).await?.unwrap_or_default(),
+        );
         jobs.push(if new {
             json!({
                 "job": job,
@@ -757,6 +765,7 @@ pub async fn claim_route(
                 "to": to,
                 "kind": KIND_MOMENT,
                 "replay": format!("/v1/clips/jobs/{job}/replay"),
+                "skins": skins,
                 "lease_secs": LEASE_SECS,
                 "heartbeat_secs": HEARTBEAT_SECS,
             })
@@ -769,6 +778,7 @@ pub async fn claim_route(
                 "to": to,
                 "kind": KIND_MOMENT,
                 "replay": format!("/v1/clips/{ref_id}/replay"),
+                "skins": skins,
                 "lease_secs": LEASE_SECS,
                 "heartbeat_secs": HEARTBEAT_SECS,
             })

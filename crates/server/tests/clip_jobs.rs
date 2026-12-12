@@ -382,3 +382,70 @@ async fn a_full_size_1080p_highlight_uploads() {
     let v: Value = res.json().await.unwrap();
     assert_eq!(v["state"], "ready");
 }
+
+/// Which skin the claimed job's game shows on each port: the render map of `crate::skins`, built from
+/// verified reports of approved skins whose player shows them; a retail port is not listed.
+#[tokio::test]
+async fn claim_includes_skin_map_for_approved_public_only() {
+    let app = app().await;
+    let w = world(&app).await;
+    let key = worker_key(&app, "box").await;
+    let db = &app.state.db;
+    let (_m, job) = card(&app, &w, 5).await;
+    let sha = "c".repeat(64);
+    let skin: i64 = sqlx::query_scalar(
+        "INSERT INTO skins (skin_key, sha256, nucleus_mod, nucleus_file, character, colour, title, author, page_url,
+             state, created_at, updated_at)
+         VALUES (?, ?, 12816, 7271, 0, 0, 'Jessie', 'au', 'https://ssbmnucleus.net/post/1', 'approved', 1, 1) RETURNING id",
+    )
+    .bind(&sha)
+    .bind(&sha)
+    .fetch_one(db)
+    .await
+    .unwrap();
+    // Account a reported port 1 for this game, linked to it and proven.
+    sqlx::query(
+        "INSERT INTO skin_reports (account_id, set_id, game_no, game_key, port, skin_id, game_id, verified, created_at)
+         SELECT ?, set_id, 1, game_key, 1, ?, id, 1, 1 FROM ladder_games WHERE id = ?",
+    )
+    .bind(w.a)
+    .bind(skin)
+    .bind(w.game)
+    .execute(db)
+    .await
+    .unwrap();
+    let skins_of = |jobs: Vec<Value>| jobs[0]["skins"].clone();
+    let free = || async {
+        sqlx::query("UPDATE clip_jobs SET state = 'queued', claimed_by = NULL, claimed_at = NULL")
+            .execute(db)
+            .await
+            .unwrap();
+    };
+    let caps = ["gpu", "nvenc", "highlight"];
+    // Setting Off (the default): nothing to show.
+    let jobs = claim(&app, &key, 1, &caps).await;
+    assert_eq!(jobs[0]["job"], job);
+    assert_eq!(skins_of(jobs), json!({"v": 1, "ports": []}));
+    // On: the skin, with the partner fields beside each other.
+    sqlx::query("UPDATE accounts SET skin_public = 1 WHERE id = ?").bind(w.a).execute(db).await.unwrap();
+    free().await;
+    let s = skins_of(claim(&app, &key, 1, &caps).await);
+    assert_eq!(
+        s,
+        json!({"v": 1, "ports": [{"port": 1, "character": 0, "colour": 0, "nucleus_mod": 12816, "nucleus_file": 7271,
+                                  "sha256": sha, "partner_file": null, "partner_sha256": null, "why": "player"}]})
+    );
+    // The old-shape worker gets it too.
+    free().await;
+    let old = claim(&app, &key, 1, &OLD_CAPS).await;
+    assert_eq!(old[0]["skins"], s);
+    // Rejected after the fact: gone at the next claim.
+    sqlx::query("UPDATE skins SET state = 'rejected'").execute(db).await.unwrap();
+    free().await;
+    assert_eq!(skins_of(claim(&app, &key, 1, &caps).await), json!({"v": 1, "ports": []}));
+    // Approved again, but the report is not proven: not used.
+    sqlx::query("UPDATE skins SET state = 'approved'").execute(db).await.unwrap();
+    sqlx::query("UPDATE skin_reports SET verified = 0").execute(db).await.unwrap();
+    free().await;
+    assert_eq!(skins_of(claim(&app, &key, 1, &caps).await), json!({"v": 1, "ports": []}));
+}
