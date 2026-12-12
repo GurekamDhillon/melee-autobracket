@@ -28,6 +28,7 @@ pub mod channel;
 pub mod clips;
 pub mod config;
 pub mod db;
+pub mod highlights;
 pub mod identity;
 pub mod judge;
 pub mod jwks;

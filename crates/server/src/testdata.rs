@@ -68,12 +68,24 @@ pub async fn is_test_event(conn: &mut SqliteConnection, id: i64) -> Result<bool,
     Ok(n > 0)
 }
 
+/// The SQL test of a ladder set (alias `s`) being test data: made by the seed, or between test
+/// accounts. A macro, so other modules can `concat!` it into constant SQL.
+macro_rules! test_set_sql {
+    () => {
+        "(s.id IN (SELECT id FROM test_data WHERE kind = 'ladder_set')
+          OR s.a IN (SELECT id FROM test_data WHERE kind = 'account')
+          OR s.b IN (SELECT id FROM test_data WHERE kind = 'account'))"
+    };
+}
+pub(crate) use test_set_sql;
+
+/// [`test_set_sql!`] as a constant.
+pub(crate) const TEST_SET_SQL: &str = test_set_sql!();
+
 /// Whether ladder set `id` is test data (made by the seed, or between test accounts).
 pub async fn is_test_ladder_set(conn: &mut SqliteConnection, id: i64) -> Result<bool, sqlx::Error> {
     let n: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT COUNT(*) FROM ladder_sets s WHERE s.id = ?1 AND (
-             s.id IN (SELECT id FROM test_data WHERE kind = 'ladder_set')
-             OR s.a IN ({TEST_ACCOUNTS}) OR s.b IN ({TEST_ACCOUNTS}))"
+        "SELECT COUNT(*) FROM ladder_sets s WHERE s.id = ?1 AND {TEST_SET_SQL}"
     )))
     .bind(id)
     .fetch_one(conn)
@@ -550,4 +562,15 @@ pub async fn unmark(conn: &mut SqliteConnection, kind: &str, id: i64) -> Result<
         .execute(conn)
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_test_set_sql_uses_the_test_accounts() {
+        assert_eq!(TEST_SET_SQL.matches(TEST_ACCOUNTS).count(), 2, "{TEST_SET_SQL}");
+        assert!(TEST_SET_SQL.contains("kind = 'ladder_set'"));
+    }
 }
