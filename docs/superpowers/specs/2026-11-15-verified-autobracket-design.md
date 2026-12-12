@@ -10,19 +10,14 @@ advances it from verified match results. A tournament organizer drops one binary
 SQLite file on a cheap VPS, points a Melee client at it, and runs nightly brackets without a
 human updating a bracket by hand.
 
-The existing commercial option, Jungle Melee (junglemelee.com), runs nightly automated
-brackets with deep per-player statistics and auto-rendered per-set VODs. Its bracket advances
-from `.slp` replay files it is handed. It is closed, centrally hosted, and a player cannot run
-their own instance.
+This project builds on `GurekamDhillon/melee`: a native Rust port of Melee that re-simulates a
+`.slp` deterministically, headless, with no GPU, at roughly 40-55x realtime. That makes
+server-side verification of a match result cheap. A ~7 minute set re-simulates in about ten
+seconds on one CPU core.
 
-The thing this project has that Jungle does not is `GurekamDhillon/melee`: a native Rust port
-of Melee that re-simulates a `.slp` deterministically, headless, with no GPU, at roughly 40-55x
-realtime. That makes server-side verification of a match result cheap. A ~7 minute set
-re-simulates in about ten seconds on one CPU core.
-
-So the pitch is not "open-source Jungle". It is **a bracket that cannot be lied to**: results
-are proven by re-simulation, not reported. That is also the honest argument for self-hosting --
-an organizer running their own instance gets result integrity, not just control.
+So the project is **a bracket that cannot be lied to**: results are proven by re-simulation,
+not reported. That is also the argument for self-hosting -- an organizer running their own
+instance gets result integrity, not just control.
 
 A second, deliberate benefit: replays that fail to re-simulate exactly are not discarded. They
 are quarantined with their divergence point and engine version, forming a conformance corpus
@@ -47,8 +42,7 @@ that feeds back into fixing the port's playback.
 ## Non-goals (v1)
 
 - Rendering video. Auto-VOD and auto-streaming need a GPU and a video encoder; the engine has
-  only PNG frame dumps and no ffmpeg path. Deliberately out of scope, and not the project's
-  differentiator -- Jungle already does it well.
+  only PNG frame dumps and no ffmpeg path. Deliberately out of scope.
 - Deep statistics (L-cancel %, openings per kill, neutral win rate, stage control). There is
   no stats layer in the engine today. v1 records only what a bracket needs: winner, per-game
   stocks, characters, stage, duration.

@@ -11,7 +11,7 @@ The ladder and bracket site (melee.rs) delivers data as stats tables, as Melee s
 
 The current site uses the Envoy palette (coral, sunny yellow, violet, lilac). That playful look is what reads as cheesy, and it goes.
 
-Our edge is what our engine can measure: win% over a game, the moment that decided a set, and clips rendered from replays without Dolphin. The redesign puts that at the centre through **recaps**: short sequences of full-screen cards, built to be screenshotted and shared. Every recap also has a **Table** view for anyone who just wants the numbers.
+The site is built around what our engine can measure: win% over a game, the moment that decided a set, and clips rendered from replays without Dolphin. The redesign puts that at the centre through **recaps**: short sequences of full-screen cards, built to be screenshotted and shared. Every recap also has a **Table** view for anyone who just wants the numbers.
 
 Success: a player finishes a set and the first thing they see is who won and how their rating moved, in a card worth sharing. Every page still feels like the same calm, credible site.
 
