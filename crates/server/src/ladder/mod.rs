@@ -27,6 +27,7 @@ pub mod bracket;
 pub mod config;
 pub mod finish;
 pub mod ingest;
+pub mod live_push;
 pub mod members;
 pub mod notify;
 pub mod posts;
