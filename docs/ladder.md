@@ -995,6 +995,15 @@ A highlight is a moment of a counted ladder game worth a short clip: `auto_swing
 on the row: it is its `highlight` job's (`clip_jobs.ref_id` = the highlight id). Deleting a
 highlight deletes its job (trigger `highlights_gone`); deleting its set or game deletes it.
 
+### Privacy
+
+One account setting per use (`/account`, `docs/api.md` 8.2), all On by default: Public recaps
+(`recaps_public`), Highlights page (`hl_list`), Share links (`hl_share`), Featured on site
+(`hl_feature`), On Twitch (`hl_twitch`), Clips by opponents (`hl_opp_clip`), Live on stream
+(`live_onair`). A highlight shows both players, so a use is allowed only while both players
+allow it. Turning one Off applies at the next request. `recaps_public` does not gate highlights.
+`live_onair` is stored but not enforced yet, and its switch is not on the page until it is.
+
 ### The automatic picker
 
 `highlights::pick::pick_sets` runs on the highlights loop (`highlights::start`, every 30 s, on

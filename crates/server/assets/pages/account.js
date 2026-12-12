@@ -7,8 +7,10 @@
   const $ = (id) => document.getElementById(id);
   const dash = "–";
   const main = $("main");
-  const sw = $("ac-recaps");
-  const state = $("ac-recaps-state");
+  // One switch per setting, each with its key in /account/api/settings (`data-key`) and its own
+  // saved/error mark (`aria-describedby`).
+  const switches = Array.from(document.querySelectorAll(".ac-switch[data-key]"));
+  const stateOf = (sw) => $(sw.getAttribute("aria-describedby"));
   const SVG = "http://www.w3.org/2000/svg";
 
   // A check mark drawn in place of a word: the change is stored.
@@ -59,7 +61,7 @@
   function failed(e) {
     main.dataset.state = "error";
     $("ac-name").textContent = dash;
-    state.replaceChildren(el("span", "ld-chip ld-err", "Error " + (e && e.status ? e.status : dash)));
+    if (switches.length) stateOf(switches[0]).replaceChildren(el("span", "ld-chip ld-err", "Error " + (e && e.status ? e.status : dash)));
     done();
   }
 
@@ -89,25 +91,24 @@
     }).catch(() => {});
   }
 
-  function setSwitch(on) {
+  function setSwitch(sw, on) {
     sw.setAttribute("aria-checked", on ? "true" : "false");
   }
 
-  let saving = false;
-  let shown = 0;
-  async function toggle() {
-    if (saving || sw.disabled) return;
+  async function toggle(sw) {
+    if (sw.dataset.saving || sw.disabled) return;
+    const state = stateOf(sw);
     const want = sw.getAttribute("aria-checked") !== "true";
-    saving = true;
-    setSwitch(want);
+    sw.dataset.saving = "1";
+    setSwitch(sw, want);
     sw.setAttribute("aria-busy", "true");
     state.replaceChildren();
-    const mine = ++shown;
+    const mine = (sw.shown = (sw.shown || 0) + 1);
     try {
       const res = await fetch("/account/api/settings", {
         method: "POST",
         headers: { "content-type": "application/json", "x-ab-csrf": "1", accept: "application/json" },
-        body: JSON.stringify({ recaps_public: want }),
+        body: JSON.stringify({ [sw.dataset.key]: want }),
       });
       if (res.status === 401) return signedOut();
       if (!res.ok) {
@@ -117,25 +118,27 @@
       }
       state.replaceChildren(tick());
       state.dataset.kind = "ok";
-      setTimeout(() => { if (mine === shown) { state.replaceChildren(); delete state.dataset.kind; } }, 2400);
+      setTimeout(() => { if (mine === sw.shown) { state.replaceChildren(); delete state.dataset.kind; } }, 2400);
     } catch (e) {
-      setSwitch(!want);
+      setSwitch(sw, !want);
       state.dataset.kind = "err";
       state.replaceChildren(el("span", "ld-chip ld-err", "Error " + (e.status || dash)));
     } finally {
-      saving = false;
+      delete sw.dataset.saving;
       sw.removeAttribute("aria-busy");
     }
   }
-  sw.addEventListener("click", toggle);
+  for (const sw of switches) sw.addEventListener("click", () => toggle(sw));
 
   const settings = getJson("/account/api/settings");
   const me = getJson("/ladder/api/me").catch(() => null);
   Promise.all([settings, me]).then(([s, m]) => {
     if (m && typeof m.account_id === "number") identity(m);
     else $("ac-name").textContent = dash;
-    setSwitch(!!s.recaps_public);
-    sw.disabled = false;
+    for (const sw of switches) {
+      setSwitch(sw, !!s[sw.dataset.key]);
+      sw.disabled = false;
+    }
     done();
   }).catch((e) => (e && e.status === 401 ? signedOut() : failed(e)));
 })();

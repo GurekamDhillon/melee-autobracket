@@ -6,8 +6,8 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use axum::routing::get;
 use axum::{Json, Router};
-use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Map, Value};
+use sqlx::Row;
 
 use crate::identity::WebUser;
 use crate::routes::ApiError;
@@ -28,30 +28,57 @@ async fn page(State(state): State<AppState>) -> Result<Response, ApiError> {
     Ok(crate::routes::view::page("account"))
 }
 
-/// `recaps_public`: whether the account's set recaps are public (the default). Off hides them
-/// from everyone but the two players of each set.
+/// The account's settings, one per use of the player's games (never one master switch), all On
+/// by default. The API's keys are the `accounts` column names:
+/// - `recaps_public`: the account's set recaps are public. Off hides them from everyone but the
+///   two players of each set.
+/// - `hl_list`, `hl_share`, `hl_feature`, `hl_twitch`: highlights of the account's games on the
+///   Highlights page, by share link, featured on the site, on the Twitch idle loop. A clip shows
+///   both players, so a use needs both players' setting ([`crate::highlights::visible`]).
+/// - `hl_opp_clip`: the opponent may clip a moment of a game against this account.
+/// - `live_onair`: the account's sets may go on the stream.
+pub const SETTINGS: [&str; 7] =
+    ["recaps_public", "hl_list", "hl_share", "hl_feature", "hl_twitch", "hl_opp_clip", "live_onair"];
+
+/// `GET /account/api/settings` → every [`SETTINGS`] key as a boolean.
 async fn settings(State(state): State<AppState>, user: WebUser) -> Result<Json<Value>, ApiError> {
-    let on: i64 = sqlx::query_scalar("SELECT recaps_public FROM accounts WHERE id = ?")
-        .bind(user.account_id)
-        .fetch_one(&state.db)
-        .await?;
-    Ok(Json(json!({"recaps_public": on != 0})))
+    let sql = format!("SELECT {} FROM accounts WHERE id = ?", SETTINGS.join(", "));
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(user.account_id).fetch_one(&state.db).await?;
+    let mut out = Map::new();
+    for (i, key) in SETTINGS.iter().enumerate() {
+        let on: i64 = row.try_get(i)?;
+        out.insert((*key).to_owned(), Value::Bool(on != 0));
+    }
+    Ok(Json(Value::Object(out)))
 }
 
-#[derive(Deserialize)]
-struct SettingsReq {
-    recaps_public: bool,
-}
-
+/// `POST /account/api/settings`: any of the [`SETTINGS`] keys, each a boolean, saved in one
+/// statement; a key not given keeps its value. 204. An unknown key, a value that is not a
+/// boolean, or no key at all: 400.
 async fn set_settings(
     State(state): State<AppState>,
     user: WebUser,
-    Json(req): Json<SettingsReq>,
+    body: Result<Json<Map<String, Value>>, axum::extract::rejection::JsonRejection>,
 ) -> Result<StatusCode, ApiError> {
-    sqlx::query("UPDATE accounts SET recaps_public = ? WHERE id = ?")
-        .bind(req.recaps_public as i64)
-        .bind(user.account_id)
-        .execute(&state.db)
-        .await?;
+    let bad = |msg: &str| ApiError::coded(StatusCode::BAD_REQUEST, "bad_settings", msg);
+    let Ok(Json(req)) = body else {
+        return Err(bad("malformed settings"));
+    };
+    if req.is_empty() {
+        return Err(bad("no setting given"));
+    }
+    let mut given: [Option<bool>; SETTINGS.len()] = [None; SETTINGS.len()];
+    for (key, value) in &req {
+        let i = SETTINGS.iter().position(|k| k == key).ok_or_else(|| bad("unknown setting"))?;
+        given[i] = Some(value.as_bool().ok_or_else(|| bad("a setting is true or false"))?);
+    }
+    // One statement; a setting not given keeps its value. Column names come from SETTINGS.
+    let sets: Vec<String> = SETTINGS.iter().map(|k| format!("{k} = COALESCE(?, {k})")).collect();
+    let sql = format!("UPDATE accounts SET {} WHERE id = ?", sets.join(", "));
+    let mut q = sqlx::query(sqlx::AssertSqlSafe(sql));
+    for g in given {
+        q = q.bind(g.map(i64::from));
+    }
+    q.bind(user.account_id).execute(&state.db).await?;
     Ok(StatusCode::NO_CONTENT)
 }

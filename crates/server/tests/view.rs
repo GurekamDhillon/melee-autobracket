@@ -849,7 +849,20 @@ async fn account_page_has_the_recap_switch() {
     assert!(switch.contains(r#"id="ac-recaps""#), "{switch}");
     assert!(switch.contains(r#"aria-checked="false""#), "{switch}");
     assert!(switch.contains(r#"aria-labelledby="ac-recaps-label""#), "{switch}");
-    assert!(page.contains(r#"<span class="ac-row-label" id="ac-recaps-label">Show my set recaps publicly</span>"#));
+    assert!(page.contains(r#"<span class="ac-row-label" id="ac-recaps-label">Public recaps</span>"#));
+    // One switch per setting (the Dec 11 table), each saving its own key.
+    for (key, label) in [
+        ("recaps_public", "Public recaps"),
+        ("hl_list", "Highlights page"),
+        ("hl_share", "Share links"),
+        ("hl_feature", "Featured on site"),
+        ("hl_twitch", "On Twitch"),
+        ("hl_opp_clip", "Clips by opponents"),
+    ] {
+        let b = page.split("<button").find(|b| b.contains(&format!(r#"data-key="{key}""#))).expect(key);
+        let named = b.split("aria-labelledby=\"").nth(1).unwrap().split('"').next().unwrap();
+        assert!(page.contains(&format!(r#"id="{named}">{label}</span>"#)), "{key}: {label}");
+    }
     assert!(page.contains(".ac-switch[aria-checked=\"true\"]"), "the page's own styles");
     assert!(page.contains(r#"href="/oauth2/sign_in?rd=/account/""#), "Sign in comes back here");
     assert!(page.contains(r#"href="/oauth2/sign_out?rd=/""#));

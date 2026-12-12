@@ -26,6 +26,10 @@ pub const LABELS: &[&str] = &[
     "Out of shield",
     // the account page's recap toggle (owner OK 2026-12-05)
     "Show my set recaps publicly",
+    // account privacy settings (owner, Dec 11 spec table)
+    "Featured on site",
+    "Clips by opponents",
+    "Live on stream",
     // the player page's trading card (labels; owner OK 2026-12-05)
     "Card",
     "Flip",

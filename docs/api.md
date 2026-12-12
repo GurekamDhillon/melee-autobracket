@@ -1426,6 +1426,23 @@ This continues the route table of [section 4](#4-routes).
 
 | Method | Path | Who | Request body | Success | Other statuses |
 |---|---|---|---|---|---|
+| GET | `/account` | public (404 without `[identity]`) | none | the settings page | 404 |
+| GET | `/account/api/settings` | signed in | none | 200 `{"recaps_public", "hl_list", "hl_share", "hl_feature", "hl_twitch", "hl_opp_clip", "live_onair"}`, all booleans | 401 |
+| POST | `/account/api/settings` | signed in + CSRF | any subset of those keys, each a boolean | 204; the keys not given keep their values | 400 `bad_settings` (no key, an unknown key, a value not a boolean); 401; 403 without CSRF |
+
+One setting per use of a player's games, never one master switch, all On by default:
+
+| Key | Label | Use |
+|---|---|---|
+| `recaps_public` | Public recaps | set recaps public (Off: only the set's two players) |
+| `hl_list` | Highlights page | highlights on `/highlights` and the player pages |
+| `hl_share` | Share links | highlights by share link (`/clips/...`, `/highlights/{share_id}`) |
+| `hl_feature` | Featured on site | highlights featured by an admin around the site |
+| `hl_twitch` | On Twitch | highlights in the Twitch idle loop |
+| `hl_opp_clip` | Clips by opponents | the opponent may clip a moment of a game against this account |
+| `live_onair` | Live on stream | the account's sets may go on the stream (not enforced yet) |
+
+A highlight shows both players, so its use needs both players' setting.
 
 ### 8.3 Admin web
 
