@@ -704,7 +704,8 @@ async fn claims_respect_slots_caps_and_order() {
     let g2: i64 = sqlx::query_scalar("SELECT game_id FROM card_moments WHERE id = ?").bind(m2).fetch_one(db).await.unwrap();
     assert_eq!(v["jobs"], json!([{
         "moment": m2, "game_id": g2, "port": 1, "from": 0, "to": 100, "kind": "moment",
-        "replay": format!("/v1/clips/{m2}/replay"), "lease_secs": 120, "heartbeat_secs": 30,
+        "replay": format!("/v1/clips/{m2}/replay"), "skins": {"v": 1, "ports": []},
+        "lease_secs": 120, "heartbeat_secs": 30,
     }]));
     let row: (String, Option<i64>, Option<String>) =
         sqlx::query_as("SELECT state, claimed_by, engine FROM clip_jobs WHERE job_kind = 'card' AND ref_id = ?")
