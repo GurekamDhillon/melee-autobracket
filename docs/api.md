@@ -1683,7 +1683,7 @@ over 64 MiB is refused with 413 by the body limit before any check). The mp4
 check is an `ftyp` box at offset 4 that fits the body. A good upload becomes `ready`
 (`duplicate: false`), is stored as `<replay_dir>/ladder-clips/<job>-<sha[..12]>.mp4`, and any
 older clip file of the job is deleted. Jobs are rows of `clip_jobs` (`job_kind` `card` with
-`ref_id` the moment, or `highlight`); the card jobs migrated from `card_clips` (migration 0034)
+`ref_id` the moment, or `highlight`); the card jobs migrated from `card_clips` (migration 0042)
 kept `id = moment id`, so their files kept their names.
 
 **Fail.** `not_exact` → `none`/`not_exact`, retried once per new engine build; `paused` →

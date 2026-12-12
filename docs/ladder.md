@@ -798,7 +798,7 @@ Spec: `docs/superpowers/specs/2026-12-07-card-inspect-page-design.md` (its last 
 made after the builder check", wins over the rest). Code: `crates/server/src/card_view.rs` (the
 page and its JSON), `crates/server/src/clips.rs` (clip jobs, the worker API, serving),
 `crates/server/assets/pages/card.{html,js,css}`, `crates/server/assets/pack/b/card-view.js` and
-`crates/server/assets/pack/b/card-pose.js` (the pack opener's renderer showing one card). Tables: `clip_jobs` and `clip_job_engines` (migration 0034, which
+`crates/server/assets/pack/b/card-pose.js` (the pack opener's renderer showing one card). Tables: `clip_jobs` and `clip_job_engines` (migration 0042, which
 replaced 0028's `card_clips` and 0029's `card_clip_engines`), `clip_worker_keys` (0028). Every route here is 404 without `[ladder]`.
 
 Worker: pending (desktop, Tasks 10-11 of `docs/superpowers/plans/2026-12-07-card-inspect-page.md`).
@@ -861,7 +861,7 @@ late opt-out is never answered from a cache). Both carry `Vary: Cookie`.
 Clips are for moment cards only: a moment card is one exact moment (game, side, frame, move).
 Move and whiff cards get no clip. One `clip_jobs` row per moment, `job_kind = 'card'` and `ref_id`
 the moment id (the other kind, `highlight`, is a ladder highlight's render). The card jobs that
-migration 0034 moved from `card_clips` kept `id = moment id`, so their files kept their names;
+migration 0042 moved from `card_clips` kept `id = moment id`, so their files kept their names;
 new jobs get ids above every migrated one, and an id is never reused (`AUTOINCREMENT`).
 
 - **Queued** when a pack grants the moment (`packs::grant`, in the grant's transaction) and by
@@ -996,7 +996,7 @@ resolutions" and "Privacy (owner, Dec 11)" win over the rest). Plan:
 `docs/superpowers/plans/2026-12-11-ladder-highlights.md`. Code: `crates/server/src/highlights/`
 (`mod.rs` the rows and the visibility rule, `pick.rs` the automatic picker), renders through the
 clip jobs of [Card pages and clips](#card-pages-and-clips) (`job_kind = 'highlight'`). Tables:
-`highlights`, `highlight_picks` (migration 0035), and six account settings on `accounts`.
+`highlights`, `highlight_picks` (migration 0043), and six account settings on `accounts`.
 
 A highlight is a moment of a counted ladder game worth a short clip: `auto_swing` and
 `auto_kill` (picked automatically) or `player` ("clip this", by one of the set's two players).

@@ -470,10 +470,10 @@ async fn migration_0026_keeps_the_collection_as_player_cards() {
 }
 
 /// A database at the 0031 schema with a ready card clip (and a not-exact engine) of moment 17,
-/// then opened by the current server: 0034 moves it into `clip_jobs` as a `card` job whose id is
+/// then opened by the current server: 0042 moves it into `clip_jobs` as a `card` job whose id is
 /// the moment id (so its file name is already `<job>-<sha12>.mp4`), and drops the old tables.
 #[tokio::test]
-async fn migration_0034_moves_card_clips_into_clip_jobs() {
+async fn migration_0042_moves_card_clips_into_clip_jobs() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("old.sqlite");
     let mut old = sqlx::migrate!("./migrations");

@@ -3,7 +3,7 @@
 //! `clip_jobs` table for every clip a worker renders from a game's replay. A job's [`JobKind`] is `card`
 //! (one per moment card that someone holds or a pack has given out; `ref_id` the moment) or `highlight`
 //! (`ref_id` the highlight, [`crate::highlights`]). Migrated card jobs kept `id = moment` (migration
-//! 0034), so their files kept their names. Move and whiff cards get no clip.
+//! 0042), so their files kept their names. Move and whiff cards get no clip.
 //!
 //! - **Jobs.** [`queue`] adds (or, when the moment changed, resets) a card job;
 //!   [`packs::grant`](crate::packs::grant) calls it for a pack's moment slot. [`sweep`] runs after
