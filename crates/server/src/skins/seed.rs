@@ -177,8 +177,10 @@ pub async fn apply(pool: &SqlitePool, rows: &[SeedRow], by: i64) -> Result<SeedO
     if out.inserted + out.updated > 0 {
         bump_list_version(&mut tx).await.map_err(|e| e.to_string())?;
     }
+    for id in approved_now {
+        super::portraits::queue(&mut tx, id, now).await.map_err(|e| e.to_string())?;
+    }
     tx.commit().await.map_err(|e| e.to_string())?;
-    let _ = approved_now; // portrait jobs for newly approved skins are queued by Task 7's hook
     Ok(out)
 }
 

@@ -92,7 +92,8 @@ pub struct SkinRow {
 pub fn cols(a: &str) -> String {
     format!(
         "{a}.id, {a}.skin_key, {a}.sha256, {a}.partner_sha256, {a}.partner_file, {a}.nucleus_mod, {a}.nucleus_file, \
-         {a}.character, {a}.colour, {a}.title, {a}.author, {a}.page_url, {a}.csp_url, {a}.state, {a}.seed, 0 AS portrait_ready"
+         {a}.character, {a}.colour, {a}.title, {a}.author, {a}.page_url, {a}.csp_url, {a}.state, {a}.seed, \
+         EXISTS (SELECT 1 FROM skin_portrait_jobs pj WHERE pj.skin_id = {a}.id AND pj.state = 'ready') AS portrait_ready"
     )
 }
 

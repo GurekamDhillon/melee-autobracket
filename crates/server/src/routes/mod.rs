@@ -132,6 +132,7 @@ pub fn router() -> Router<AppState> {
         .merge(crate::highlights::routes::router())
         .merge(crate::skins::routes::router())
         .merge(crate::skins::admin::router())
+        .merge(crate::skins::portraits::router())
         .merge(crate::card_view::router())
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)

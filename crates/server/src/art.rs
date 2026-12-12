@@ -253,6 +253,10 @@ pub async fn serve(
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let none = || ApiError::new(StatusCode::NOT_FOUND, "no such picture");
+    // A skin's portrait (rendered by the box): its own rules, with or without a character pack.
+    if rest.starts_with("skin/") {
+        return crate::skins::portraits::serve_art(&state, &rest, &headers).await;
+    }
     let art = state.cfg.art.clone().ok_or_else(none)?;
     if !allowed(&rest) {
         return Err(none());
