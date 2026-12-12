@@ -118,6 +118,32 @@ pub struct Config {
     /// The site models served to the pages (`/models/`) and used by the recap worker.
     #[serde(default)]
     pub models: ModelsConfig,
+    /// The skins registry's options (`[skins]`, `crate::skins`).
+    #[serde(default)]
+    pub skins: SkinsConfig,
+}
+
+/// The `[skins]` table.
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct SkinsConfig {
+    /// Serves the portraits the GPU box rendered (`/art/skin/<key>/css.png`) for approved skins.
+    /// Off by default: until the owner confirms CSProject's terms, pages use the Nucleus preview or
+    /// the retail art and only the admin page shows the renders.
+    pub portraits_public: bool,
+    /// Where the box's portraits are kept. Absent: `skin-portraits` beside the database.
+    pub portrait_dir: Option<PathBuf>,
+}
+
+impl Config {
+    /// The skin portraits' directory: `skins.portrait_dir`, or `skin-portraits` in the database's
+    /// directory.
+    pub fn skin_portrait_dir(&self) -> PathBuf {
+        match &self.skins.portrait_dir {
+            Some(d) => d.clone(),
+            None => self.db_path.parent().unwrap_or(Path::new("")).join("skin-portraits"),
+        }
+    }
 }
 
 /// The `[models]` table.
@@ -544,6 +570,7 @@ impl Config {
             download: None,
             recaps: RecapsConfig::default(),
             models: ModelsConfig::default(),
+            skins: SkinsConfig::default(),
             art: None,
         }
     }

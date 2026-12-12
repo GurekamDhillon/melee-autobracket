@@ -1,0 +1,177 @@
+//! The render map, the approved list and the rule's effect on them.
+
+#[path = "common/skins_kit.rs"]
+mod kit;
+
+use kit::*;
+use serde_json::{json, Value};
+
+async fn get_json(app: &autobracket_server::testkit::TestApp, path: &str) -> (reqwest::header::HeaderMap, Value) {
+    let r = reqwest::get(format!("{}{path}", app.url)).await.unwrap();
+    assert_eq!(r.status(), 200, "{path}");
+    let h = r.headers().clone();
+    (h, r.json().await.unwrap())
+}
+
+async fn map(app: &autobracket_server::testkit::TestApp, set: i64, n: i64) -> Value {
+    get_json(app, &format!("/ladder/api/skins/map?set={set}&game={n}")).await.1
+}
+
+/// Account a (port 1, Falco) wore SHA and account b (port 2, Fox) wore SHA2, both reported and
+/// ingested; returns (set, a, b, game id).
+async fn played(app: &autobracket_server::testkit::TestApp) -> (i64, i64, i64, i64) {
+    let (set, a, b) = active_set(app).await;
+    let mut ra = body(set, 1, 1, SHA);
+    ra["character"] = json!(20);
+    ra["skin"]["nucleus_file"] = json!(1);
+    assert_eq!(report(app, "sub-1", ra).await.status(), 204);
+    let mut rb = body(set, 1, 2, SHA2);
+    rb["skin"]["nucleus_file"] = json!(2);
+    assert_eq!(report(app, "sub-2", rb).await.status(), 204);
+    // The skins' own character and colour (a client reports the colour it shows).
+    sqlx::query("UPDATE skins SET character = 20 WHERE sha256 = ?").bind(SHA).execute(&app.state.db).await.unwrap();
+    sqlx::query("UPDATE skins SET character = 2 WHERE sha256 = ?").bind(SHA2).execute(&app.state.db).await.unwrap();
+    let game = ingest_game(app, 1).await;
+    (set, a, b, game)
+}
+
+#[tokio::test]
+async fn map_shape_matches_overview() {
+    let app = app().await;
+    let (set, a, _b, game) = played(&app).await;
+    approve(&app, SHA).await;
+    skin_public(&app, a, true).await;
+    let (h, m) = get_json(&app, &format!("/ladder/api/skins/map?game_id={game}")).await;
+    assert_eq!(h["cache-control"], "public, max-age=30");
+    assert_eq!(
+        m,
+        json!({"v": 1, "ports": [{
+            "port": 1, "character": 20, "colour": 0, "nucleus_mod": 12816, "nucleus_file": 1,
+            "sha256": SHA, "partner_file": null, "partner_sha256": null, "why": "player"
+        }]}),
+        "the pending skin of the other port and a retail port are absent"
+    );
+    // By set and game number: the same document.
+    assert_eq!(map(&app, set, 1).await, m);
+    // The shape holds no account data.
+    let text = m.to_string();
+    assert!(!text.contains("account") && !text.contains("TEST#") && !text.contains("sub-"), "{text}");
+}
+
+#[tokio::test]
+async fn skin_public_off_hides_the_players_skin_but_not_the_default() {
+    let app = app().await;
+    let (set, a, _b, _game) = played(&app).await;
+    approve(&app, SHA).await;
+    // skin_public defaults Off: nothing is shown.
+    assert_eq!(map(&app, set, 1).await["ports"], json!([]));
+    skin_public(&app, a, true).await;
+    assert_eq!(map(&app, set, 1).await["ports"][0]["why"], "player");
+    skin_public(&app, a, false).await;
+    // An admin default for Falco colour 0 applies even with the setting Off.
+    sqlx::query("INSERT INTO skins (skin_key, sha256, nucleus_mod, nucleus_file, character, colour, title, author, page_url, state, created_at, updated_at)
+                 VALUES (?, ?, 5, 6, 20, 0, 'D', 'x', 'https://x.example/', 'approved', 1, 1)")
+        .bind(SHA3)
+        .bind(SHA3)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO skin_defaults (character, colour, skin_id, set_by, set_at) SELECT 20, 0, id, 0, 1 FROM skins WHERE sha256 = ?")
+        .bind(SHA3)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    let m = map(&app, set, 1).await;
+    assert_eq!((m["ports"][0]["why"].as_str(), m["ports"][0]["sha256"].as_str()), (Some("default"), Some(SHA3)));
+    assert_eq!(m["ports"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn map_live_uses_unverified_report() {
+    let app = app().await;
+    let (set, a, _) = active_set(&app).await;
+    let mut ra = body(set, 1, 1, SHA);
+    ra["character"] = json!(20);
+    assert_eq!(report(&app, "sub-1", ra).await.status(), 204);
+    sqlx::query("UPDATE skins SET character = 20 WHERE sha256 = ?").bind(SHA).execute(&app.state.db).await.unwrap();
+    approve(&app, SHA).await;
+    skin_public(&app, a, true).await;
+    // The game is not ingested: the report as sent.
+    let m = map(&app, set, 1).await;
+    assert_eq!(m["ports"].as_array().unwrap().len(), 1);
+    assert_eq!(m["ports"][0]["port"], 1);
+    // A game nobody reported for: an empty map.
+    assert_eq!(map(&app, set, 2).await, json!({"v": 1, "ports": []}));
+    // Once ingested, only the verified report counts: here it was port 1 = TEST#001 = account a.
+    ingest_game(&app, 1).await;
+    assert_eq!(map(&app, set, 1).await["ports"][0]["port"], 1);
+}
+
+#[tokio::test]
+async fn a_skin_of_another_character_is_ignored() {
+    let app = app().await;
+    let (set, a, _b, _game) = played(&app).await;
+    approve(&app, SHA).await;
+    skin_public(&app, a, true).await;
+    sqlx::query("UPDATE skins SET character = 5 WHERE sha256 = ?").bind(SHA).execute(&app.state.db).await.unwrap();
+    assert_eq!(map(&app, set, 1).await["ports"], json!([]), "a Bowser skin on a Falco port");
+}
+
+#[tokio::test]
+async fn rejecting_after_approval_hides_everywhere() {
+    let app = app().await;
+    let (set, a, _b, game) = played(&app).await;
+    approve(&app, SHA).await;
+    skin_public(&app, a, true).await;
+    let (_, list) = get_json(&app, "/ladder/api/skins/approved").await;
+    assert_eq!(list["skins"].as_array().unwrap().len(), 1);
+    assert_eq!(map(&app, set, 1).await["ports"].as_array().unwrap().len(), 1);
+    let shown = {
+        let mut conn = app.state.db.acquire().await.unwrap();
+        autobracket_server::skins::rules::for_game_id(&mut conn, game).await.unwrap().unwrap()
+    };
+    let j = autobracket_server::skins::routes::skin_json(&shown[0].shown, false);
+    assert_eq!(j["title"], "Jessie");
+    // The admin rejects it.
+    sqlx::query("UPDATE skins SET state = 'rejected' WHERE sha256 = ?").bind(SHA).execute(&app.state.db).await.unwrap();
+    assert_eq!(map(&app, set, 1).await["ports"], json!([]));
+    let (_, list) = get_json(&app, "/ladder/api/skins/approved").await;
+    assert_eq!(list["skins"], json!([]));
+    let shown = {
+        let mut conn = app.state.db.acquire().await.unwrap();
+        autobracket_server::skins::rules::for_game_id(&mut conn, game).await.unwrap().unwrap()
+    };
+    assert_eq!(autobracket_server::skins::routes::skin_json(&shown[0].shown, false), Value::Null);
+}
+
+#[tokio::test]
+async fn approved_list_has_no_account_data() {
+    let app = app().await;
+    played(&app).await;
+    approve(&app, SHA).await;
+    let (h, list) = get_json(&app, "/ladder/api/skins/approved").await;
+    assert_eq!(h["cache-control"], "public, max-age=300");
+    assert_eq!(list["v"], 1);
+    assert_eq!(list["list_version"], 0);
+    let mut keys: Vec<&str> = list["skins"][0].as_object().unwrap().keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "author", "character", "colour", "nucleus_file", "nucleus_mod", "page_url", "partner_file",
+            "partner_sha256", "seed", "sha256", "title"
+        ]
+    );
+    assert_eq!(list["skins"][0]["seed"], false);
+}
+
+#[tokio::test]
+async fn map_needs_a_game() {
+    let app = app().await;
+    let r = reqwest::get(format!("{}/ladder/api/skins/map", app.url)).await.unwrap();
+    assert_eq!(r.status(), 400);
+    let r = reqwest::get(format!("{}/ladder/api/skins/map?set=999&game=1", app.url)).await.unwrap();
+    assert_eq!(r.status(), 404);
+    let r = reqwest::get(format!("{}/ladder/api/skins/map?game_id=999", app.url)).await.unwrap();
+    assert_eq!(r.status(), 404);
+}

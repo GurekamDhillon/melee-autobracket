@@ -84,11 +84,17 @@ pub struct SkinRow {
     pub csp_url: Option<String>,
     pub state: String,
     pub seed: i64,
+    /// A portrait of this skin was rendered and is ready (the box's job is `ready`).
+    pub portrait_ready: bool,
 }
 
-/// Columns of [`SkinRow`], for `SELECT`s (prefix with the table alias as needed).
-pub const SKIN_COLS: &str = "id, skin_key, sha256, partner_sha256, partner_file, nucleus_mod, nucleus_file, \
-    character, colour, title, author, page_url, csp_url, state, seed";
+/// The `SELECT` list of [`SkinRow`] for table alias `a` (`skins` itself, or a join's alias).
+pub fn cols(a: &str) -> String {
+    format!(
+        "{a}.id, {a}.skin_key, {a}.sha256, {a}.partner_sha256, {a}.partner_file, {a}.nucleus_mod, {a}.nucleus_file, \
+         {a}.character, {a}.colour, {a}.title, {a}.author, {a}.page_url, {a}.csp_url, {a}.state, {a}.seed, 0 AS portrait_ready"
+    )
+}
 
 impl SkinRow {
     pub fn approved(&self) -> bool {
