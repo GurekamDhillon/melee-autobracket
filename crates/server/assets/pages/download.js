@@ -111,7 +111,7 @@
     $("dl-src").replaceChildren(link("Code on GitHub", SOURCE + "/tree/rust-port", "ink-btn"));
     drawDoors(null);
     $("dl-ver").textContent = "Soon";
-    $("dl-ver").classList.add("word");
+    $("dl-ver").classList.add("dl-word");
     $("dl-line").replaceChildren(fact("Systems", "Windows + Linux"), fact("Melee", "NTSC 1.02"));
     let latest = null;
     try {
