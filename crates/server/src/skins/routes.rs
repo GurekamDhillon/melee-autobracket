@@ -84,7 +84,8 @@ async fn map(State(state): State<AppState>, Query(q): Query<MapQuery>) -> Result
             if exists.is_none() {
                 return Err(ApiError::new(StatusCode::NOT_FOUND, "no such set"));
             }
-            // Only the canonical game number may select a stored game.
+            // Only the canonical game number may select a stored game. Report linking accepts
+            // side- and port-ordered keys; those aliases must never choose a different map here.
             let stored: Option<i64> = sqlx::query_scalar(
                 "SELECT id FROM ladder_games WHERE set_id = ? AND game_no = ? LIMIT 1",
             )

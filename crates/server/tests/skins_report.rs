@@ -248,3 +248,167 @@ async fn game_key_mismatch_never_links() {
         sqlx::query_as("SELECT game_id, verified FROM skin_reports").fetch_one(&app.state.db).await.unwrap();
     assert_eq!((g, v), (None, 0), "a report under another key stays live and unlinked");
 }
+
+fn reversed_key_vector() -> (String, String, [u8; 2]) {
+    #[derive(serde::Deserialize)]
+    struct Vector {
+        name: String,
+        side_key: String,
+        ports: [Option<u8>; 2],
+        port_key: Option<String>,
+    }
+    let vectors: Vec<Vector> = serde_json::from_str(include_str!(
+        "../../../docs/test-vectors/skin-game-keys.json"
+    )).unwrap();
+    let v = vectors.into_iter().find(|v| v.name == "reversed").unwrap();
+    (v.side_key, v.port_key.unwrap(), v.ports.map(Option::unwrap))
+}
+
+async fn ingest_s_game(
+    app: &autobracket_server::testkit::TestApp,
+    side_key: &str,
+    ports: [u8; 2],
+    winner_a: bool,
+) -> i64 {
+    use autobracket_server::{db::now_unix, ladder};
+    use replay::{testkit::SlpBuilder, PlayerKind};
+
+    let fields: Vec<_> = side_key.split(':').collect();
+    let [a, b] = ports;
+    // No match id: exercise ingest's actual s-form construction, with side a on the higher port.
+    let bytes = SlpBuilder::new()
+        .stage(fields[2].parse().unwrap())
+        .seed(u32::from_str_radix(fields[1], 16).unwrap())
+        .player(a, fields[3].parse().unwrap(), PlayerKind::Human)
+        .player(b, fields[4].parse().unwrap(), PlayerKind::Human)
+        .online(a, "Tester One", "TEST#001", "uid-1")
+        .online(b, "Tester Two", "TEST#002", "uid-2")
+        .frame(-123, a, 4, 0.0)
+        .frame(-123, b, 4, 0.0)
+        .frame(4000, a, if winner_a { 3 } else { 0 }, 40.0)
+        .frame(4000, b, if winner_a { 0 } else { 3 }, 90.0)
+        .end(2, None)
+        .build();
+    let mut id = None;
+    for (i, broadcast) in [bc("b1", "TEST#001", "uid-1"), bc("b2", "TEST#002", "uid-2")].iter().enumerate() {
+        let outcome = ladder::ingest(&app.state, Some(broadcast), &bytes, now_unix()).await.unwrap();
+        let ladder::IngestOutcome::Recorded { game_id, state, .. } = outcome else {
+            panic!("s-form replay was not recorded: {outcome:?}");
+        };
+        assert_eq!(state, if i == 0 { "pending" } else { "counted" });
+        if let Some(previous) = id {
+            assert_eq!(game_id, previous, "the two broadcasts must identify the same game");
+        }
+        id = Some(game_id);
+    }
+    let id = id.unwrap();
+    let stored: String = sqlx::query_scalar("SELECT game_key FROM ladder_games WHERE id = ?")
+        .bind(id).fetch_one(&app.state.db).await.unwrap();
+    assert_eq!(stored, side_key, "ingest must keep its side-ordered identity");
+    id
+}
+
+#[tokio::test]
+async fn port_ordered_report_links_after_ingest_and_mismatched_key_does_not() {
+    let app = app().await;
+    let (set, a, b) = active_set(&app).await;
+    let (side_key, port_key, ports) = reversed_key_vector();
+    let mut good = body(set, 1, i64::from(ports[0]), SHA);
+    good["character"] = json!(20);
+    good["game_key"] = json!(port_key);
+    assert_eq!(report(&app, "sub-1", good).await.status(), 204);
+    let mut wrong = body(set, 1, i64::from(ports[1]), SHA2);
+    wrong["game_key"] = json!("s:1a2b3c4e:31:2:20");
+    assert_eq!(report(&app, "sub-2", wrong).await.status(), 204);
+    assert_eq!(count(&app, "SELECT COUNT(*) FROM skin_reports WHERE verified = 1").await, 0);
+    let game = ingest_s_game(&app, &side_key, ports, true).await;
+    let rows: Vec<(i64, Option<i64>, i64)> = sqlx::query_as(
+        "SELECT account_id, game_id, verified FROM skin_reports ORDER BY account_id",
+    ).fetch_all(&app.state.db).await.unwrap();
+    assert_eq!(rows, vec![(a, Some(game), 1), (b, None, 0)]);
+
+    // Rechecking a numbered game also exercises the direct ingest/upload linker, separately
+    // from settle's stored-game check. Only the port-ordered report matches this game.
+    {
+        let mut conn = app.state.db.acquire().await.unwrap();
+        let linked = autobracket_server::skins::report::link_game(
+            &mut conn,
+            set,
+            game,
+            &side_key,
+            (ports[0], ports[1]),
+            &[(ports[0], "TEST#001".to_owned()), (ports[1], "TEST#002".to_owned())],
+        ).await.unwrap();
+        assert_eq!(linked, 1);
+    }
+
+    // The public route selects this canonical game and exposes only its verified report.
+    approve(&app, SHA).await;
+    skin_public(&app, a, true).await;
+    let map: Value = reqwest::get(format!("{}/ladder/api/skins/map?set={set}&game=1", app.url))
+        .await.unwrap().json().await.unwrap();
+    assert_eq!(map["ports"].as_array().unwrap().len(), 1);
+    assert_eq!(map["ports"][0]["port"], ports[0]);
+    assert_eq!(map["ports"][0]["sha256"], SHA);
+}
+
+#[tokio::test]
+async fn late_s_form_reports_accept_both_orders_and_refuse_mismatches() {
+    let app = app().await;
+    let (set, _, _) = active_set(&app).await;
+    let (side_key, port_key, ports) = reversed_key_vector();
+    let game = ingest_s_game(&app, &side_key, ports, true).await;
+    for (sub, port, key) in [("sub-1", ports[0], &port_key), ("sub-2", ports[1], &side_key)] {
+        let mut good = body(set, 1, i64::from(port), if port == ports[0] { SHA } else { SHA2 });
+        good["character"] = json!(if port == ports[0] { 20 } else { 2 });
+        good["game_key"] = json!(key);
+        assert_eq!(report(&app, sub, good).await.status(), 204);
+    }
+    let rows: Vec<(Option<i64>, i64)> = sqlx::query_as("SELECT game_id, verified FROM skin_reports")
+        .fetch_all(&app.state.db).await.unwrap();
+    assert_eq!(rows, vec![(Some(game), 1); 2]);
+
+    let mut foreign = body(set, 1, i64::from(ports[1]), SHA2);
+    foreign["game_key"] = json!(port_key);
+    assert_eq!(report(&app, "sub-1", foreign).await.status(), 204);
+    assert_eq!(count(&app, "SELECT COUNT(*) FROM skin_reports").await, 2, "foreign port is dropped");
+
+    for key in ["s:1a2b3c4e:31:2:20", "s:1a2b3c4d:32:2:20", "s:1a2b3c4d:31:2:19"] {
+        let mut wrong = body(set, 1, i64::from(ports[0]), SHA);
+        wrong["game_key"] = json!(key);
+        assert_eq!(report(&app, "sub-1", wrong).await.status(), 204);
+        let row: (Option<i64>, i64) = sqlx::query_as("SELECT game_id, verified FROM skin_reports WHERE port = ?")
+            .bind(i64::from(ports[0])).fetch_one(&app.state.db).await.unwrap();
+        assert_eq!(row, (None, 0), "different seed, stage or character must not link: {key}");
+    }
+    let mut wrong_number = body(set, 2, i64::from(ports[0]), SHA);
+    wrong_number["game_key"] = json!(port_key);
+    assert_eq!(report(&app, "sub-1", wrong_number).await.status(), 204);
+    assert_eq!(count(&app, "SELECT COUNT(*) FROM skin_reports WHERE game_no = 2").await, 0);
+}
+
+#[tokio::test]
+async fn colliding_side_and_port_keys_link_only_the_canonical_game() {
+    let app = app().await;
+    let (set, _, _) = active_set(&app).await;
+    let (side_key, port_key, ports) = reversed_key_vector();
+    let first = ingest_s_game(&app, &side_key, ports, true).await;
+    // Same seed and stage, but the players exchange characters: this game's side key is
+    // the first game's port key, and vice versa. Both games must remain distinct.
+    let second = ingest_s_game(&app, &port_key, ports, false).await;
+    assert_ne!(first, second);
+    for (n, key) in [(1, &port_key), (2, &side_key)] {
+        let mut good = body(set, n, i64::from(ports[0]), if n == 1 { SHA } else { SHA2 });
+        good["character"] = json!(if n == 1 { 20 } else { 2 });
+        good["game_key"] = json!(key);
+        assert_eq!(report(&app, "sub-1", good).await.status(), 204);
+    }
+    let rows: Vec<(i64, Option<i64>, i64)> = sqlx::query_as(
+        "SELECT game_no, game_id, verified FROM skin_reports ORDER BY game_no",
+    ).fetch_all(&app.state.db).await.unwrap();
+    assert_eq!(rows, vec![(1, Some(first), 1), (2, Some(second), 1)]);
+    let mut wrong = body(set, 3, i64::from(ports[0]), SHA);
+    wrong["game_key"] = json!(port_key);
+    assert_eq!(report(&app, "sub-1", wrong).await.status(), 204);
+    assert_eq!(count(&app, "SELECT COUNT(*) FROM skin_reports WHERE game_no = 3").await, 0);
+}

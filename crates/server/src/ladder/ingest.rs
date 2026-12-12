@@ -272,8 +272,8 @@ pub async fn ingest(
     if let Some(r @ super::bracket::Rejected::Illegal(_)) = &rejected {
         super::bracket::to_review(&mut tx, set_id, super::bracket::ILLEGAL, &r.reason()).await?;
     }
-    // Skin reports of this game are linked (or dropped) by the port's proven connect code.
-    crate::skins::report::link_game(&mut tx, set_id, game_id, &key, &codes).await?;
+    // Match both side- and port-ordered skin keys, with the port's proven connect code.
+    crate::skins::report::link_game(&mut tx, set_id, game_id, &key, (port_a, port_b), &codes).await?;
     sqlx::query("UPDATE ladder_sets SET last_activity_at = ? WHERE id = ?")
         .bind(now)
         .bind(set_id)

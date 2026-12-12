@@ -15,7 +15,7 @@
 - **Worktree:** `E:\Projects\Melee Workspace\worktrees\site-skins`, branch `skins-plan` off `site-download` @ `9390307`. Implementation may continue on this branch or a new `skins` branch off it. Don't push. No task deploys or touches the VPS or the box. The coordinator deploys.
 - **Tests:** `cargo test -p server --test <name>` from the worktree root. Node script tests use `node --test crates/server/tests/<x>.mjs`.
 - **Line endings:** keep each file's own (`git ls-files --eol <path>`).
-- **Migration numbers:** 0045, 0046 and 0047 are this plan's. 0032–0033 are pending branches, Highlights uses 0034+, and packs privacy uses 0040. `tests/migrations.rs` lists migrations, so add ours there.
+- **Migration numbers:** `0045_skins.sql`, `0046_skin_portrait_jobs.sql` and `0047_clip_skins.sql` are this plan's. The last migration persists clip skin maps and their revocation provenance. 0032–0033 are pending branches, Highlights uses 0034+, and packs privacy uses 0040. `tests/migrations.rs` lists migrations, so add ours there.
 - **Merge prerequisites:**
   - Task 8 (the clip claim carries `skins`) needs `ladder-highlights` (`worktrees/site-highlights`, `clip_jobs`) merged first.
   - Task 6 (the settings key) conflicts with Highlights Task 7, which turns `/account/api/settings` into "any subset of keys". If Highlights has landed, add `skin_public` to that struct. If not, extend today's shape the same way.
@@ -112,7 +112,9 @@
 
 **Interfaces:**
 - Consumes: `ingest::game_key(f, port_a, port_b)` (:441) and `facts.codes` / `facts.online` (1-based port to connect code).
-- Produces: `pub async fn link_game(conn, set_id: i64, game_id: i64, game_key: &str, facts: &ReplayFacts) -> Result<u32, sqlx::Error>`. It sets `game_id` and `verified = 1` on each report whose `game_key` matches and whose port's connect code is the reporting account's linked code (`ladder_links`). Reports that don't match are deleted, with a `warn!` that holds no code. A report arriving after ingest calls the same check at once.
+- Produces: `pub async fn link_game(conn, set_id: i64, game_id: i64, game_key: &str, ports: (u8, u8), codes: &[(u8, String)]) -> Result<u32, sqlx::Error>`. `ports` names side a's and side b's 1-based ports. It sets `game_id` and `verified = 1` only when the key, canonical game number and port ownership match. Both broadcast ingest and replay upload call it; settle and late reports recheck stored games with `link_stored`.
+- **Game-key contract:** the site stores `s:{seed:08x}:{stage}:{char_a}:{char_b}` in side order. The client sends the s-form `s:{seed:08x}:{stage}:{char_lower_port}:{char_higher_port}` in ascending port order. Derive this alternate key from each stored game's own `port_a` and `port_b`, and accept either exact form. Do not swap seed or stage, sort character ids, or guess ports. The m-form `m:{match_id}#{game_number}:{seed:08x}` is unchanged. A key alias never overrides the set, canonical game number or ownership check; if aliases collide, choose the matching canonical game number. Unknown keys remain unlinked; contradictory ownership or numbering is dropped without logging connect codes.
+- Shared client/site key vectors: [`docs/test-vectors/skin-game-keys.json`](../../test-vectors/skin-game-keys.json), consumed by pure unit tests and `tests/skins_report.rs`. Ports are `[port_a, port_b]`; a `null` expected key means no alternate identity can be derived.
 
 - [ ] **Step 1: Write failing tests:**
   - `report_then_ingest_links_verified`.
@@ -225,6 +227,7 @@
 ### Task 8: Clip jobs carry the skin map (after Highlights is merged)
 
 **Files:**
+- Create: `crates/server/migrations/0047_clip_skins.sql` (stored clip maps and skin provenance)
 - Modify: `crates/server/src/clips.rs` (the claim job JSON)
 - Test: `crates/server/tests/clip_jobs.rs` (add)
 
