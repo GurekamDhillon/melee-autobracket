@@ -9,6 +9,8 @@ const SetProcedure = (function () {
     won_here: "sp-won", chosen: "sp-chosen",
   };
   const STAGE_MOVES = ["strike", "ban", "pick"];
+  // Waits (ms) before asking again when the set has no procedure yet (poll()).
+  const NOT_YET = [1000, 2000, 4000, 8000, 16000];
   const VERB = { strike: "Strike", ban: "Ban", pick: "Pick" };
   // "<name> is striking" (drafted wording, Dec 7).
   const DOING = { strike: " is striking", ban: " is banning", pick: " is picking", character: " is picking" };
@@ -309,11 +311,20 @@ const SetProcedure = (function () {
     }
 
     async function poll() {
+      // A set without a procedure answers 404, but so does one whose procedure starts within the
+      // queue's next tick (a ladder set just made active): ask again a few times, further apart.
+      let misses = 0;
       for (;;) {
         const q = state ? "?rev=" + state.rev + "&wait=25" : "?wait=0";
         try {
           const r = await fetch(base + "/procedure" + q, { headers: { accept: "application/json" } });
-          if (r.status === 403 || r.status === 404) return;
+          if (r.status === 403) return;
+          if (r.status === 404) {
+            if (++misses > NOT_YET.length) return;
+            await new Promise((ok) => setTimeout(ok, NOT_YET[misses - 1]));
+            continue;
+          }
+          misses = 0;
           if (!r.ok) throw new Error(String(r.status));
           if (!busy) {
             state = await r.json();

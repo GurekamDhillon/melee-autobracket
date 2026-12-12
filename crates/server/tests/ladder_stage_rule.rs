@@ -314,3 +314,108 @@ async fn the_tick_runs_a_ladder_sets_due_pick() {
     let st = loaded(&app, id).await.state().unwrap();
     assert!(st.chosen_stage.is_some(), "{st:?}");
 }
+
+/// The rule's cut-off: a ladder set already active when the rule came in (the site updated, or
+/// the secret first configured) plays as before, even with no game recorded yet (game 1 may be
+/// under way); a set made active afterwards gets the rule.
+#[tokio::test]
+async fn a_set_active_before_the_rule_plays_as_before() {
+    let off = LadderConfig { procedure_secret: None, ..ladder_cfg() };
+    let app = TestApp::spawn_identity(|c| c.ladder = Some(off.clone())).await;
+    let id = ladder_set(&app).await;
+    let def: Option<String> = sqlx::query_scalar("SELECT proc_def FROM ladder_sets WHERE id = ?")
+        .bind(id)
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(def, None);
+    // The rule comes in (the secret set): the set under way is not started.
+    let mut tx = begin_write(&app.state.db).await.unwrap();
+    let started = procedure::start_new(&mut tx, &ladder_cfg(), now_unix()).await.unwrap();
+    tx.commit().await.unwrap();
+    assert!(started.is_empty(), "{started:?}");
+    let q = queue(&app, "sub-1").await;
+    assert!(q.get("stage_rule").is_none(), "{q}");
+    let r = call(&app, "sub-1", Method::GET, &format!("/ladder/api/sets/{id}/procedure?wait=0"), None).await;
+    assert_eq!(r.status(), 404);
+}
+
+/// A ladder set whose game is live on the relay is not started (its game 1 is being played);
+/// once it is not, it is.
+#[tokio::test]
+async fn a_live_set_is_not_started() {
+    let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(ladder_cfg())).await;
+    // Paired and active, its rule given, not started yet.
+    let id = {
+        for (sub, code) in [("sub-1", "TEST#001"), ("sub-2", "TEST#002")] {
+            let r = call(&app, sub, Method::POST, "/ladder/api/link", Some(json!({"code": code}))).await;
+            assert_eq!(r.status(), 204);
+            let r = call(&app, sub, Method::POST, "/ladder/api/queue", None).await;
+            assert_eq!(r.status(), 204);
+        }
+        ladder::queue::pair(&app.state, now_unix()).await.unwrap();
+        let (id, a, b): (i64, i64, i64) = sqlx::query_as("SELECT id, a, b FROM ladder_sets WHERE state = 'pending'")
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+        for acc in [a, b] {
+            ladder::queue::touch(&app.state, acc, now_unix(), false).await.unwrap();
+        }
+        id
+    };
+    let def: Option<String> = sqlx::query_scalar("SELECT proc_def FROM ladder_sets WHERE id = ?")
+        .bind(id)
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert!(def.is_some(), "the rule is given as the set becomes active");
+    let mut tx = begin_write(&app.state.db).await.unwrap();
+    assert!(procedure::start_new_except(&mut tx, &ladder_cfg(), now_unix(), &[id]).await.unwrap().is_empty());
+    tx.commit().await.unwrap();
+    let mut tx = begin_write(&app.state.db).await.unwrap();
+    assert_eq!(procedure::start_new_except(&mut tx, &ladder_cfg(), now_unix(), &[]).await.unwrap(), vec![id]);
+    tx.commit().await.unwrap();
+}
+
+/// A client's first pick, at the `stage_rev` the queue status gave it and with its
+/// `X-Procedure-Steps` (new caps, which bump the revision), is not refused as stale.
+#[tokio::test]
+async fn a_first_pick_at_the_status_revision_counts() {
+    let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(ladder_cfg())).await;
+    let id = ladder_set(&app).await;
+    won(&app, id, 1, BF, 0).await;
+    let q = queue(&app, "sub-2").await;
+    assert_eq!(q["picker"], "me", "{q}");
+    let body = json!({"rev": q["stage_rev"], "game_no": q["stage_game"], "kind": "pick", "value": FD});
+    let r = reqwest::Client::new()
+        .post(format!("{}/ladder/api/sets/{id}/procedure/moves", app.url))
+        .header("authorization", bearer(&app, "sub-2"))
+        .header("x-procedure-steps", "pick")
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    let code = r.status().as_u16();
+    let s: Value = r.json().await.unwrap();
+    assert_eq!(code, 200, "{s}");
+    assert_eq!(s["chosen_stage"], FD);
+}
+
+/// A set voided by the tick (no-show) bumps its revision, so a set page's long-poll ends at once.
+#[tokio::test]
+async fn a_void_wakes_the_set_page() {
+    let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(ladder_cfg())).await;
+    let id = ladder_set(&app).await;
+    let before = proc_state(&app, "sub-1", id).await;
+    let rev = before["rev"].as_i64().unwrap();
+    ladder::queue::tick(&app.state, now_unix() + ladder_cfg().no_show_secs + 5).await.unwrap();
+    let state: String = sqlx::query_scalar("SELECT state FROM ladder_sets WHERE id = ?")
+        .bind(id)
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(state, "void");
+    let after = proc_state(&app, "sub-1", id).await;
+    assert!(after["rev"].as_i64().unwrap() > rev, "{after}");
+    assert_eq!(after["phase"], "done");
+}

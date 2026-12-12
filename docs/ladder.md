@@ -395,11 +395,13 @@ strikes, no bans, no winner ban, no character declarations. Bracket sets keep th
   `[ladder] pick_secs` (default 30). The definition is stored on the set (`ladder_sets.proc_def`) when the set's
   procedure starts, so a ruleset change mid-set does not move it.
 - It needs `[ladder] procedure_secret`. Without it ladder sets carry none of the fields below and play as before
-  (the client's own random stage every game). A set that already has a game in when the secret is configured
-  finishes without it.
+  (the client's own random stage every game). The rule is given to a set as it becomes active (the ready
+  check stores `proc_def`); a set already active when the rule came in (the site updated, or the secret first
+  configured) keeps `proc_def` NULL and finishes as before, even with game 1 under way.
 - **Game 1:** when the set becomes active (the queue tick's `start_new`, about a second after the ready check)
   the site draws game 1's stage uniformly from `legal_stages` (HMAC of the secret, recorded as a `random_stage`
-  move) and that is `chosen_stage`.
+  move) and that is `chosen_stage`. A set whose game is already live on the relay is not started until it is
+  not. Until it starts, the set's procedure answers 404 (the set page asks again a few times).
 - **Later games:** once a game counts and the set is not over, the next game begins and its loser gets the
   `pick` step, timed from that moment. A pick of the excluded stage is refused with 409 `dsr`; a stage outside the
   list with 409 `not_in_pool`; the winner's pick with 409 `not_your_turn`. Past `pick_deadline` the site picks at

@@ -485,12 +485,43 @@ pub fn ladder_def(cfg: &super::LadderConfig) -> Procedure {
     }
 }
 
-/// Starts the procedure of every active set that has none yet (`proc_game` 0) and no game
-/// recorded: a bracket set's (the event's), or a ladder set's stage rule ([`ladder_def`], stored
-/// in `proc_def`). Game 1 begins now, and its first immediate move (the coin, or the ladder's
-/// random stage) is made at once, so both players' first read already shows it. Nothing without
-/// `[ladder] procedure_secret`.
+/// Gives ladder set `id` the stage rule ([`ladder_def`] into `proc_def`) as it becomes active
+/// (queue.rs, the ready check), when `[ladder] procedure_secret` is set. This is the rule's
+/// cut-off: a set already active when the rule came in (the site updated, or the secret first
+/// configured) keeps `proc_def` NULL and plays as before, so a game 1 under way is never judged
+/// against a stage drawn after it started.
+pub async fn assign_ladder_def(conn: &mut SqliteConnection, cfg: &super::LadderConfig, id: i64) -> Result<(), sqlx::Error> {
+    if cfg.procedure_secret.is_none() {
+        return Ok(());
+    }
+    sqlx::query(
+        "UPDATE ladder_sets SET proc_def = ? WHERE id = ? AND event_id IS NULL AND proc_def IS NULL
+             AND proc_game = 0",
+    )
+    .bind(serde_json::to_string(&ladder_def(cfg)).expect("a procedure serializes"))
+    .bind(id)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// [`start_new_except`] with no set held back.
 pub async fn start_new(conn: &mut SqliteConnection, cfg: &super::LadderConfig, now: i64) -> Result<Vec<i64>, sqlx::Error> {
+    start_new_except(conn, cfg, now, &[]).await
+}
+
+/// Starts the procedure of every active set that has none yet (`proc_game` 0) and no game
+/// recorded: a bracket set's (the event's), or a ladder set's stage rule (its `proc_def`, given
+/// when it became active: [`assign_ladder_def`]). Game 1 begins now, and its first immediate move
+/// (the coin, or the ladder's random stage) is made at once, so both players' first read already
+/// shows it. A ladder set in `live` (its game is on the relay: a game 1 already being played) is
+/// left for now. Nothing without `[ladder] procedure_secret`.
+pub async fn start_new_except(
+    conn: &mut SqliteConnection,
+    cfg: &super::LadderConfig,
+    now: i64,
+    live: &[i64],
+) -> Result<Vec<i64>, sqlx::Error> {
     let Some(secret) = cfg.procedure_secret.as_ref() else {
         return Ok(vec![]);
     };
@@ -499,21 +530,16 @@ pub async fn start_new(conn: &mut SqliteConnection, cfg: &super::LadderConfig, n
     // next game would be excluded as played on another stage. It finishes as before.
     let ids: Vec<(i64, bool)> = sqlx::query_as(
         "SELECT id, event_id IS NULL FROM ladder_sets s WHERE state = 'active' AND proc_game = 0
+             AND (event_id IS NOT NULL OR proc_def IS NOT NULL)
              AND NOT EXISTS (SELECT 1 FROM ladder_games g WHERE g.set_id = s.id)",
     )
     .fetch_all(&mut *conn)
     .await?;
-    let ladder = serde_json::to_string(&ladder_def(cfg)).expect("a procedure serializes");
-    for (id, is_ladder) in &ids {
-        if *is_ladder {
-            sqlx::query("UPDATE ladder_sets SET proc_def = ? WHERE id = ?")
-                .bind(&ladder)
-                .bind(id)
-                .execute(&mut *conn)
-                .await?;
-        }
-    }
-    let ids: Vec<i64> = ids.into_iter().map(|(id, _)| id).collect();
+    let ids: Vec<i64> = ids
+        .into_iter()
+        .filter(|(id, is_ladder)| !(*is_ladder && live.contains(id)))
+        .map(|(id, _)| id)
+        .collect();
     for id in &ids {
         // Clock time: nothing has paused this set yet.
         sqlx::query("UPDATE ladder_sets SET proc_game = 1, proc_since = ? - proc_paused_total WHERE id = ?")

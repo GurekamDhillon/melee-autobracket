@@ -393,7 +393,7 @@ pub async fn touch_as(state: &AppState, account: i64, now: i64, seen: Seen) -> R
         .bind(a == account)
         .execute(&mut *tx)
         .await?;
-        sqlx::query(
+        let activated = sqlx::query(
             "UPDATE ladder_sets SET state = 'active', created_at = ?, last_activity_at = ?, ready_by = NULL
              WHERE id = ? AND state = 'pending' AND seen_a <> 0 AND seen_b <> 0",
         )
@@ -402,6 +402,12 @@ pub async fn touch_as(state: &AppState, account: i64, now: i64, seen: Seen) -> R
         .bind(id)
         .execute(&mut *tx)
         .await?;
+        // The ladder's stage rule starts with the set (procedure.rs, its cut-off).
+        if activated.rows_affected() > 0 {
+            if let Some(cfg) = state.cfg.ladder.as_ref() {
+                super::procedure::assign_ladder_def(&mut tx, cfg, id).await?;
+            }
+        }
     }
     tx.commit().await?;
     Ok(())
@@ -762,8 +768,15 @@ pub async fn tick(state: &AppState, now: i64) -> Result<(), sqlx::Error> {
     {
         let mut tx = begin_write(&state.db).await?;
         super::bracket::sync(&mut tx, now).await?;
-        // A new bracket set's procedure starts with its row, coin included (procedure.rs).
-        super::procedure::start_new(&mut tx, cfg, now).await?;
+        // A new bracket set's procedure starts with its row, coin included (procedure.rs); a
+        // ladder set's stage rule too, unless its game is already live on the relay.
+        let waiting: Vec<i64> = sqlx::query_scalar(
+            "SELECT id FROM ladder_sets WHERE state = 'active' AND event_id IS NULL AND proc_game = 0",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        let live: Vec<i64> = waiting.into_iter().filter(|id| state.ladder.relay.following(*id)).collect();
+        super::procedure::start_new_except(&mut tx, cfg, now, &live).await?;
         tx.commit().await?;
     }
     pair(state, now).await?;
@@ -844,8 +857,13 @@ pub async fn tick(state: &AppState, now: i64) -> Result<(), sqlx::Error> {
             end_void(&mut tx, id, "abandoned: no game for too long (disconnect?)", now).await?;
         }
         tx.commit().await?;
-        if let Some(rev) = rev {
-            state.ladder.procs.publish(id, rev);
+        if rev.is_some() {
+            // Read again: a void above bumped it (`end_void`), and the set page should see it.
+            let now_rev: i64 = sqlx::query_scalar("SELECT proc_rev FROM ladder_sets WHERE id = ?")
+                .bind(id)
+                .fetch_one(&state.db)
+                .await?;
+            state.ladder.procs.publish(id, now_rev);
         }
     }
     // The procedure long-polls' watches of sets no longer active, with no one waiting.
@@ -869,7 +887,9 @@ async fn end_void(
     now: i64,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "UPDATE ladder_sets SET state = 'void', reason = ?, ended_at = ? WHERE id = ? AND state = 'active'",
+        // The revision too: a set page's procedure long-poll sees the set end at once.
+        "UPDATE ladder_sets SET state = 'void', reason = ?, ended_at = ?, proc_rev = proc_rev + 1
+         WHERE id = ? AND state = 'active'",
     )
     .bind(reason)
     .bind(now)
