@@ -291,23 +291,34 @@ async fn live_actions_void_award_pin_release() {
 
 // ---- presence in a set ------------------------------------------------------------------------
 
+/// Both sides on our game client.
+const CLIENTS: [bool; 2] = [false, false];
+
 #[test]
 fn gone_rules() {
     let cfg = ladder_cfg();
     let t = 1_000_000;
     // Fresh set: nobody gone.
-    assert_eq!(ladder::queue::gone(&cfg, t + 59, t, t, [0, 0]), Gone::Nobody);
+    assert_eq!(ladder::queue::gone(&cfg, t + 59, t, t, [0, 0], CLIENTS), Gone::Nobody);
     // Neither seen nor a game for the window: both gone.
-    assert_eq!(ladder::queue::gone(&cfg, t + 60, t, t, [0, 0]), Gone::Both);
+    assert_eq!(ladder::queue::gone(&cfg, t + 60, t, t, [0, 0], CLIENTS), Gone::Both);
     // A recent game keeps it.
-    assert_eq!(ladder::queue::gone(&cfg, t + 60, t, t + 30, [0, 0]), Gone::Nobody);
+    assert_eq!(ladder::queue::gone(&cfg, t + 60, t, t + 30, [0, 0], CLIENTS), Gone::Nobody);
     // a never seen, b seen recently: a gone.
-    assert_eq!(ladder::queue::gone(&cfg, t + 60, t, t, [0, t + 50]), Gone::One(0));
+    assert_eq!(ladder::queue::gone(&cfg, t + 60, t, t, [0, t + 50], CLIENTS), Gone::One(0));
     // b seen long ago, a recently: b gone.
-    assert_eq!(ladder::queue::gone(&cfg, t + 200, t, t, [t + 190, t + 100]), Gone::One(1));
+    assert_eq!(ladder::queue::gone(&cfg, t + 200, t, t, [t + 190, t + 100], CLIENTS), Gone::One(1));
     // Off.
     let off = LadderConfig { abandoned_set_secs: 0, left_set_secs: 0, ..ladder_cfg() };
-    assert_eq!(ladder::queue::gone(&off, t + 10_000, t, t, [0, t + 9_990]), Gone::Nobody);
+    assert_eq!(ladder::queue::gone(&off, t + 10_000, t, t, [0, t + 9_990], CLIENTS), Gone::Nobody);
+    // A website (stock Slippi) side may be unseeable: never "one gone"; both gone still voids.
+    assert_eq!(ladder::queue::gone(&cfg, t + 60, t, t, [0, t + 50], [true, false]), Gone::Nobody);
+    assert_eq!(ladder::queue::gone(&cfg, t + 60, t, t, [0, 0], [true, false]), Gone::Both);
+    // A game in counts as both seen.
+    assert_eq!(ladder::queue::gone(&cfg, t + 100, t, t + 50, [0, t + 90], CLIENTS), Gone::Nobody);
+    // The owner's default: 5 minutes.
+    assert_eq!(LadderConfig::default().left_set_secs, 300);
+    assert_eq!(LadderConfig::default().abandoned_set_secs, 600);
 }
 
 /// Both players unseen for `abandoned_set_secs`: the tick voids the set, no rating change, no
@@ -581,4 +592,53 @@ async fn recap_json_between_games_shows_the_set_so_far() {
     // The next game starts: not between any more.
     stream.connect(3, now);
     assert_eq!(onair().await.json::<Value>().await.unwrap()["between"], Value::Null);
+}
+
+/// A long game: the client player does not poll mid-fight and the viewer's broadcast feeds the
+/// relay instead of their push, yet the game on the relay keeps both players seen; a player whose
+/// only sign is their broadcast stays seen too. A stock-Slippi (website) player who cannot be
+/// seen at all is never forfeited by the rule.
+#[tokio::test]
+async fn a_long_game_or_a_broadcast_or_stock_slippi_never_reads_as_left() {
+    let (app, _d) = app().await;
+    let db = &app.state.db;
+    let now = now_unix();
+    let a = player(db, "a", "Peace", "PEAC#1", 1500.0).await;
+    let b = player(db, "b", "PeaceAlt", "PALT#2", 1500.0).await;
+    let s = set(db, a, b, "active", now).await;
+    game(db, s, 1, "counted", 1, 1).await;
+    // Game 2 on the relay, fed just now (by the viewer: a's client is mid-fight, not polling).
+    let stream = app.state.live.set(0, s);
+    stream.claim(2, autobracket_server::live::Source::Viewer, now).unwrap();
+    sqlx::query("UPDATE ladder_sets SET alive_b = ? WHERE id = ?").bind(now + 50).bind(s).execute(db).await.unwrap();
+    ladder::queue::tick(&app.state, now + 61).await.unwrap();
+    assert_eq!(set_row(db, s).await.0, "active", "a long game is not leaving");
+    let (alive_a, alive_b): (i64, i64) = sqlx::query_as("SELECT alive_a, alive_b FROM ladder_sets WHERE id = ?").bind(s).fetch_one(db).await.unwrap();
+    assert_eq!((alive_a, alive_b), (now + 61, now + 61), "the live game marks both seen");
+    app.state.live.forget(0, s);
+
+    // Only a's broadcast: a stays seen.
+    let c = player(db, "c", "Third", "THRD#3", 1500.0).await;
+    let d = player(db, "d", "Fourth", "FRTH#4", 1500.0).await;
+    let s2 = set(db, c, d, "active", now).await;
+    game(db, s2, 1, "counted", 0, 1).await;
+    sqlx::query("UPDATE ladder_sets SET alive_b = ? WHERE id = ?").bind(now + 50).bind(s2).execute(db).await.unwrap();
+    app.state.ladder.set_broadcasts(vec![ladder_viewer::Broadcast {
+        id: "b1".into(),
+        name: "THRD#3".into(),
+        broadcaster: ladder_viewer::Broadcaster { name: "THRD#3".into(), uid: "uid-3".into() },
+    }]);
+    ladder::queue::tick(&app.state, now + 61).await.unwrap();
+    assert_eq!(set_row(db, s2).await.0, "active", "broadcasting is being seen");
+    app.state.ladder.set_broadcasts(Vec::new());
+
+    // A stock-Slippi player (joined from the website): no client, no broadcast, page shut. Their
+    // client-side opponent stays; the website player is not forfeited.
+    let e = player(db, "e", "Stock", "STCK#5", 1500.0).await;
+    let f = player(db, "f", "Client", "CLNT#6", 1500.0).await;
+    let s3 = set(db, e, f, "active", now).await;
+    game(db, s3, 1, "counted", 1, 1).await;
+    sqlx::query("UPDATE ladder_sets SET web_a = 1, alive_b = ? WHERE id = ?").bind(now + 290).bind(s3).execute(db).await.unwrap();
+    ladder::queue::tick(&app.state, now + 301).await.unwrap();
+    assert_eq!(set_row(db, s3).await.0, "active", "never forfeited for not running our client");
 }

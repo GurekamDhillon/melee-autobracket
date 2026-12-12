@@ -56,9 +56,10 @@ pub struct LadderConfig {
     /// strike (queue.rs `tick`). 0: off.
     #[serde(default = "default_abandoned")]
     pub abandoned_set_secs: i64,
-    /// An active ladder set where one player has not been seen for this long while the other
-    /// has is forfeited by the one who is gone ("forfeit: left the set"). Longer than one online
-    /// fight (a client does not poll during one). 0: off.
+    /// An active ladder set where one player (on our game client) has not been seen for this
+    /// long while the other has is forfeited by the one who is gone ("forfeit: left the set";
+    /// rated; owner Dec 11: 5 minutes). A game on the relay counts as both players seen, so a long
+    /// fight never trips it; a website (stock Slippi) player is never forfeited by it. 0: off.
     #[serde(default = "default_left_set")]
     pub left_set_secs: i64,
     /// A new pairing waits this long for both players' clients to be seen again (the ready
@@ -296,7 +297,7 @@ fn default_abandoned() -> i64 {
     600
 }
 fn default_left_set() -> i64 {
-    600
+    300
 }
 fn default_solo_pair() -> i64 {
     10

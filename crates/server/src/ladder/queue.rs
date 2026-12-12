@@ -809,11 +809,12 @@ pub async fn tick(state: &AppState, now: i64) -> Result<(), sqlx::Error> {
             .bind(id)
             .fetch_one(&mut *tx)
             .await?;
-        let (alive_a, alive_b): (i64, i64) = sqlx::query_as("SELECT alive_a, alive_b FROM ladder_sets WHERE id = ?")
-            .bind(id)
-            .fetch_one(&mut *tx)
-            .await?;
-        let gone = gone(cfg, now, created, last, [alive_a, alive_b]);
+        let (alive_a, alive_b, web_a, web_b): (i64, i64, bool, bool) =
+            sqlx::query_as("SELECT alive_a, alive_b, web_a <> 0, web_b <> 0 FROM ladder_sets WHERE id = ?")
+                .bind(id)
+                .fetch_one(&mut *tx)
+                .await?;
+        let gone = gone(cfg, now, created, last, [alive_a, alive_b], [web_a, web_b]);
         if still == "active" && gone == Gone::Both {
             end_void(&mut tx, id, "abandoned: both players gone", now).await?;
             tracing::info!(set = id, alive_a, alive_b, "ladder set void: both players gone");
@@ -887,19 +888,22 @@ pub enum Gone {
 }
 
 /// Whom the presence rules find gone at `now` in a set created at `created` whose last game came
-/// at `last`, with each side's last sighting `alive` (0: not seen since the set started). Both
-/// gone: neither side seen nor a game for `abandoned_set_secs`. One gone: that side not seen for
-/// `left_set_secs` (counted from the start when never seen) while the other was seen (a real
-/// sighting, not just the set's start) within it.
-pub fn gone(cfg: &LadderConfig, now: i64, created: i64, last: i64, alive: [i64; 2]) -> Gone {
-    let seen = |i: usize| alive[i].max(created);
-    if cfg.abandoned_set_secs > 0 && now - seen(0).max(seen(1)).max(last) >= cfg.abandoned_set_secs {
+/// at `last` (a game in proves both played), with each side's last sighting `alive` (0: not seen
+/// since the set started) and whether each side joined from the website (`web`: stock Slippi,
+/// no game client of ours). Both gone: neither side seen nor a game for `abandoned_set_secs`.
+/// One gone: that side not seen nor a game for `left_set_secs` while the other was seen (a real
+/// sighting) within it. A `web` side is never "one gone": without our client it may be
+/// unseeable (no broadcast, page shut) and is never forfeited for that (owner Dec 11); only
+/// the both-gone void and the idle rule end such a set.
+pub fn gone(cfg: &LadderConfig, now: i64, created: i64, last: i64, alive: [i64; 2], web: [bool; 2]) -> Gone {
+    let seen = |i: usize| alive[i].max(created).max(last);
+    if cfg.abandoned_set_secs > 0 && now - seen(0).max(seen(1)) >= cfg.abandoned_set_secs {
         return Gone::Both;
     }
     if cfg.left_set_secs > 0 {
         for side in 0..2 {
             let other = 1 - side;
-            if now - seen(side) >= cfg.left_set_secs && alive[other] > 0 && now - alive[other] < cfg.left_set_secs {
+            if !web[side] && now - seen(side) >= cfg.left_set_secs && alive[other] > 0 && now - alive[other] < cfg.left_set_secs {
                 return Gone::One(side as i64);
             }
         }
@@ -908,8 +912,11 @@ pub fn gone(cfg: &LadderConfig, now: i64, created: i64, last: i64, alive: [i64; 
 }
 
 /// Presence the tick sees itself: a player broadcasting now ([`super::Runtime::is_broadcasting`])
-/// or pushing their live game into the relay ([`super::relay::Followers::pusher`]) is here. Polls,
-/// heartbeats ([`touch_as`]) and uploads mark it where they happen.
+/// or pushing their live game into the relay ([`super::relay::Followers::pusher`]) is here, and
+/// while a game of the set is on the relay (not ended, fed within [`crate::live::STALE_AFTER`])
+/// both players are: they are playing it. So a long game never reads as a player gone, even for
+/// a client that does not poll mid-fight and whose push the viewer's broadcast took the place of.
+/// Polls, heartbeats ([`touch_as`]) and uploads mark it where they happen.
 async fn presence(
     state: &AppState,
     active: &[(i64, i64, i64, String, String, i64, i64, bool)],
@@ -921,10 +928,14 @@ async fn presence(
             continue;
         }
         let pusher = state.ladder.relay.pusher(*id);
-        if state.ladder.is_broadcasting(code_a) || pusher == Some(*a) {
+        let playing = state
+            .live
+            .get(super::relay::LADDER_EVENT, *id)
+            .is_some_and(|l| l.playing());
+        if playing || state.ladder.is_broadcasting(code_a) || pusher == Some(*a) {
             seen.push((*id, true));
         }
-        if state.ladder.is_broadcasting(code_b) || pusher == Some(*b) {
+        if playing || state.ladder.is_broadcasting(code_b) || pusher == Some(*b) {
             seen.push((*id, false));
         }
     }

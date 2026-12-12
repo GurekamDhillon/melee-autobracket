@@ -193,10 +193,15 @@ account's Spectator ID. Its **Spectate Remote Control** feature (Launcher settin
   sets are not rated.
 - **Presence in a set.** Each side of an active ladder set has a last-seen time (`alive_a`,
   `alive_b`): their game client's poll or live push, their queue page's heartbeat, their
-  broadcast, their upload. A side not seen for `left_set_secs` (default 600, longer than one
-  online fight) while the other side was seen forfeits the set ("forfeit: left the set"); both
-  sides not seen for `abandoned_set_secs` (default 600) voids it (no rating change, no strike).
-  0 turns either rule off. A killed client sends no "Forfeit set?" and no upload of the game it
+  broadcast, their upload; a game of the set on the relay (not ended, fed in the last 10 s)
+  counts as both seen, so a long fight never reads as a player gone even though the client does
+  not poll mid-fight; a game in counts too. Once a game is in, a side on our game client not
+  seen for `left_set_secs` (default 300, owner Dec 11) while the other side was seen forfeits
+  the set, rated ("forfeit: left the set"). A side that joined from the website (stock Slippi:
+  no client of ours, perhaps no broadcast and the page shut) may be unseeable, so it is never
+  forfeited by this rule; only the both-gone void and `idle_secs` end such a set. Both sides
+  not seen for `abandoned_set_secs` (default 600) voids it (no rating change, no strike). With
+  no game yet the no-show rule decides, blaming by presence first. 0 turns either rule off. A killed client sends no "Forfeit set?" and no upload of the game it
   dropped, so before these rules such a set stayed active until `no_show_secs`/`idle_secs`.
 - **Disputed sets do not block the queue.** A set under review (`disputed`) stays for an
   organiser, but its players may queue again, and the status a client resumes at sign-in
@@ -577,7 +582,7 @@ no_show_secs = 600
 idle_secs = 1200
 abandoned_set_secs = 600                 # both players of an active set unseen this long: void (0 = off)
 solo_pair_secs = 10                      # exactly two eligible waiters, both waiting this long: paired whatever the gap (0 = off)
-left_set_secs = 600                      # one player unseen this long while the other is here: forfeit (0 = off)
+left_set_secs = 300                      # one client player unseen this long while the other is here: rated forfeit (0 = off)
 ready_secs = 180                         # a new pairing waits this long for both clients (ready check)
 queue_client_alive_secs = 10             # a queue entry lives this long after the client's last poll (it polls every 3 s)
 queue_busy_alive_secs = 600              # ... after a busy=1 poll (no polls during an online fight, up to 8 min)

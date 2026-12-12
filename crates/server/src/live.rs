@@ -249,6 +249,12 @@ impl LiveSet {
         inner.generation
     }
 
+    /// Whether a game is being played now: there is one, its `end_game` has not come, and its
+    /// source fed it within [`STALE_AFTER`].
+    pub fn playing(&self) -> bool {
+        self.lock().game.as_ref().is_some_and(|g| !g.ended && g.touched.elapsed() < STALE_AFTER)
+    }
+
     /// Seconds since the current game last had a message stored (or was claimed), if there is one.
     pub fn quiet_secs(&self) -> Option<u64> {
         self.lock().game.as_ref().map(|g| g.touched.elapsed().as_secs())
