@@ -472,3 +472,51 @@ async fn the_packs_setting_defaults_on_and_saves_alone() {
         assert_eq!(me.post_json("/account/api/settings", &bad).await.status(), StatusCode::BAD_REQUEST, "{bad}");
     }
 }
+
+/// b says no after a's pack (b's card, a's moment on b) is granted but before a opens it: the pack
+/// opens without b's card or the moment, neither reaches a's collection, and the moment waits.
+#[tokio::test]
+async fn a_no_after_the_grant_holds_when_the_pack_opens() {
+    let art = tempfile::tempdir().unwrap();
+    let app = app(art.path()).await;
+    let db = &app.state.db;
+    let f = fixture(&app).await;
+    import_svg(&app, f.moment).await;
+    let week = packs::week_start(1);
+    packs::grant_week(&app.state, week, 100).await.unwrap();
+    let before = pack(db, f.a, "collection", week).await;
+    assert!(before.iter().any(|c| c["kind"] == "player" && c["account"].as_i64() == Some(f.b)));
+    assert_eq!(moments_in(&before).len(), 1);
+    set_in_packs(db, f.b, false).await;
+
+    let id: i64 = sqlx::query_scalar("SELECT id FROM pack_grants WHERE account_id = ?").bind(f.a).fetch_one(db).await.unwrap();
+    let opened = packs::open(&app.state, f.a, id, 200).await.unwrap().unwrap();
+    assert!(opened.cards.iter().all(|c| c.account != f.b && c.kind != packs::CardKind::Moment), "{:?}", opened.cards);
+    let theirs: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM card_collection WHERE account_id = ? AND (card_account = ? OR card_kind = 'moment')",
+    )
+    .bind(f.a)
+    .bind(f.b)
+    .fetch_one(db)
+    .await
+    .unwrap();
+    assert_eq!(theirs, 0);
+    assert_eq!(granted_flag(db, f.moment).await, 0, "the moment waits");
+    let again = packs::open(&app.state, f.a, id, 300).await.unwrap().unwrap();
+    assert_eq!(again.cards.len(), opened.cards.len(), "a second open returns the stored, filtered pack");
+}
+
+/// An account whose recaps were private before the setting existed starts with its cards out of
+/// others' packs (0041); every other account starts with them in.
+#[tokio::test]
+async fn private_recaps_carry_over_to_the_packs_setting() {
+    let art = tempfile::tempdir().unwrap();
+    let app = app(art.path()).await;
+    let db = &app.state.db;
+    let (a, b) = (account(db, "a").await, account(db, "b").await);
+    sqlx::query("UPDATE accounts SET recaps_public = 0, card_in_packs = 1 WHERE id = ?").bind(a).execute(db).await.unwrap();
+    sqlx::query(include_str!("../migrations/0041_card_in_packs_carry.sql")).execute(db).await.unwrap();
+    let mut conn = db.acquire().await.unwrap();
+    assert!(!packs::in_others_packs(&mut conn, a).await.unwrap());
+    assert!(packs::in_others_packs(&mut conn, b).await.unwrap());
+}

@@ -783,7 +783,9 @@ pub async fn get(conn: &mut SqliteConnection, account: i64, id: i64) -> Result<O
 }
 
 /// Opens `account`'s pack `id`: marks it opened and adds its cards to the collection, the first
-/// time only. Returns the pack (`None`: no such pack of theirs).
+/// time only. Returns the pack (`None`: no such pack of theirs). A card whose player has since
+/// kept their cards out of others' packs ([`may_pack`]) is taken out of the pack as it opens (an
+/// own moment so taken waits, ungranted, as in [`moment_slot`]).
 pub async fn open(state: &AppState, account: i64, id: i64, now: i64) -> Result<Option<Pack>, ApiError> {
     let mut tx = begin_write(&state.db).await?;
     let done = sqlx::query("UPDATE pack_grants SET opened_at = ? WHERE id = ? AND account_id = ? AND opened_at IS NULL")
@@ -792,8 +794,21 @@ pub async fn open(state: &AppState, account: i64, id: i64, now: i64) -> Result<O
         .bind(account)
         .execute(&mut *tx)
         .await?;
-    let Some(pack) = get(&mut tx, account, id).await? else { return Ok(None) };
+    let Some(mut pack) = get(&mut tx, account, id).await? else { return Ok(None) };
     if done.rows_affected() == 1 {
+        let mut kept = Vec::with_capacity(pack.cards.len());
+        for c in std::mem::take(&mut pack.cards) {
+            if may_pack(&mut tx, account, &c).await? {
+                kept.push(c);
+            } else if c.kind == CardKind::Moment && c.account == account {
+                if let Ok(moment) = c.card_ref.parse::<i64>() {
+                    sqlx::query("UPDATE card_moments SET granted = 0 WHERE id = ?").bind(moment).execute(&mut *tx).await?;
+                }
+            }
+        }
+        pack.cards = kept;
+        let json = serde_json::to_string(&pack.cards).map_err(ApiError::internal)?;
+        sqlx::query("UPDATE pack_grants SET contents_json = ? WHERE id = ?").bind(json).bind(id).execute(&mut *tx).await?;
         for c in &pack.cards {
             let rarity = serde_json::to_value(c.rarity).map_err(ApiError::internal)?;
             sqlx::query(
