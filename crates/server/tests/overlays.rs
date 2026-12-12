@@ -220,7 +220,18 @@ async fn overlay_pages_serve_with_transparent_body_and_csp() {
     }
     // Every overlay as assembled, whether or not a route serves it.
     let overlays = autobracket_server::routes::assembled_overlays();
-    assert_eq!(overlays.iter().map(|o| o.0).collect::<Vec<_>>(), ["overlay-recap", "overlay-scorebug", "overlay-swing"]);
+    assert_eq!(
+        overlays.iter().map(|o| o.0).collect::<Vec<_>>(),
+        [
+            "overlay-channel-evalbar",
+            "overlay-channel-recap",
+            "overlay-channel-scorebug",
+            "overlay-channel-swing",
+            "overlay-recap",
+            "overlay-scorebug",
+            "overlay-swing",
+        ]
+    );
     for (name, html) in overlays {
         assert_eq!(copy_rule::prose_in(&html), Vec::<String>::new(), "{name}");
         assert!(!html.to_lowercase().contains("wrapped"), "{name}");

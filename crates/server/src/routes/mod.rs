@@ -14,6 +14,7 @@ use crate::state::AppState;
 mod account;
 mod admin;
 mod admin_web;
+mod channel;
 mod download;
 mod events;
 mod guesses;
@@ -122,6 +123,7 @@ pub fn router() -> Router<AppState> {
         .merge(setflow::router())
         .merge(site::router())
         .merge(crate::ladder::routes::router())
+        .merge(channel::router())
         .merge(crate::ladder::upload::router())
         .merge(packs::router())
         .merge(crate::ladder::relay::router())

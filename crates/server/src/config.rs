@@ -79,6 +79,9 @@ pub struct Config {
     /// a MediaMTX WebRTC viewer). Only its origin ([`Config::stream_origin`]) may be framed.
     #[serde(default)]
     pub stream_url: Option<String>,
+    /// The channel stream's options (`[stream]`): the channel overlays' key.
+    #[serde(default)]
+    pub stream: StreamConfig,
     /// The live relay (docs/design/live-relay.md): hosts stream their games here for the
     /// bracket page's live view. Display only. On by default.
     #[serde(default = "default_true")]
@@ -350,6 +353,17 @@ pub struct DownloadConfig {
     pub dir: std::path::PathBuf,
 }
 
+/// The `[stream]` table: the channel stream (one Twitch channel, produced by OBS), as opposed to
+/// a player's own overlays.
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct StreamConfig {
+    /// A root-only file holding the channel overlays' key (`/overlay/channel/{key}/...`,
+    /// `crate::channel`): a random token, read at start-up, never logged. Unset: every channel
+    /// overlay route is 404.
+    pub channel_overlay_key_file: Option<PathBuf>,
+}
+
 /// The `[site]` table.
 #[derive(Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -507,6 +521,7 @@ impl Config {
             no_show_grace_secs: default_no_show_grace_secs(),
             allow_direct_connect: false,
             stream_url: None,
+            stream: StreamConfig::default(),
             live_relay: true,
             live_demo: false,
             identity: None,

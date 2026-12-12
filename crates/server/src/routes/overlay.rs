@@ -37,7 +37,7 @@ fn not_found() -> ApiError {
 
 /// `body` as JSON that no cache keeps: an overlay key or what it unlocks is a bearer secret.
 /// `per_user`: the answer depends on who is signed in (`Vary: Cookie`).
-fn private_json(body: Value, per_user: bool) -> Response {
+pub(crate) fn private_json(body: Value, per_user: bool) -> Response {
     let mut res = (
         [(header::CACHE_CONTROL, "no-store")],
         Json(body),
@@ -297,20 +297,30 @@ pub async fn recap_json(State(state): State<AppState>, Path(key): Path<String>) 
     if opp_off > 0 {
         return Err(not_found());
     }
-    let r = recap::load(&mut conn, &share).await?.ok_or_else(not_found)?;
+    Ok(private_json(recap_overlay_json(&mut conn, &share, set_id).await?, false))
+}
+
+/// The recap overlay's data for recap `share` of set `set_id`: the names, the season, the panels
+/// and the cards, without its share id or game ids.
+pub(crate) async fn recap_overlay_json(
+    conn: &mut SqliteConnection,
+    share: &str,
+    set_id: i64,
+) -> Result<Value, ApiError> {
+    let r = recap::load(conn, share).await?.ok_or_else(not_found)?;
     let mut ids = vec![r.viewer];
     if let Some(recap::Card::Result { opponent, .. }) = r.cards.first() {
         ids.push(*opponent);
     }
-    let names: serde_json::Map<String, Value> = recap::names(&mut conn, &ids)
+    let names: serde_json::Map<String, Value> = recap::names(conn, &ids)
         .await?
         .into_iter()
         .map(|(id, n)| (id.to_string(), Value::String(n)))
         .collect();
-    let info = recap::set_info(&mut conn, &share).await?;
-    let mains = crate::ladder::routes::recap_mains(&mut conn, info.as_ref(), r.viewer).await?;
+    let info = recap::set_info(conn, share).await?;
+    let mains = crate::ladder::routes::recap_mains(conn, info.as_ref(), r.viewer).await?;
     let season = info.and_then(|i| i.season);
-    Ok(private_json(json!({
+    Ok(json!({
         "mains": mains,
         "set_id": set_id,
         "version": r.version,
@@ -319,5 +329,5 @@ pub async fn recap_json(State(state): State<AppState>, Path(key): Path<String>) 
         "season": season,
         "panels": recap::panels(&r.cards),
         "cards": r.cards,
-    }), false))
+    }))
 }

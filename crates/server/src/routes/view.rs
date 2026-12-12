@@ -253,6 +253,37 @@ const OVERLAY_SOURCES: &[(&str, &str, &str, &str, bool)] = &[
         include_str!("../../assets/pages/overlay-recap.js"),
         true,
     ),
+    // The channel overlays (`/overlay/channel/{key}/{kind}`, routes/channel.rs): the on-air set,
+    // not one player's. The scorebug and the recap reuse the player overlays' markup (the recap its
+    // script too: overlay.js points it at the channel's JSON).
+    (
+        "overlay-channel-evalbar",
+        "Win %",
+        include_str!("../../assets/pages/overlay-channel-evalbar.html"),
+        include_str!("../../assets/pages/overlay-channel-evalbar.js"),
+        false,
+    ),
+    (
+        "overlay-channel-scorebug",
+        "Scorebug",
+        include_str!("../../assets/pages/overlay-scorebug.html"),
+        include_str!("../../assets/pages/overlay-channel-scorebug.js"),
+        false,
+    ),
+    (
+        "overlay-channel-swing",
+        "Swing",
+        include_str!("../../assets/pages/overlay-swing.html"),
+        include_str!("../../assets/pages/overlay-channel-swing.js"),
+        false,
+    ),
+    (
+        "overlay-channel-recap",
+        "Recap",
+        include_str!("../../assets/pages/overlay-recap.html"),
+        include_str!("../../assets/pages/overlay-recap.js"),
+        true,
+    ),
 ];
 
 /// The `melee://` twin page's styles (`/l/`).

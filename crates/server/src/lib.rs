@@ -24,6 +24,7 @@ pub mod audit;
 pub mod auth;
 pub mod card_view;
 pub mod cards;
+pub mod channel;
 pub mod clips;
 pub mod config;
 pub mod db;
@@ -126,6 +127,7 @@ pub async fn build_app(cfg: Config, resim: Arc<dyn Resim>) -> anyhow::Result<(Ro
             .ok()
     });
     let live_stats = Arc::new(live_stats::LiveStats::new(win_model, models.analysis().clone()));
+    let channel = Arc::new(channel::Channel::from_config(&cfg)?);
     let state = AppState {
         cfg: Arc::new(cfg),
         db,
@@ -143,6 +145,7 @@ pub async fn build_app(cfg: Config, resim: Arc<dyn Resim>) -> anyhow::Result<(Ro
         jwks: Arc::new(jwks::Jwks::new().context("building the JWKS client")?),
         models: Arc::new(models),
         live_stats,
+        channel,
     };
 
     if state.cfg.worker_enabled {
