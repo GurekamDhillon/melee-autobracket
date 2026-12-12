@@ -38,7 +38,7 @@ The two branches below are unmerged and uncommitted (working trees only, on 3cb1
 
 ## Global Constraints
 
-- **GPU render only.** Every clip and poster frame is rendered on the box's NVIDIA GPU (headless wgpu + `h264_nvenc`; the mark and poster passes decode with `-hwaccel cuda`). There is no CPU or software path, and the worker fails loudly without a GPU. The VPS never renders or transcodes.
+- **GPU render only.** Every clip and poster frame is rendered on the box's NVIDIA GPU (headless wgpu + `h264_nvenc`; the mark and poster passes decode with `-hwaccel cuda`). The post pass's audio limiter and AAC encode run on the box's CPU, which is audio processing, not rendering. There is no CPU or software path for video, and the worker fails loudly without a GPU. The VPS never renders or transcodes.
 - **No secrets printed or logged:** `cw_` worker keys and the channel overlay key (and any URL holding it, such as the box's `director.json` URL). Tests assert this where a key passes through.
 - **Site copy rule:** player-facing strings are labels only. A new string of three or more words goes on `LABELS` in `crates/server/tests/common/copy_rule.rs` only if the spec's privacy table names it verbatim. Every other sentence or long label goes on `PENDING` for the owner, and the page ships with it as a placeholder.
 - **Privacy settings, default On:** `hl_list`, `hl_share`, `hl_feature`, `hl_twitch`, `hl_opp_clip`, `live_onair` are `INTEGER NOT NULL DEFAULT 1` on `accounts`. A clip involves both players, so a use is allowed only if both players allow it. Turning a setting Off applies at the next request; no cache may hold a clip past it.
@@ -46,7 +46,10 @@ The two branches below are unmerged and uncommitted (working trees only, on 3cb1
 - **Licence:** site code AGPL-3.0+ (new files carry no other licence).
 - **Disc data never committed:** no ISO, no game-derived assets, no rendered footage in either repo. Test fixtures are synthetic.
 - **No player CLI:** players act through the site only. The admin CLI is for the operator (coordinator).
-- **Stream first:** the box worker claims nothing while `director.json` `set` is non-null, or while `director.json` cannot be read. A running job is handed back as `paused`.
+- **Stream first:** the box worker claims nothing while `director.json` `set` is non-null, or while `director.json` cannot be read. A running job is handed back as `paused`. (Box load test, Dec 11: rendering while streaming skipped 0 frames at 1080p and at 720p. The gate stays because a spectate and a render at once is untested.)
+- **Audio headroom:** every uploaded clip's true peak is ≤ −1 dBTP, measured with ffmpeg `ebur128=peak=true` (Task 16). Box load test: raw fixed-window clips peak at 0.0 dBFS.
+- **Render cost (box load test):** an 8 s clip takes about 30 s wall time, because `clip` replays the game from frame −123; it is bound by capture and the pipe (about 43.5 fps), not by the GPU. Size per 8 s clip: 1080p 34.7 MB, 720p 15.8 MB. The 120 s lease with a 30 s heartbeat covers it.
+- **`MELEE_FFMPEG`:** the worker always passes the resolved absolute ffmpeg path to the exe. ffmpeg is not on the box's PATH.
 - **Limits fixed by the spec:** keep at most 3 automatic clips per set and at most 2 from one game. Automatic window: swing `from_frame - 90` to `to_frame + 90`, capped at 480 frames around the centre. Player clips: 240–480 frames (4–8 s), up to 5 per player per set, within 7 days of the set ending, only on counted games of done sets. Player clips claim first, then automatic clips, then cards. Hidden files are deleted 30 days after hiding. The playlist holds up to 20 clips.
 
 ## Review Focus
@@ -100,9 +103,12 @@ The two branches below are unmerged and uncommitted (working trees only, on 3cb1
 ## Task 2: Worker API by job id, `job_kind`, priority, poster upload
 
 **Files:**
-- Modify: `crates/server/src/clips.rs` (claim, heartbeat, replay, upload, fail, workers; router)
+- Modify: `crates/server/src/clips.rs` (claim, heartbeat, replay, upload, fail, workers; router; the `clip_max_bytes_defaults_and_bounds` unit test)
+- Modify: `crates/server/src/ladder/config.rs:253` (`default_clip_max_bytes`)
 - Create: `crates/server/tests/clip_jobs.rs`
-- Modify: `docs/api.md` §9
+- Modify: `docs/api.md` §9, `docs/ladder.md:582` (the config line, CRLF)
+
+**Upload size (box load test, Dec 11):** an 8 s highlight at 1080p is 34.7 MB (720p: 15.8 MB; h264 High, AAC 48 kHz stereo at 192k). Today's default `clip_max_bytes` is 24 MiB, so every highlight upload would get 413. Raise the default to **48 MiB** (`48 << 20`). The 64 MiB bound stays. The coordinator checks that the staging and production `autobracket.toml` files set no lower value. VPS disk: plan for about 35 MB per highlight and about 105 MB per set.
 
 **Interfaces:**
 - Consumes: Task 1's `clip_jobs`, `JobKind`, `PRIO_*`, `card_job`.
@@ -117,8 +123,9 @@ The two branches below are unmerged and uncommitted (working trees only, on 3cb1
   - `a_legacy_heartbeat_renews_the_card_job_by_moment`: a card job whose id ≠ its moment (insert one row first to shift ids). Claim it, then heartbeat `{"jobs":[moment]}` → `held == [moment]`, and `claimed_at` moved on that job's row.
   - `job_routes_upload_and_fail_by_job_id`: claim a highlight. `GET /v1/clips/jobs/{job}/replay` → 200. `PUT /v1/clips/jobs/{job}/poster` with `[0xFF,0xD8,0xFF,…]` → 200, and `poster` = `poster_name(job, sha)` with the file on disk. `PUT /v1/clips/jobs/{job}` → `state == "ready"` and `file == clip_name(job, sha)`. A second worker's `fail` → 409 `lease`.
   - `a_poster_is_a_small_jpeg`: no SOI → 400 `not_jpeg`; over `POSTER_MAX_BYTES` → 413 `too_large`; no lease → 409 `lease`.
+  - `a_full_size_1080p_highlight_uploads`: a 36,000,000-byte body (an `ftyp` box, then zeros) on a default-config app → 200 `ready`. In `clips.rs`'s unit test, the default becomes `48 << 20`.
 - [ ] **Step 2: Run** `--test clip_jobs` → FAIL (404 on the job routes; the highlight job handed to an old worker).
-- [ ] **Step 3: Implement.** The claim query adds `prio` and the highlight gate: highlight rows only when the advert holds every `HIGHLIGHT_NEEDS`. Order by `prio, season_id DESC, CASE job_kind WHEN 'card' THEN ref_id ELSE -id END` (cards keep today's moment order; highlights go newest first). The job routes take `Path<i64>` job ids through a `job_of` like `moment_of`. Upload removes older files by job id. Poster upload is `upload_route`'s write-then-rename at `poster_name`, allowed while the lease is held or the job is `ready`. The heartbeat handles both lists. `workers_route` `jobs` lists job ids.
+- [ ] **Step 3: Implement.** Raise `default_clip_max_bytes` to `48 << 20`. The claim query adds `prio` and the highlight gate: highlight rows only when the advert holds every `HIGHLIGHT_NEEDS`. Order by `prio, season_id DESC, CASE job_kind WHEN 'card' THEN ref_id ELSE -id END` (cards keep today's moment order; highlights go newest first). The job routes take `Path<i64>` job ids through a `job_of` like `moment_of`. Upload removes older files by job id. Poster upload is `upload_route`'s write-then-rename at `poster_name`, allowed while the lease is held or the job is `ready`. The heartbeat handles both lists. `workers_route` `jobs` lists job ids.
 - [ ] **Step 4: Run** `--test clip_jobs --test card_clips` → PASS.
 - [ ] **Step 5: Docs.** In `docs/api.md` §9, document the job routes, `job_kind`, `job_ids`, the poster route, the claim order and that the legacy routes are aliases kept until every worker is updated.
 - [ ] **Step 6: Commit** `clips: worker API by job id, highlight jobs behind the highlight cap, poster upload`.
@@ -196,6 +203,8 @@ The two branches below are unmerged and uncommitted (working trees only, on 3cb1
   - `pub fn top(c: Vec<Candidate>) -> Vec<Candidate>`: by score descending, then `game_no`, then `from`. At most `KEEP_PER_GAME` per game and `KEEP_PER_SET` in all.
 
 **Decision recorded here (spec vs code):** the spec's "bonus for kills at high percent" cannot be computed. Stored swings carry no percent, and the builder-check resolution forbids re-parsing replays. A `Stock` swing gets a flat `STOCK_BONUS` instead.
+
+**Decision recorded here (`melee.exe clip --auto --max N --min-score S`):** the engine's own moment picker exists, but this plan does not use it. The spec makes the site's picker, which works from stored swings, authoritative. Running `--auto` would replay the whole game on the box (about 30 s each) just to pick candidates, and it would put the choice of clips on the box rather than the site. It could later help as a second opinion that adjusts scores, if the owner wants that.
 
 - [ ] **Step 1: Write failing unit tests:**
   - `windows_pad_ninety_and_cap_around_the_centre`: swing 1000..1100 → (910, 1190). Swing 1000..1500 → centre 1250 → (1010, 1490). Swing −120..−100 → from −123. Swing ending at `last_frame − 10` → to = `last_frame`.
@@ -477,6 +486,7 @@ Repo `E:\Projects\clip-worker-wt`, branch `tools/clip-worker`.
   - `Http.replay(job_id, dest)`, `Http.upload(job_id, mp4, sha)`, `Http.poster(job_id, jpg, sha)`, `Http.fail(job_id, reason)` on `/v1/clips/jobs/{id}…`. `Http.heartbeat(job_ids, …)` sends `{"job_ids": […]}` and reads `held_jobs`/`lost_jobs`.
   - `poster_command(cfg, mp4, out, at_secs) -> list[str]`: `ffmpeg -hwaccel cuda -ss {at} -i mp4 -frames:v 1 -vf scale=1280:-2 -q:v 3 out.jpg`, with `at` = the clip's middle. A failed poster is logged and the mp4 is still uploaded (no poster).
   - Config: `min_free_gb` (default 20; replaces the `MIN_FREE_BYTES` constant) and `max_work_gb` (default 2): no claim while `work_dir` holds more than that.
+  - **`MELEE_FFMPEG` always set (box load test: ffmpeg is not on the box's PATH).** `def resolve_tool(name: str) -> Path | None` accepts an absolute path to an existing file, or a name found on PATH. `load_config` raises `ConfigError` when `ffmpeg` or `ffprobe` cannot be resolved. `Config` keeps the resolved absolute paths. `clip_env` sets `MELEE_FFMPEG` to that path unconditionally (today it is set only if `shutil.which` finds it). `gpu_ready`, `check_clip` and every later pass use the same paths.
   - Every log line and window title names the job as `job <id> (<kind>)`.
 
 - [ ] **Step 1: Write failing tests** (pytest with the existing fakes):
@@ -487,12 +497,13 @@ Repo `E:\Projects\clip-worker-wt`, branch `tools/clip-worker`.
   - `test_a_poster_failure_still_uploads_the_clip`.
   - `test_disk_limits_are_config`: `min_free_gb = 3` with 4 GB free → ready. A `work_dir` over `max_work_gb` → "work dir over 2 GB".
   - `test_bad_jobs_are_refused` gains: a missing `job_kind`, and an unknown `job_kind`.
+  - `test_ffmpeg_off_path_is_resolved_and_passed_to_the_exe`: config `ffmpeg = "<tmp>/bin/ffmpeg.exe"` (an existing file, not on PATH, which the test empties) → `clip_env(...)["MELEE_FFMPEG"]` is that absolute path. `ffmpeg = "nope"` and not on PATH → `ConfigError`.
   - Update `test_clip_command_is_the_spec_format` and the probe helper for the size argument.
 - [ ] **Step 2: Run** `python -m pytest tools/clips -q` → FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** → PASS (the NVENC end-to-end test is skipped without an NVIDIA GPU, as today).
 - [ ] **Step 5: Docs.** README: the job routes, the sizes, the poster, the two disk keys, and the `highlight` cap. `worker.example.toml`: the new keys.
-- [ ] **Step 6: Commit** `tools/clips: job ids, 1080p highlights, poster frame, disk limits`.
+- [ ] **Step 6: Commit** `tools/clips: job ids, 1080p highlights, poster frame, disk limits, MELEE_FFMPEG always set`.
 
 ## Task 15: Worker: the `director.json` gate
 
@@ -520,28 +531,35 @@ Repo `E:\Projects\clip-worker-wt`, branch `tools/clip-worker`.
 - [ ] **Step 5: Docs.** README "Rules it keeps": stream first.
 - [ ] **Step 6: Commit** `tools/clips: pause while a set is on air (director.json set)`.
 
-## Task 16: Worker: the melee.rs mark (2 s budget)
+## Task 16: Worker: one post pass with a −1 dBTP audio limiter and the optional mark (2 s budget for the mark)
 
 **Files:** as Task 14.
 
+**Why (box load test, Dec 11):** clips with a fixed window peak at 0.0 dBFS, so they likely clip. Every clip, card or highlight, goes through one post pass. The audio always gets a true-peak limiter. The video gets the melee.rs mark only when `mark_png` is set. The fix lives in the worker, not in the engine's clip mix: that mix is in the game repo, outside this plan. If the engine later gains headroom, the limiter stays harmless.
+
 **Interfaces:**
 - Produces:
+  - `TRUE_PEAK_MAX_DB = -1.0`; `LIMIT_DB = -1.5` (the limiter's ceiling; the AAC re-encode can overshoot it a little, so it sits below the target).
+  - `audio_filter(limit_db: float) -> str`: `aresample=192000,alimiter=limit={10**(limit_db/20):.4f}:attack=1:release=50:level=disabled,aresample=48000`. The 4× oversampling makes the limiter act on true peaks.
   - Config `mark_png` (optional path; unset means no mark). The brand-kit asset is a PNG of the mark from the site repo's `brand/dist/logo/` (e.g. `monogram-transparent-1024.png`, scaled by the filter). The file is copied to the box; it is not disc data.
-  - `mark_command(cfg, src: Path, out: Path, size: tuple[int, int]) -> list[str]`: `ffmpeg -hwaccel cuda -hwaccel_output_format cuda -i src -i mark.png -filter_complex "[1:v]scale=-1:{h//12},format=yuva420p,hwupload_cuda[m];[0:v][m]overlay_cuda=x=W-w-{h//27}:y=H-h-{h//27}" -c:v h264_nvenc -preset p5 -c:a copy -movflags +faststart out`.
-  - After `check_clip` passes, the mark pass runs with a 30 s timeout. The worker logs `mark: <secs> s`, checks the marked file again, and uploads it. If the mark fails or its check fails, it logs the reason and uploads the unmarked clip.
-  - The 2 s rule is a measurement, not a runtime switch. The box checklist (Task 17) reads the `mark:` lines. If the median is over 2.0 s, the box config leaves `mark_png` unset.
+  - `post_command(cfg, src: Path, out: Path, size: tuple[int, int], limit_db: float = LIMIT_DB) -> list[str]`. Audio always gets `-af <audio_filter> -c:a aac -b:a 192k -ar 48000 -ac 2`. Without a mark: `-c:v copy`. With a mark: `-hwaccel cuda -hwaccel_output_format cuda -i src -i mark.png -filter_complex "[1:v]scale=-1:{h//12},format=yuva420p,hwupload_cuda[m];[0:v][m]overlay_cuda=x=W-w-{h//27}:y=H-h-{h//27}" -c:v h264_nvenc -preset p5`. Always `-movflags +faststart`.
+  - `parse_true_peak(text: str) -> float | None` reads the `True peak:` → `Peak: X dBFS` value from ffmpeg's `ebur128=peak=true` summary. `check_clip` gains a `max_true_peak` argument: the post pass's output must measure ≤ `TRUE_PEAK_MAX_DB`, and the audible check (> −40 dB) still applies.
+  - Order after the render: `check_clip` on the raw render (size, codec, audible), then the post pass (30 s timeout), then `check_clip` with `max_true_peak = -1.0`. If the peak is still over, run the pass once more with `limit_db = -3.0`. If it is still over after that, `fail(job, "error")`. A failed mark (an `overlay_cuda` error) falls back to the limiter-only pass, never to an unlimited clip.
+  - Log `post: <secs> s, mark <on|off>, true peak <x> dBTP`. The 2 s budget is about the mark's extra cost, and it is a measurement, not a runtime switch. Task 17 compares the median `post:` time with and without the mark. If the mark adds over 2.0 s, the box config leaves `mark_png` unset. The limiter always stays.
 
 - [ ] **Step 1: Write failing tests:**
-  - `test_mark_command_is_gpu_only`: the command holds `-hwaccel cuda`, `overlay_cuda`, `h264_nvenc`, `-c:a copy` and `+faststart`, and holds no `libx264` and no plain `overlay=`.
-  - `test_no_mark_png_means_no_mark_pass`.
-  - `test_a_failed_mark_uploads_the_unmarked_clip`.
-  - `test_the_mark_time_is_logged`.
-  - Extend `test_fake_renderer_nvenc_end_to_end` (skipped without NVIDIA): with a generated 64×64 RGBA PNG as `mark_png`, the marked clip passes `check_clip` at 1920x1080, and the mark pass's seconds are logged.
-- [ ] **Step 2: Run** → FAIL.
+  - `test_post_pass_without_a_mark_copies_video_and_limits_audio`: the command holds `-c:v copy`, `alimiter`, `aresample=192000` and `+faststart`, and no `-hwaccel`.
+  - `test_post_pass_with_a_mark_is_gpu_only`: the command holds `-hwaccel cuda`, `overlay_cuda`, `h264_nvenc` and `alimiter`, and holds no `libx264` and no plain `overlay=`.
+  - `test_parse_true_peak`: a captured `ebur128` summary with `Peak: -1.2 dBFS` → −1.2; text with no summary → None.
+  - `test_a_hot_clip_is_limited_again_then_failed`: fake peaks −0.4, then −0.6 → second pass at `limit_db -3.0`, then `fail(job, "error")`, no upload. Fake peaks −0.4, then −1.8 → uploaded.
+  - `test_a_failed_mark_falls_back_to_the_limiter_only_pass`.
+  - `test_the_post_time_and_peak_are_logged`.
+  - Extend `test_fake_renderer_nvenc_end_to_end` (skipped without NVIDIA): `fake_clip_exe.py` writes a full-scale sine (0 dBFS peak). After the post pass, `ebur128` measures the true peak ≤ −1.0 dBTP and the clip still passes the audible check. Run it once with a generated 64×64 RGBA PNG as `mark_png` (1920x1080) and once without.
+- [ ] **Step 2: Run** `python -m pytest tools/clips -q` → FAIL.
 - [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** → PASS. On the desktop (has NVIDIA): the end-to-end test runs, not skipped.
-- [ ] **Step 5: Docs.** README: the mark and how to measure its cost.
-- [ ] **Step 6: Commit** `tools/clips: optional melee.rs mark burned in on the GPU`.
+- [ ] **Step 4: Run** → PASS. On the desktop (has NVIDIA), the end-to-end test runs, not skipped, and asserts peak ≤ −1 dBTP.
+- [ ] **Step 5: Docs.** README "Clip check": the −1 dBTP rule, the post pass, and how to measure the mark's cost.
+- [ ] **Step 6: Commit** `tools/clips: post pass with a -1 dBTP limiter and the optional mark`.
 
 ## Task 17: Hand-off checklist for the GPU box session
 
@@ -553,12 +571,12 @@ This is the one document file the plan creates. The box session needs it, and it
 **Content (each step written as a checkbox with its check):**
 - [ ] **Step 1: Write `BOX-HANDOFF.md`** with these sections:
   1. **Before (coordinator, on the VPS, not the box):** after Tasks 1–12 are deployed, run `autobracket admin clips key add gpubox` with the admin CLI on the VPS. Send the printed `cw_` key to the box session over the agreed private route (tailcat), never in chat logs, Discord or commits. Record only the key id.
-  2. **Install (box session, owner OK required):** the worker at a pinned engine build (`engine_exe` + `engine_sha256`; not a lane build). Config: `name = "gpubox"`, `key_file`, `director_url_file` (the Idle box's own `director.json` URL with the channel key, from the box's OBS setup; never printed), `min_free_gb` fitting the box's disk, `max_work_gb = 2`, `slots = 1`, `caps = ["gpu","nvenc","highlight"]`, `mark_png` (only if step 5 passes). The ISO comes from the box's own `.env`; it never leaves the box. Run it as a standing service (a startup scheduled task or NSSM) at below-normal priority, then confirm one render works under that account. If the service account cannot reach the GPU, run it as a logon task in the streaming user's session.
-  3. **Preflight:** `python tools/clips/card_clip_worker.py --config <cfg> --check` passes (GPU, NVENC, engine sha, ISO, director readable).
+  2. **Install (box session, owner OK required):** the worker at a pinned engine build (`engine_exe` + `engine_sha256`; not a lane build). Config: `name = "gpubox"`, `key_file`, `director_url_file` (the Idle box's own `director.json` URL with the channel key, from the box's OBS setup; never printed), `min_free_gb` fitting the box's disk, `max_work_gb = 2`, `slots = 1`, `caps = ["gpu","nvenc","highlight"]`, `ffmpeg` and `ffprobe` as **absolute paths** (ffmpeg is not on the box's PATH; the worker refuses to start unless both resolve, and it passes `MELEE_FFMPEG` to the exe), `mark_png` (only if step 5 passes). The ISO comes from the box's own `.env`; it never leaves the box. Run it as a standing service (a startup scheduled task or NSSM) at below-normal priority, then confirm one render works under that account. If the service account cannot reach the GPU, run it as a logon task in the streaming user's session.
+  3. **Preflight:** `python tools/clips/card_clip_worker.py --config <cfg> --check` passes (GPU, NVENC, engine sha, ISO, director readable, ffmpeg resolved).
   4. **Pause/resume with a fixture:** point `director_url_file` at a local file server holding `{"set": {"event":0,"set":1}}`. The worker logs `on air` and claims nothing. Change it to `{"set": null}` → it claims. Restore the real URL.
-  5. **Mark cost:** render 5 highlights with `mark_png` set and read the `mark:` log lines. If the median is over 2.0 s, unset `mark_png` and report the numbers.
+  5. **Mark cost and audio:** render 5 highlights without `mark_png` and 5 with it, then read the `post:` log lines. If the mark adds over 2.0 s to the median post time, unset `mark_png`. Every line must show a true peak ≤ −1 dBTP. Report both medians and the worst peak. Expect about 30 s of render per clip before the post pass (load test).
   6. **Idle loop source:** on the Idle scene, add a Browser source at `https://<site>/overlay/channel/<key>/highlights`, 1920×1080, "Control audio via OBS" on, placed above the idle graphic. That source is the only one on Idle with audio; the idle graphic stays silent.
-  7. **Skipped frames (zero-lag rule):** with the stream running on the Idle scene, read OBS Stats (skipped frames due to encoding lag, rendering lag) for 10 minutes with the worker stopped, then 10 minutes during renders. Report both. Any increase in skipped frames during renders means: stop the worker and report; do not tune it on the box without the owner.
+  7. **Skipped frames (zero-lag rule):** with the stream running on the Idle scene, read OBS Stats (skipped frames due to encoding lag, rendering lag) for 10 minutes with the worker stopped, then 10 minutes during renders. Then do one run with a ladder set spectated on air while a render is running: start a render, then make the set go on air. The worker must hand the job back within about 5 s, and the stream must skip no frames. The Dec 11 load test already showed 0 skipped frames for renders alone at 1080p and at 720p. Report all three. Any increase in skipped frames during renders means: stop the worker and report; do not tune it on the box without the owner.
   8. **Report back to the coordinator:** the key id (never the key), the service name, one job id rendered, the mark median, the skipped-frame numbers.
 - [ ] **Step 2: Commit** `tools/clips: GPU box hand-off checklist`.
 
@@ -566,7 +584,7 @@ This is the one document file the plan creates. The box session needs it, and it
 
 ## Self-review (done while writing)
 
-- **Spec coverage.** Data → T1, T3. Automatic picking → T4, T5. Clip this → T8. Rendering → T14–T16 (box: T17). Visibility and curation → T6, T9–T11. Twitch loop → T12 (box: T17). Privacy table → T3 (columns, rule), T6 (`hl_list`, `hl_share`), T10–T11 (`hl_feature`), T12 (`hl_twitch`), T8 (`hl_opp_clip`), T13 (`live_onair`), T7 (settings page). Testing section → each task; "card clips still served after the migration" → T1 Step 6; "og tags present" → T9. Disk ≤ 2 GB → T14. Fallback desktop worker → unchanged key and config (README in T14).
-- **Spec vs code contradictions found** (each recorded at its task): file rename in a SQL migration (T1); kill percent not in stored swings (T4); the recap worker has no per-set queue (T8); §4 "let the job finish" vs the resolution's "hand back as paused" (T15); the idle graphic lives in OBS, not on the site (T12); "Public recaps" vs the approved label "Show my set recaps publicly" (T7); one `.mp4` address cannot follow both `hl_share` and `hl_list`, so the share link and the list play from two addresses (T6); "player pages" means the account-keyed ladder page (T11); "melee.rs/stream" for `live_onair` (T13); the worker's fixed 20 GB free-space floor vs the box's 25 GB cap (T14, now config). No profile-hide setting exists yet, so that part of "visible" is empty today.
+- **Spec coverage.** Data → T1, T3. Automatic picking → T4, T5. Clip this → T8. Rendering → T14–T16 (box: T17). Visibility and curation → T6, T9–T11. Twitch loop → T12 (box: T17). Privacy table → T3 (columns, rule), T6 (`hl_list`, `hl_share`), T10–T11 (`hl_feature`), T12 (`hl_twitch`), T8 (`hl_opp_clip`), T13 (`live_onair`), T7 (settings page). Testing section → each task; "card clips still served after the migration" → T1 Step 6; "og tags present" → T9. Disk ≤ 2 GB → T14. Coordinator load-test facts (Dec 11): 1080p size vs `clip_max_bytes` → T2; audio clipping → T16; `MELEE_FFMPEG` off PATH → T14, T17; render time and stream safety → Global Constraints, T17; `clip --auto` → T4 (not used). Fallback desktop worker → unchanged key and config (README in T14).
+- **Spec vs code contradictions found** (each recorded at its task): file rename in a SQL migration (T1); kill percent not in stored swings (T4); the recap worker has no per-set queue (T8); §4 "let the job finish" vs the resolution's "hand back as paused" (T15); the idle graphic lives in OBS, not on the site (T12); "Public recaps" vs the approved label "Show my set recaps publicly" (T7); one `.mp4` address cannot follow both `hl_share` and `hl_list`, so the share link and the list play from two addresses (T6); "player pages" means the account-keyed ladder page (T11); "melee.rs/stream" for `live_onair` (T13); the worker's fixed 20 GB free-space floor vs the box's 25 GB cap (T14, now config); a 1080p highlight (34.7 MB) is over the default `clip_max_bytes` of 24 MiB, so every upload would get 413 (T2 raises the default to 48 MiB). No profile-hide setting exists yet, so that part of "visible" is empty today.
 - **Type consistency.** `JobKind`, `PRIO_*`, `clip_name(job, sha)`, `poster_name(job, sha)`, `serve_file(...)` (T1/T2) are used by T5/T6. `Use`, `Prefs`, `Facts`, `visible`, `load`, `may`, `BASE_SQL`, `use_sql` (T3) are used by T6, T8, T10–T13. `create`, `queue_highlight` (T5) are used by T8. Claim JSON `job`/`job_kind` (T2) is read by T14. `ClipJson` (T6) is used by T8–T11.
 - **Review Focus.** Its five items have their tests in T6 (1, 4), T15 (2), T2 (3) and T8 (5).
