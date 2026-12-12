@@ -202,9 +202,9 @@ async fn the_loser_picks_and_the_winner_cannot() {
     assert_eq!(body["phase"], "ready");
     let qa = queue(&app, "sub-1").await;
     assert_eq!((qa["chosen_stage"].as_i64(), qa["picker"].clone()), (Some(BF), Value::Null));
-    // A stage outside the legal list is refused.
-    won(&app, id, 2, BF, 0).await;
-    let (code, body) = pick(&app, "sub-2", id, 1).await;
+    // A stage outside the legal list is refused (game 3, 1-1: side a lost game 2 and picks).
+    won(&app, id, 2, BF, 1).await;
+    let (code, body) = pick(&app, "sub-1", id, 1).await;
     assert_eq!((code, body["code"].as_str()), (409, Some("not_in_pool")), "{body}");
 }
 
