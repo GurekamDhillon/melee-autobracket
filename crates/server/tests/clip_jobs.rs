@@ -87,12 +87,17 @@ async fn world(app: &TestApp) -> World {
 
 /// A queued card job of a new moment of `w.a` (window 0..=100) → `(moment, job id)`.
 async fn card(app: &TestApp, w: &World, frame: i64) -> (i64, i64) {
+    card_on(app, w, w.game, frame).await
+}
+
+/// `card` on another game of the same world (card_moments is unique per game and side).
+async fn card_on(app: &TestApp, w: &World, game_id: i64, frame: i64) -> (i64, i64) {
     let db = &app.state.db;
     let m: i64 = sqlx::query_scalar(
         "INSERT INTO card_moments (game_id, side, account_id, season_id, frame, move, value, kill, created_at)
          VALUES (?, ?, ?, ?, ?, 'knee', 100, 1, 1) RETURNING id",
     )
-    .bind(w.game)
+    .bind(game_id)
     .bind(frame % 2)
     .bind(w.a)
     .bind(w.season)
@@ -448,4 +453,126 @@ async fn claim_includes_skin_map_for_approved_public_only() {
     sqlx::query("UPDATE skin_reports SET verified = 0").execute(db).await.unwrap();
     free().await;
     assert_eq!(skins_of(claim(&app, &key, 1, &caps).await), json!({"v": 1, "ports": []}));
+}
+
+async fn revoke_rendered_skins(trigger: &str, default_skin: bool) {
+    use autobracket_server::testkit::TestWeb;
+    let app = TestApp::spawn_identity(|cfg| {
+        cfg.ladder = Some(LadderConfig { members_only: false, ..LadderConfig::default() });
+    }).await;
+    let w = world(&app).await;
+    let db = &app.state.db;
+    let key = worker_key(&app, "box").await;
+    // An existing retail render must survive every revocation unchanged.
+    // On a second game of the set: card_moments allows one moment per game and side.
+    let set: i64 = sqlx::query_scalar("SELECT set_id FROM ladder_games WHERE id = ?").bind(w.game).fetch_one(db).await.unwrap();
+    let other = game(&app, set, 2).await;
+    let (_, unaffected) = card_on(&app, &w, other, 20).await;
+    assert_eq!(claim(&app, &key, 1, &HIGHLIGHT_NEEDS).await.len(), 1);
+    assert_eq!(put(&app, &format!("/v1/clips/jobs/{unaffected}"), &key, mp4(b"retail")).await.status(), 200);
+    let sha = "d".repeat(64);
+    let skin: i64 = sqlx::query_scalar(
+        "INSERT INTO skins (skin_key, sha256, nucleus_mod, nucleus_file, character, colour, title, author, page_url, state, created_at, updated_at)
+         VALUES (?, ?, 1, 1, 0, 0, 'skin', '', '', 'approved', 1, 1) RETURNING id",
+    ).bind(&sha).bind(&sha).fetch_one(db).await.unwrap();
+    sqlx::query("UPDATE accounts SET skin_public = 1 WHERE id = ?").bind(w.a).execute(db).await.unwrap();
+    if default_skin {
+        sqlx::query("INSERT INTO skin_defaults (character, colour, skin_id, set_by, set_at) VALUES (0, 0, ?, 0, 1)")
+            .bind(skin).execute(db).await.unwrap();
+    } else {
+        sqlx::query("INSERT INTO skin_reports (account_id, set_id, game_no, game_key, port, skin_id, game_id, verified, created_at) SELECT ?, set_id, 1, game_key, 1, ?, id, 1, 1 FROM ladder_games WHERE id = ?")
+            .bind(w.a).bind(skin).bind(w.game).execute(db).await.unwrap();
+    }
+    let (moment, card_job) = card(&app, &w, 22).await;
+    let (_, in_flight) = card(&app, &w, 23).await;
+    let share = "0123456789abcdef0123456789abcdef";
+    let hl: i64 = sqlx::query_scalar(
+        "INSERT INTO highlights (share_id, set_id, game_id, kind, subject_side, from_frame, to_frame, created_at)
+         SELECT ?, set_id, id, 'auto_kill', 0, 0, 100, 1 FROM ladder_games WHERE id = ? RETURNING id",
+    ).bind(share).bind(w.game).fetch_one(db).await.unwrap();
+    let hl_job = {
+        let mut conn = db.acquire().await.unwrap();
+        clips::queue_highlight(&mut conn, hl, 1).await.unwrap()
+    };
+    let jobs = claim(&app, &key, 4, &HIGHLIGHT_NEEDS).await;
+    assert_eq!(jobs.len(), 3);
+    for job in &jobs {
+        assert_eq!(job["skins"]["ports"][0]["sha256"], sha);
+        let id = job["job"].as_i64().unwrap();
+        let stored: String = sqlx::query_scalar("SELECT skin_map FROM clip_jobs WHERE id = ?")
+            .bind(id).fetch_one(db).await.unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&stored).unwrap(), job["skins"]);
+        let owner: Option<i64> = sqlx::query_scalar("SELECT account_id FROM clip_job_skins WHERE job_id = ?")
+            .bind(id).fetch_one(db).await.unwrap();
+        assert_eq!(owner, if default_skin { None } else { Some(w.a) });
+    }
+    for job in [card_job, hl_job] {
+        assert_eq!(put(&app, &format!("/v1/clips/jobs/{job}"), &key, mp4(b"skinned")).await.status(), 200);
+        assert_eq!(put(&app, &format!("/v1/clips/jobs/{job}/poster"), &key, jpeg(b"skin")).await.status(), 200);
+    }
+    let paths = [format!("/cards/clip/{moment}.mp4"), format!("/clips/{share}.mp4"), format!("/clips/{share}.jpg")];
+    for path in &paths {
+        assert_eq!(reqwest::get(format!("{}{path}", app.url)).await.unwrap().status(), 200, "{path}");
+    }
+    let res = reqwest::get(format!("{}{}", app.url, paths[0])).await.unwrap();
+    assert_eq!(res.headers()["cache-control"], "public, no-cache");
+    // An opponent's privacy switch must not withdraw this player's render (or a default).
+    assert_eq!(app.web(&TestWeb::player("b")).post_json("/account/api/settings", &json!({"skin_public": false})).await.status(), 204);
+    let ready: String = sqlx::query_scalar("SELECT state FROM clip_jobs WHERE id = ?").bind(card_job).fetch_one(db).await.unwrap();
+    assert_eq!(ready, "ready");
+    let revoke = || async {
+        if trigger == "privacy" {
+            app.web(&TestWeb::player("a")).post_json("/account/api/settings", &json!({"skin_public": false})).await
+        } else {
+            app.web(&TestWeb::admin("admin")).post_json(&format!("/admin/api/skins/{skin}/state"), &json!({"state": trigger})).await
+        }
+    };
+    for job in [card_job, hl_job, in_flight] {
+        sqlx::query("INSERT INTO clip_job_engines (job_id, engine, created_at) VALUES (?, 'old-engine', 1)")
+            .bind(job).execute(db).await.unwrap();
+    }
+    assert_eq!(revoke().await.status(), 204);
+    for job in [card_job, hl_job, in_flight] {
+        let row: (String, Option<String>, Option<String>, Option<i64>, i64, i64, i64, bool) = sqlx::query_as(
+            "SELECT state, file, poster, claimed_by, attempts, from_frame, to_frame, retail_only FROM clip_jobs WHERE id = ?",
+        ).bind(job).fetch_one(db).await.unwrap();
+        assert_eq!(row, ("queued".into(), None, None, None, 0, 0, 100, true));
+    }
+    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM clip_job_engines").fetch_one(db).await.unwrap();
+    assert_eq!(n, 0);
+    for path in &paths {
+        assert_eq!(reqwest::get(format!("{}{path}", app.url)).await.unwrap().status(), 404, "{path}");
+    }
+    assert_eq!(put(&app, &format!("/v1/clips/jobs/{in_flight}"), &key, mp4(b"stale")).await.status(), 409);
+    let ready: String = sqlx::query_scalar("SELECT state FROM clip_jobs WHERE id = ?").bind(unaffected).fetch_one(db).await.unwrap();
+    assert_eq!(ready, "ready");
+    // Retail replacements can be claimed, and repeating the same revocation cannot reset them.
+    let jobs = claim(&app, &key, 4, &HIGHLIGHT_NEEDS).await;
+    assert_eq!(jobs.len(), 3);
+    assert!(jobs.iter().all(|j| j["skins"] == json!({"v": 1, "ports": []})));
+    assert_eq!(revoke().await.status(), 204);
+    for job in [card_job, hl_job, in_flight] {
+        let state: String = sqlx::query_scalar("SELECT state FROM clip_jobs WHERE id = ?").bind(job).fetch_one(db).await.unwrap();
+        assert_eq!(state, "rendering");
+        assert_eq!(put(&app, &format!("/v1/clips/jobs/{job}"), &key, mp4(b"replacement")).await.status(), 200);
+    }
+    for path in &paths[..2] {
+        let res = reqwest::get(format!("{}{path}", app.url)).await.unwrap();
+        assert_eq!(res.status(), 200);
+        assert_eq!(res.bytes().await.unwrap().as_ref(), mp4(b"replacement").as_slice());
+    }
+}
+
+#[tokio::test]
+async fn privacy_revocation_requeues_card_and_highlight_renders() {
+    revoke_rendered_skins("privacy", false).await;
+}
+
+#[tokio::test]
+async fn approval_revocation_requeues_card_and_highlight_renders() {
+    for state in ["rejected", "pending"] {
+        for default_skin in [false, true] {
+            revoke_rendered_skins(state, default_skin).await;
+        }
+    }
 }

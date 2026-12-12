@@ -94,6 +94,11 @@ async fn set_settings(
     for g in given {
         q = q.bind(g.map(i64::from));
     }
-    q.bind(user.account_id).execute(&state.db).await?;
+    let mut tx = crate::db::begin_write(&state.db).await?;
+    q.bind(user.account_id).execute(&mut *tx).await?;
+    if req.get("skin_public").and_then(Value::as_bool) == Some(false) {
+        crate::clips::revoke_skins(&mut tx, Some(user.account_id), None, crate::db::now_unix()).await?;
+    }
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

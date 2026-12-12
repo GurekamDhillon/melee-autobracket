@@ -166,7 +166,7 @@ pub async fn queue(conn: &mut SqliteConnection, moment: i64, now: i64) -> Result
         "UPDATE clip_jobs SET card_account = ?, season_id = ?, game_id = ?, side = ?, event_frame = ?,
              from_frame = NULL, to_frame = NULL, state = 'queued', reason = NULL, attempts = 0, engine = NULL,
              claimed_by = NULL, claimed_at = NULL, file = NULL, sha256 = NULL, bytes = NULL, poster = NULL,
-             updated_at = ?
+             skin_map = json_object('v', 1, 'ports', json('[]')), retail_only = 0, updated_at = ?
          WHERE job_kind = 'card' AND ref_id = ? AND (game_id <> ? OR side <> ? OR event_frame <> ?)",
     )
     .bind(account)
@@ -184,6 +184,10 @@ pub async fn queue(conn: &mut SqliteConnection, moment: i64, now: i64) -> Result
     if reset.rows_affected() != 1 {
         return Ok(false);
     }
+    sqlx::query("DELETE FROM clip_job_skins WHERE job_id = (SELECT id FROM clip_jobs WHERE job_kind = 'card' AND ref_id = ?)")
+        .bind(moment)
+        .execute(&mut *conn)
+        .await?;
     sqlx::query(
         "DELETE FROM clip_job_engines
          WHERE job_id = (SELECT id FROM clip_jobs WHERE job_kind = 'card' AND ref_id = ?)",
@@ -192,6 +196,62 @@ pub async fn queue(conn: &mut SqliteConnection, moment: i64, now: i64) -> Result
     .execute(&mut *conn)
     .await?;
     Ok(true)
+}
+
+/// Withdraw every render containing a revoked player's skin or a revoked skin (including
+/// defaults). Called inside the consent/review write transaction. Clearing provenance makes
+/// repeated revocations a no-op; retail_only keeps subsequent claims retail even if consent
+/// or approval is restored before the replacement finishes.
+pub async fn revoke_skins(
+    conn: &mut SqliteConnection,
+    account: Option<i64>,
+    skin: Option<i64>,
+    now: i64,
+) -> Result<(), sqlx::Error> {
+    let jobs: Vec<i64> = sqlx::query_scalar(
+        "UPDATE clip_jobs SET state = 'queued', reason = NULL, attempts = 0, engine = NULL,
+             claimed_by = NULL, claimed_at = NULL, file = NULL, sha256 = NULL, bytes = NULL,
+             poster = NULL, retail_only = 1, skin_map = json_object('v', 1, 'ports', json('[]')), updated_at = ?
+         WHERE id IN (SELECT job_id FROM clip_job_skins WHERE account_id = ? OR skin_id = ?)
+         RETURNING id",
+    )
+    .bind(now)
+    .bind(account)
+    .bind(skin)
+    .fetch_all(&mut *conn)
+    .await?;
+    for job in jobs {
+        sqlx::query("DELETE FROM clip_job_engines WHERE job_id = ?").bind(job).execute(&mut *conn).await?;
+        sqlx::query("DELETE FROM clip_job_skins WHERE job_id = ?").bind(job).execute(&mut *conn).await?;
+    }
+    Ok(())
+}
+
+/// Save both the public worker map and the actual port owner for player skins. Default skins
+/// have no player provenance: only approval revocation invalidates those renders.
+async fn render_skins(conn: &mut SqliteConnection, job: i64, game: i64) -> Result<Value, sqlx::Error> {
+    let retail: bool = sqlx::query_scalar("SELECT retail_only FROM clip_jobs WHERE id = ?")
+        .bind(job).fetch_one(&mut *conn).await?;
+    let ports = if retail { Vec::new() } else {
+        crate::skins::rules::for_game_id(conn, game).await?.unwrap_or_default()
+    };
+    let map = crate::skins::routes::map_json(&ports);
+    sqlx::query("DELETE FROM clip_job_skins WHERE job_id = ?").bind(job).execute(&mut *conn).await?;
+    for p in &ports {
+        let Some(skin) = p.shown.skin() else { continue };
+        let owner: Option<i64> = if matches!(&p.shown, crate::skins::rules::Shown::Player(_)) {
+            sqlx::query_scalar(
+                "SELECT CASE WHEN g.port_a = ? THEN s.a WHEN g.port_b = ? THEN s.b END
+                 FROM ladder_games g JOIN ladder_sets s ON s.id = g.set_id WHERE g.id = ?",
+            )
+            .bind(p.port).bind(p.port).bind(game).fetch_one(&mut *conn).await?
+        } else { None };
+        sqlx::query("INSERT INTO clip_job_skins (job_id, port, skin_id, account_id) VALUES (?, ?, ?, ?)")
+            .bind(job).bind(p.port).bind(skin.id).bind(owner).execute(&mut *conn).await?;
+    }
+    sqlx::query("UPDATE clip_jobs SET skin_map = ? WHERE id = ?")
+        .bind(map.to_string()).bind(job).execute(conn).await?;
+    Ok(map)
 }
 
 /// Queues highlight `highlight`'s render: a `highlight` job (`ref_id` the highlight) with its
@@ -751,9 +811,7 @@ pub async fn claim_route(
         // Which skin each port of the game shows (the render map, `crate::skins`): approved skins of
         // players who show them, proven to be their port's. A port that stays retail is not listed,
         // and a worker that does not know the key ignores it.
-        let skins = crate::skins::routes::map_json(
-            &crate::skins::rules::for_game_id(&mut tx, game).await?.unwrap_or_default(),
-        );
+        let skins = render_skins(&mut tx, job, game).await?;
         jobs.push(if new {
             json!({
                 "job": job,
@@ -1525,8 +1583,10 @@ async fn serve_clip(
     }
     let moment = clip_moment(file).ok_or_else(none)?;
     let mut conn = state.db.acquire().await?;
-    let row: Option<(i64, String, Option<String>, i64)> = sqlx::query_as(
-        "SELECT j.id, j.file, j.sha256, g.set_id FROM clip_jobs j JOIN card_moments m ON m.id = j.ref_id
+    let row: Option<(i64, String, Option<String>, i64, bool)> = sqlx::query_as(
+        "SELECT j.id, j.file, j.sha256, g.set_id,
+             EXISTS (SELECT 1 FROM clip_job_skins sk WHERE sk.job_id = j.id)
+         FROM clip_jobs j JOIN card_moments m ON m.id = j.ref_id
              JOIN ladder_games g ON g.id = m.game_id
          WHERE j.job_kind = 'card' AND j.ref_id = ? AND j.state = 'ready' AND j.file IS NOT NULL
            AND j.game_id = m.game_id AND j.side = m.side AND j.event_frame = m.frame",
@@ -1534,14 +1594,15 @@ async fn serve_clip(
     .bind(moment)
     .fetch_optional(&mut *conn)
     .await?;
-    let (job, name, sha, set) = row.ok_or_else(none)?;
+    let (job, name, sha, set, skinned) = row.ok_or_else(none)?;
     // The same rule as `visible`, read once: who may see it, and whether it is restricted.
     let (a, b, restricted) = crate::ladder::routes::recap_privacy(&mut conn, set).await?.ok_or_else(none)?;
     drop(conn);
     if restricted && !viewer.is_some_and(|v| v == a || v == b) {
         return Err(none());
     }
-    let cache = if restricted { "private, no-store" } else { "public, max-age=300" };
+    // Skinned renders must revalidate so consent/approval revocation withholds cached copies too.
+    let cache = if restricted { "private, no-store" } else if skinned { "public, no-cache" } else { "public, max-age=300" };
     serve_file(state, &name, &format!("{job}-"), sha.as_deref(), cache, get, headers).await
 }
 

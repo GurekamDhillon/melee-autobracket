@@ -284,12 +284,34 @@ async fn upload(
     tokio::fs::create_dir_all(&dir).await.map_err(ApiError::internal)?;
     let tmp = dir.join(temp_name(&kind));
     tokio::fs::write(&tmp, &body).await.map_err(ApiError::internal)?;
+    let mut tx = match begin_write(&state.db).await {
+        Ok(tx) => tx,
+        Err(e) => {
+            let _ = tokio::fs::remove_file(&tmp).await;
+            return Err(e.into());
+        }
+    };
+    // The lease may have been reclaimed while the body was being stored. Keep the write
+    // lock from this check through rename and publication so a stale worker cannot replace
+    // the current owner's file, even if its initial check succeeded.
+    let held: Option<i64> = sqlx::query_scalar(
+        "SELECT id FROM skin_portrait_jobs WHERE id = ? AND claimed_by = ?
+         AND ((state = 'rendering' AND claimed_at >= ?) OR state = 'ready')",
+    )
+    .bind(job)
+    .bind(worker.key_id)
+    .bind(now_unix() - LEASE_SECS)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if held.is_none() {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(lease_lost());
+    }
     if let Err(e) = tokio::fs::rename(&tmp, dir.join(format!("{kind}.png"))).await {
         let _ = tokio::fs::remove_file(&tmp).await;
         return Err(ApiError::internal(e));
     }
     let col = if kind == "css" { "css_sha256" } else { "stock_sha256" };
-    let mut tx = begin_write(&state.db).await?;
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE skin_portrait_jobs SET {col} = ?, updated_at = ? WHERE id = ? AND claimed_by = ?"
     )))

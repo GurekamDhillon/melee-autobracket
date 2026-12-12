@@ -64,7 +64,7 @@ struct MapQuery {
 /// `GET /ladder/api/skins/map?set=S&game=N` or `?game_id=G`: which skin each port of a game shows
 /// (only approved skins; a player's own only with their "Public skin" On and, once the game
 /// is ingested, a report proven to be their port's). Public, cached for 30 s. Before the game is
-/// ingested the reports as sent are used; a port nobody reported is not listed.
+/// ingested every port stays retail because ownership has not been proven.
 async fn map(State(state): State<AppState>, Query(q): Query<MapQuery>) -> Result<Response, ApiError> {
     if state.cfg.ladder.is_none() {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "no such route"));
@@ -84,19 +84,14 @@ async fn map(State(state): State<AppState>, Query(q): Query<MapQuery>) -> Result
             if exists.is_none() {
                 return Err(ApiError::new(StatusCode::NOT_FOUND, "no such set"));
             }
-            // An ingested game wins over live reports: found by its linked report, else by its number.
+            // Only the canonical game number may select a stored game.
             let stored: Option<i64> = sqlx::query_scalar(
-                "SELECT game_id FROM skin_reports WHERE set_id = ? AND game_no = ? AND game_id IS NOT NULL LIMIT 1",
+                "SELECT id FROM ladder_games WHERE set_id = ? AND game_no = ? LIMIT 1",
             )
             .bind(set)
             .bind(game)
             .fetch_optional(&mut *conn)
-            .await?
-            .or(sqlx::query_scalar("SELECT id FROM ladder_games WHERE set_id = ? AND game_no = ? LIMIT 1")
-                .bind(set)
-                .bind(game)
-                .fetch_optional(&mut *conn)
-                .await?);
+            .await?;
             match stored {
                 Some(g) => rules::for_game_id(&mut conn, g).await?.unwrap_or_default(),
                 None => rules::for_live(&mut conn, set, game).await?,

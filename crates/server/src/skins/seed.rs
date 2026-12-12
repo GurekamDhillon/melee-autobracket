@@ -91,7 +91,7 @@ fn check(rows: &[SeedRow]) -> Result<Vec<Checked<'_>>, String> {
     Ok(checked)
 }
 
-type Old = (i64, String, String, String, String, Option<String>, i64, i64, i64);
+type Old = (i64, String, String, String, String, Option<String>, i64, i64, i64, i64, i64, Option<i64>);
 
 /// Validates every row first (nothing is written if one is bad), then writes all in one transaction.
 pub async fn apply(pool: &SqlitePool, rows: &[SeedRow], by: i64) -> Result<SeedOutcome, String> {
@@ -103,7 +103,7 @@ pub async fn apply(pool: &SqlitePool, rows: &[SeedRow], by: i64) -> Result<SeedO
     for c in &checked {
         let r = c.row;
         let old: Option<Old> = sqlx::query_as(
-            "SELECT id, title, author, page_url, state, csp_url, nucleus_mod, nucleus_file, seed FROM skins WHERE skin_key = ?",
+            "SELECT id, title, author, page_url, state, csp_url, nucleus_mod, nucleus_file, seed, character, colour, partner_file FROM skins WHERE skin_key = ?",
         )
         .bind(&c.key)
         .fetch_optional(&mut *tx)
@@ -139,7 +139,7 @@ pub async fn apply(pool: &SqlitePool, rows: &[SeedRow], by: i64) -> Result<SeedO
                 approved_now.push(id);
                 out.inserted += 1;
             }
-            Some((id, title, author, page_url, state, csp, m, f, seed)) => {
+            Some((id, title, author, page_url, state, csp, m, f, seed, character, colour, partner_file)) => {
                 let same = title == r.title
                     && author == r.author
                     && page_url == r.page_url
@@ -147,14 +147,17 @@ pub async fn apply(pool: &SqlitePool, rows: &[SeedRow], by: i64) -> Result<SeedO
                     && state == "approved"
                     && seed == 1
                     && m == r.nucleus_mod
-                    && f == r.nucleus_file;
+                    && f == r.nucleus_file
+                    && character == r.character
+                    && colour == r.colour
+                    && partner_file == r.partner_file;
                 if same {
                     out.unchanged += 1;
                     continue;
                 }
                 sqlx::query(
                     "UPDATE skins SET title = ?, author = ?, page_url = ?, csp_url = ?, nucleus_mod = ?, nucleus_file = ?,
-                         state = 'approved', seed = 1, reviewed_by = ?, reviewed_at = ?, updated_at = ? WHERE id = ?",
+                         character = ?, colour = ?, partner_file = ?, state = 'approved', seed = 1, reviewed_by = ?, reviewed_at = ?, updated_at = ? WHERE id = ?",
                 )
                 .bind(&r.title)
                 .bind(&r.author)
@@ -162,6 +165,9 @@ pub async fn apply(pool: &SqlitePool, rows: &[SeedRow], by: i64) -> Result<SeedO
                 .bind(&r.csp_url)
                 .bind(r.nucleus_mod)
                 .bind(r.nucleus_file)
+                .bind(r.character)
+                .bind(r.colour)
+                .bind(r.partner_file)
                 .bind(by)
                 .bind(now)
                 .bind(now)

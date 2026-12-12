@@ -4,8 +4,8 @@
 //!
 //! A report is never trusted for who wears what: it is linked to a game (`verified = 1`) only once
 //! the game's own connect codes prove that the reported port carries the reporting account's linked
-//! code. A report that does not match is deleted. Until then it is "live" and only the live render
-//! map may use it ([`super::rules`]).
+//! code and the reported game number matches. A report that does not match is deleted.
+//! Until then public surfaces keep the port retail ([`super::rules`]).
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::State;
@@ -241,22 +241,29 @@ pub async fn link_game(
     game_key: &str,
     codes: &[(u8, String)],
 ) -> Result<u32, sqlx::Error> {
-    let rows: Vec<(i64, i64, i64, Option<String>)> = sqlx::query_as(
-        "SELECT r.id, r.account_id, r.port, l.code FROM skin_reports r
+    let rows: Vec<(i64, i64, i64, Option<String>, Option<bool>)> = sqlx::query_as(
+        "SELECT r.id, r.account_id, r.port, l.code, r.game_no = g.game_no FROM skin_reports r
+         JOIN ladder_games g ON g.id = ? AND g.set_id = r.set_id
          LEFT JOIN ladder_links l ON l.account_id = r.account_id
          WHERE r.set_id = ? AND r.game_key = ?",
     )
+    .bind(game_id)
     .bind(set_id)
     .bind(game_key)
     .fetch_all(&mut *conn)
     .await?;
     let mut linked = 0;
-    for (id, _acc, port, code) in rows {
+    for (id, _acc, port, code, same_game) in rows {
         let proven = match (&code, u8::try_from(port)) {
             (Some(code), Ok(port)) => codes.iter().any(|(p, c)| *p == port && c.eq_ignore_ascii_case(code)),
             _ => false,
         };
-        if proven {
+        // Pending games are numbered by settle, after both copies arrive. Keep a proven
+        // port unverified until that canonical number is available.
+        if proven && same_game.is_none() {
+            continue;
+        }
+        if proven && same_game == Some(true) {
             sqlx::query("UPDATE skin_reports SET game_id = ?, verified = 1 WHERE id = ?")
                 .bind(game_id)
                 .bind(id)
@@ -277,23 +284,23 @@ pub async fn link_game(
 /// report whose game is not stored yet stays live, unlinked. One that contradicts the stored ports is
 /// deleted.
 pub async fn link_stored(conn: &mut SqliteConnection, report: i64) -> Result<bool, sqlx::Error> {
-    let row: Option<(i64, i64, i64, i64, Option<i64>, Option<i64>, i64, i64, String, String, Option<String>)> =
+    let row: Option<(i64, i64, i64, i64, Option<i64>, Option<i64>, i64, i64, String, String, Option<String>, bool)> =
         sqlx::query_as(
-            "SELECT g.id, r.account_id, r.port, r.set_id, g.port_a, g.port_b, s.a, s.b, s.code_a, s.code_b, l.code
+            "SELECT g.id, r.account_id, r.port, r.set_id, g.port_a, g.port_b, s.a, s.b, s.code_a, s.code_b, l.code, r.game_no = g.game_no
              FROM skin_reports r
              JOIN ladder_games g ON g.set_id = r.set_id AND g.game_key = r.game_key
              JOIN ladder_sets s ON s.id = r.set_id
              LEFT JOIN ladder_links l ON l.account_id = r.account_id
-             WHERE r.id = ?",
+             WHERE r.id = ? AND g.game_no IS NOT NULL",
         )
         .bind(report)
         .fetch_optional(&mut *conn)
         .await?;
-    let Some((game, acc, port, _set, port_a, port_b, a, b, code_a, code_b, code)) = row else {
+    let Some((game, acc, port, _set, port_a, port_b, a, b, code_a, code_b, code, same_game)) = row else {
         return Ok(false);
     };
     let (own_port, set_code) = if acc == a { (port_a, &code_a) } else if acc == b { (port_b, &code_b) } else { (None, &code_a) };
-    let proven = own_port == Some(port) && code.as_deref().is_some_and(|c| c.eq_ignore_ascii_case(set_code));
+    let proven = same_game && own_port == Some(port) && code.as_deref().is_some_and(|c| c.eq_ignore_ascii_case(set_code));
     if proven {
         sqlx::query("UPDATE skin_reports SET game_id = ?, verified = 1 WHERE id = ?")
             .bind(game)

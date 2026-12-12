@@ -677,6 +677,15 @@ pub async fn settle(
             _ => {}
         }
     }
+    // Numbering is authoritative, including when a previously pending game is counted later.
+    // Recheck every stored report so a claimed number cannot point at another game's map.
+    let reports: Vec<i64> = sqlx::query_scalar("SELECT id FROM skin_reports WHERE set_id = ?")
+        .bind(set_id)
+        .fetch_all(&mut *conn)
+        .await?;
+    for report in reports {
+        crate::skins::report::link_stored(conn, report).await?;
+    }
     sqlx::query("UPDATE ladder_sets SET wins_a = ?, wins_b = ? WHERE id = ?")
         .bind(wa)
         .bind(wb)

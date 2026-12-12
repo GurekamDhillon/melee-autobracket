@@ -111,3 +111,28 @@ async fn seed_enforces_the_partner_contract() {
     let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM skins").fetch_one(db).await.unwrap();
     assert_eq!(n, 2);
 }
+
+#[tokio::test]
+async fn seed_corrects_client_partner_file_and_slot() {
+    let app = TestApp::spawn(|_| {}).await;
+    let db = &app.state.db;
+    let mut authoritative = row(SHA, "Popo");
+    authoritative["character"] = json!(14);
+    authoritative["partner_file"] = json!(7272);
+    authoritative["partner_sha256"] = json!(SHA2);
+    let list = rows(json!([authoritative]));
+    let key = autobracket_server::skins::skin_key(SHA, Some(SHA2));
+    // A client registered this identity first, with wrong slot and partner metadata.
+    sqlx::query("INSERT INTO skins (skin_key, sha256, partner_sha256, partner_file, nucleus_mod, nucleus_file, character, colour, title, author, page_url, state, created_at, updated_at) VALUES (?, ?, ?, 999, 12816, 7271, 18, 3, 'client', '', '', 'pending', 1, 1)")
+        .bind(key).bind(SHA).bind(SHA2).execute(db).await.unwrap();
+    assert_eq!(seed::apply(db, &list, 0).await.unwrap().updated, 1);
+    let slot: (i64, i64, Option<i64>) = sqlx::query_as("SELECT character, colour, partner_file FROM skins")
+        .fetch_one(db).await.unwrap();
+    assert_eq!(slot, (14, 0, Some(7272)));
+    // Each field alone must also defeat the unchanged fast path.
+    for sql in ["UPDATE skins SET character = 18", "UPDATE skins SET colour = 3", "UPDATE skins SET partner_file = 999"] {
+        sqlx::query(sql).execute(db).await.unwrap();
+        assert_eq!(seed::apply(db, &list, 0).await.unwrap().updated, 1);
+    }
+    assert_eq!(seed::apply(db, &list, 0).await.unwrap().unchanged, 1);
+}

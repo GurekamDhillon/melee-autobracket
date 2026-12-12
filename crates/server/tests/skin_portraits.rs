@@ -323,3 +323,75 @@ async fn the_skin_object_points_at_the_portrait_only_when_public_and_ready() {
     let hidden = skin_json(&Shown::Default(ready), false);
     assert_eq!(hidden["art"]["css"], "https://media.ssbmnucleus.net/x_csp.png", "portraits_public off");
 }
+
+#[tokio::test]
+async fn stale_upload_after_reclaim_preserves_winners_file() {
+    let app = app(true).await;
+    let (id, skin_key) = skin(&app, 1, "pending").await;
+    approve(&app, id).await;
+    let (old, winner) = (worker_key(&app).await, worker_key(&app).await);
+    let job = claim(&app, &old, &CAPS).await[0]["job"].as_i64().unwrap();
+    sqlx::query("UPDATE skin_portrait_jobs SET claimed_at = claimed_at - 601 WHERE id = ?")
+        .bind(job).execute(&app.state.db).await.unwrap();
+    assert_eq!(claim(&app, &winner, &CAPS).await[0]["job"], job);
+    let css = png(136, 188, 7);
+    assert_eq!(put(&app, &winner, job, "css", css.clone(), None).await.status(), 204);
+    assert_eq!(put(&app, &winner, job, "stock", png(24, 24, 8), None).await.status(), 204);
+    assert_eq!(put(&app, &old, job, "css", png(136, 188, 99), None).await.status(), 409);
+    assert_eq!(art(&app, &skin_key, "css.png").await.bytes().await.unwrap().as_ref(), css.as_slice());
+}
+
+#[tokio::test]
+async fn portrait_lease_is_rechecked_after_staging_before_rename() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use std::time::Duration;
+    let app = app(true).await;
+    let (id, skin_key) = skin(&app, 1, "pending").await;
+    approve(&app, id).await;
+    let old = worker_key(&app).await;
+    let winner = worker_key(&app).await;
+    let job = claim(&app, &old, &CAPS).await[0]["job"].as_i64().unwrap();
+    let winner_id: i64 = sqlx::query_scalar("SELECT id FROM clip_worker_keys WHERE key_sha256 = ?")
+        .bind(hex::encode(Sha256::digest(winner.as_bytes()))).fetch_one(&app.state.db).await.unwrap();
+    sqlx::query("UPDATE clip_worker_keys SET last_used_at = 0").execute(&app.state.db).await.unwrap();
+    let stale = png(136, 188, 99);
+    // Authenticate first, but hold back the body so the test can take the write lock.
+    let mut socket = tokio::net::TcpStream::connect(app.url.strip_prefix("http://").unwrap()).await.unwrap();
+    let request = format!("PUT /v1/skins/portraits/{job}/css HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {old}\r\nX-Clip-Sha256: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        hex::encode(Sha256::digest(&stale)), stale.len());
+    socket.write_all(request.as_bytes()).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let used: i64 = sqlx::query_scalar("SELECT MAX(COALESCE(last_used_at, 0)) FROM clip_worker_keys")
+                .fetch_one(&app.state.db).await.unwrap();
+            if used > 0 { break; }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }).await.unwrap();
+    let mut tx = autobracket_server::db::begin_write(&app.state.db).await.unwrap();
+    // Stage a reclaim and the winner's file while readers still see the old lease in WAL.
+    let css = png(136, 188, 7);
+    let dir = app.state.cfg.skin_portrait_dir().join(&skin_key);
+    tokio::fs::create_dir_all(&dir).await.unwrap();
+    tokio::fs::write(dir.join("css.png"), &css).await.unwrap();
+    sqlx::query("UPDATE skin_portrait_jobs SET claimed_by = ?, css_sha256 = ? WHERE id = ?")
+        .bind(winner_id).bind(hex::encode(Sha256::digest(&css))).bind(job).execute(&mut *tx).await.unwrap();
+    socket.write_all(&stale).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let staged = std::fs::read_dir(&dir).unwrap().any(|e| e.unwrap().path().extension().is_some_and(|e| e == "tmp"));
+            let overwritten = std::fs::read(dir.join("css.png")).unwrap() != css;
+            if staged || overwritten { break; }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }).await.unwrap();
+    tx.commit().await.unwrap();
+    let mut response = Vec::new();
+    tokio::time::timeout(Duration::from_secs(3), socket.read_to_end(&mut response)).await.unwrap().unwrap();
+    assert!(String::from_utf8_lossy(&response).starts_with("HTTP/1.1 409"));
+    assert_eq!(std::fs::read(dir.join("css.png")).unwrap(), css);
+    assert!(!std::fs::read_dir(&dir).unwrap().any(|e| e.unwrap().path().extension().is_some_and(|e| e == "tmp")));
+    let saved: String = sqlx::query_scalar("SELECT css_sha256 FROM skin_portrait_jobs WHERE id = ?")
+        .bind(job).fetch_one(&app.state.db).await.unwrap();
+    assert_eq!(saved, hex::encode(Sha256::digest(&css)));
+}

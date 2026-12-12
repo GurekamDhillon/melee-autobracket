@@ -87,7 +87,7 @@ async fn skin_public_off_hides_the_players_skin_but_not_the_default() {
 }
 
 #[tokio::test]
-async fn map_live_uses_unverified_report() {
+async fn map_live_stays_retail_until_verified() {
     let app = app().await;
     let (set, a, _) = active_set(&app).await;
     let mut ra = body(set, 1, 1, SHA);
@@ -96,10 +96,9 @@ async fn map_live_uses_unverified_report() {
     sqlx::query("UPDATE skins SET character = 20 WHERE sha256 = ?").bind(SHA).execute(&app.state.db).await.unwrap();
     approve(&app, SHA).await;
     skin_public(&app, a, true).await;
-    // The game is not ingested: the report as sent.
+    // The game is not ingested: no proven port owner yet.
     let m = map(&app, set, 1).await;
-    assert_eq!(m["ports"].as_array().unwrap().len(), 1);
-    assert_eq!(m["ports"][0]["port"], 1);
+    assert_eq!(m["ports"], json!([]));
     // A game nobody reported for: an empty map.
     assert_eq!(map(&app, set, 2).await, json!({"v": 1, "ports": []}));
     // Once ingested, only the verified report counts: here it was port 1 = TEST#001 = account a.
@@ -230,4 +229,43 @@ async fn live_map_leaves_out_a_port_two_accounts_claim() {
     let m = map(&app, set, 1).await;
     assert_eq!(m["ports"].as_array().unwrap().len(), 1);
     assert_eq!(m["ports"][0]["sha256"], SHA);
+}
+
+#[tokio::test]
+async fn opponents_report_never_shows_on_live_map() {
+    let app = app().await;
+    let (set, a, b) = active_set(&app).await;
+    skin_public(&app, a, false).await;
+    skin_public(&app, b, true).await;
+    assert_eq!(report(&app, "sub-2", body(set, 1, 1, SHA)).await.status(), 204);
+    approve(&app, SHA).await;
+    assert_eq!(map(&app, set, 1).await["ports"], json!([]));
+    ingest_game(&app, 1).await;
+    assert_eq!(map(&app, set, 1).await["ports"], json!([]));
+}
+
+#[tokio::test]
+async fn wrong_game_number_never_selects_another_games_map() {
+    let app = app().await;
+    let (set, a, _) = active_set(&app).await;
+    skin_public(&app, a, true).await;
+    let mut wrong = body(set, 1, 1, SHA);
+    wrong["game_no"] = json!(2);
+    assert_eq!(report(&app, "sub-1", wrong.clone()).await.status(), 204);
+    approve(&app, SHA).await;
+    let first = ingest_game(&app, 1).await;
+    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM skin_reports").fetch_one(&app.state.db).await.unwrap();
+    assert_eq!(n, 0, "ingest rejects the mismatched number");
+    // The same lie arriving after ingest is rejected too.
+    assert_eq!(report(&app, "sub-1", wrong).await.status(), 204);
+    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM skin_reports").fetch_one(&app.state.db).await.unwrap();
+    assert_eq!(n, 0, "late reports cannot relabel a stored game");
+    assert_eq!(report(&app, "sub-1", body(set, 1, 1, SHA)).await.status(), 204);
+    ingest_game(&app, 2).await;
+    assert_eq!(map(&app, set, 1).await["ports"][0]["sha256"], SHA);
+    assert_eq!(map(&app, set, 2).await["ports"], json!([]));
+    // Even a legacy bad link cannot override the canonical game-number lookup.
+    sqlx::query("INSERT INTO skin_reports (account_id, set_id, game_no, game_key, port, skin_id, game_id, verified, created_at) SELECT account_id, set_id, 2, game_key, port, skin_id, ?, 1, 1 FROM skin_reports WHERE game_id = ?")
+        .bind(first).bind(first).execute(&app.state.db).await.unwrap();
+    assert_eq!(map(&app, set, 2).await["ports"], json!([]));
 }

@@ -172,6 +172,9 @@ async fn set_state(
     if out_of {
         sqlx::query("DELETE FROM skin_defaults WHERE skin_id = ?").bind(id).execute(&mut *tx).await?;
     }
+    if req.state != "approved" {
+        crate::clips::revoke_skins(&mut tx, None, Some(id), now).await?;
+    }
     if into {
         super::portraits::queue(&mut tx, id, now).await?;
     }

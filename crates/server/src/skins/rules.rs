@@ -2,7 +2,7 @@
 //!
 //! For a port, in order:
 //! 1. the player's own skin, when it is approved, the player's `skin_public` is On, and the port is
-//!    verified as theirs (or the game is live: [`for_live`]);
+//!    verified as theirs;
 //! 2. else the admin's default for the game's `(character, colour)`, when set and approved. A default
 //!    is not the player's data, so it applies when `skin_public` is Off too;
 //! 3. else retail.
@@ -39,17 +39,16 @@ impl Shown {
     }
 }
 
-/// The rule, pure. `verified_or_live`: the report is linked to an ingested game for the reporter's
-/// own port, or the game is still live (nothing to prove it against yet). A skin counts only when its
-/// state is `approved`.
+/// The rule, pure. `verified`: the report is proven to belong to the port's owner.
+/// A skin counts only when its state is `approved`.
 pub fn shown(
     player: Option<&SkinRow>,
     player_public: bool,
-    verified_or_live: bool,
+    verified: bool,
     default: Option<&SkinRow>,
 ) -> Shown {
     if let Some(p) = player {
-        if p.approved() && player_public && verified_or_live {
+        if p.approved() && player_public && verified {
             return Shown::Player(p.clone());
         }
     }
@@ -121,43 +120,11 @@ pub async fn for_game_id(conn: &mut SqliteConnection, game_id: i64) -> Result<Op
     Ok(Some(out))
 }
 
-/// The ports of game `game_no` of set `set_id` that have been reported, before the game is ingested:
-/// the reports are not verified yet and are used as they are (display only; they are replaced by
-/// [`for_game_id`] once the game is stored). A port is listed only when exactly one account reported
-/// it: if both players claim it, one of them is wrong and nothing is shown until ingest proves which.
-/// A port nobody reported is absent (retail). The port's character and colour are the skin's own.
-pub async fn for_live(conn: &mut SqliteConnection, set_id: i64, game_no: i64) -> Result<Vec<PortShown>, sqlx::Error> {
-    let rows: Vec<(i64, i64)> = sqlx::query_as(
-        "SELECT port, account_id FROM skin_reports WHERE set_id = ? AND game_no = ? AND port IN
-             (SELECT port FROM skin_reports WHERE set_id = ? AND game_no = ? GROUP BY port HAVING COUNT(*) = 1)
-         ORDER BY port",
-    )
-    .bind(set_id)
-    .bind(game_no)
-    .bind(set_id)
-    .bind(game_no)
-    .fetch_all(&mut *conn)
-    .await?;
-    let mut out = Vec::with_capacity(rows.len());
-    for (port, acc) in rows {
-        let player: Option<SkinRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "SELECT {} FROM skin_reports r JOIN skins s ON s.id = r.skin_id
-             WHERE r.set_id = ? AND r.game_no = ? AND r.port = ? AND r.account_id = ?",
-            super::cols("s")
-        )))
-        .bind(set_id)
-        .bind(game_no)
-        .bind(port)
-        .bind(acc)
-        .fetch_optional(&mut *conn)
-        .await?;
-        let Some(player) = player else { continue };
-        let public = public_of(conn, acc).await?;
-        let default = default_for(conn, player.character, player.colour).await?;
-        let sh = shown(Some(&player), public, true, default.as_ref());
-        out.push(PortShown { port, character: player.character, colour: player.colour, shown: sh });
-    }
-    Ok(out)
+/// Before ingest, neither the relay's feeder nor LiveStats/LiveStart provides per-port
+/// connect codes. Reports alone cannot prove ownership or whose consent applies, so every
+/// live port stays retail until ingest verifies it.
+pub async fn for_live(_conn: &mut SqliteConnection, _set_id: i64, _game_no: i64) -> Result<Vec<PortShown>, sqlx::Error> {
+    Ok(Vec::new())
 }
 
 #[cfg(test)]
