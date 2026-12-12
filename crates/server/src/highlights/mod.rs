@@ -4,6 +4,7 @@
 //! its render is a `highlight` job of [`crate::clips`] (`clip_jobs.ref_id` = the highlight).
 //!
 //! - [`pick`]: the automatic picker.
+//! - [`player`]: "Clip this" for the set's two players.
 //! - [`routes`]: the files by share link and for the lists, and the JSON ([`clip_json`], [`list`]).
 //! - **Curation.** [`hide`] and [`unhide`]; [`purge_hidden`] deletes a clip's files
 //!   [`PURGE_AFTER_SECS`] after it was hidden.
@@ -13,6 +14,7 @@
 //!   [`BASE_SQL`] and [`use_sql`] are the same rule in SQL, for lists.
 
 pub mod pick;
+pub mod player;
 pub mod routes;
 
 use rand::RngCore;

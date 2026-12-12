@@ -1709,6 +1709,23 @@ view is `docs/ladder.md`, "Highlights"). Every route answers 404 without `[ladde
 | GET | `/v1/highlights?player=&char=&before=` | public | `{"clips": [ClipJson], "next": <highlight id>\|null}`: 30 per page, newest first |
 | GET | `/v1/highlights/{share_id}` | public (a session counts for the set's players) | one `ClipJson` |
 
+**Clip this** (one of the set's two players, signed in):
+
+| Method | Path | Request body | Answer |
+|---|---|---|---|
+| GET | `/ladder/api/sets/{id}/games/{n}/clips` | none | 200 `{"series": [[frame, p], …]\|null, "lower_port", "side_a_port", "side", "first_frame": -123, "last_frame", "mine": [{"share_id", "from", "to", "state"}], "used", "limit": 5, "open_until"}`; 202 `{"waiting": true}` while the game has no win% row yet |
+| POST | `/ladder/api/sets/{id}/games/{n}/clips` (CSRF) | `{"from", "to"}` (Slippi frames) | 201 `{"share_id"}` |
+
+`n` is the game number. `p` is the lower port's win chance; `series` is null when the game has
+no usable win% line. `side` is the caller's (0 is side a). The window is made valid before it
+is stored: clamped to the game, cut to 8 s (480 frames), and a window under 4 s (240 frames) is
+lengthened, the end first. The clip is a `player` highlight of the caller's side, rendered
+before automatic clips. Refusals: 401 signed out; 403 without CSRF; 404 `no_game` (not a
+counted game of a done ladder set, a test set, or the caller is not one of its players); 400
+`bad_window` (`to <= from`, wholly outside the game, a game under 4 s, a malformed body); 409
+`closed` (more than 7 days after the set ended); 403 `opp_clip_off` (the opponent's
+`hl_opp_clip` is Off); 409 `limit` (5 clips by the caller in this set).
+
 `share_id` is 32 lowercase hex digits; anything else is 404. `player` is an account id (either
 side), `char` an external character id (either side), `before` the `next` of the page before.
 

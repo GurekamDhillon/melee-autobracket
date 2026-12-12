@@ -179,6 +179,7 @@ pub fn router() -> Router<AppState> {
         .route("/highlights/media/{file}", get(media_route))
         .route("/v1/highlights", get(list_route))
         .route("/v1/highlights/{share}", get(one_route))
+        .merge(super::player::router())
 }
 
 #[cfg(test)]

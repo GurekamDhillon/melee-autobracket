@@ -671,3 +671,178 @@ async fn the_highlights_loop_runs_without_a_win_model() {
     }
     assert!(done, "the loop purged the hidden clip and picked the new set");
 }
+
+// --- "Clip this" (Task 8) ---
+
+/// A done set between `a` and `b` that ended now, with game 1 counted (last frame 9000) and
+/// analysed (`series`) → `(set, game id)`.
+async fn fresh_set(app: &TestApp, analysed: Option<&str>) -> (World, i64) {
+    let db = &app.state.db;
+    let (a, b) = (account(db, "a").await, account(db, "b").await);
+    let s = season(db).await;
+    let now = autobracket_server::db::now_unix();
+    let set = set_of(db, s, a, b, "done", now).await;
+    let g = counted_game(app, set, 1).await;
+    if let Some(series) = analysed {
+        sqlx::query(
+            "INSERT INTO game_winprob (game_id, state, model_id, series_json, swings_json, at) VALUES (?, 'done', 'm', ?, '[]', 1)",
+        )
+        .bind(g)
+        .bind(series)
+        .execute(db)
+        .await
+        .unwrap();
+    }
+    (World { a, b, set }, g)
+}
+
+const SERIES: &str = r#"{"lower_port":1,"points":[[0,0.5],[600,0.7],[1200,0.4]]}"#;
+
+fn clips_path(set: i64) -> String {
+    format!("/ladder/api/sets/{set}/games/1/clips")
+}
+
+async fn clip(app: &TestApp, sub: &str, set: i64, from: i32, to: i32) -> reqwest::Response {
+    app.web(&TestWeb::player(sub)).post_json(&clips_path(set), &json!({ "from": from, "to": to })).await
+}
+
+async fn code(res: reqwest::Response) -> (u16, String) {
+    let status = res.status().as_u16();
+    let v: Value = res.json().await.unwrap_or(Value::Null);
+    (status, v["code"].as_str().unwrap_or("").to_owned())
+}
+
+#[tokio::test]
+async fn a_player_clips_their_own_game() {
+    let app = app().await;
+    let db = &app.state.db;
+    let (w, g) = fresh_set(&app, Some(SERIES)).await;
+    let res = clip(&app, "b", w.set, 1000, 1300).await;
+    assert_eq!(res.status(), 201);
+    let v: Value = res.json().await.unwrap();
+    let share = v["share_id"].as_str().unwrap().to_owned();
+    let row: (String, Option<i64>, i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT kind, by_account, subject_side, from_frame, to_frame, game_id FROM highlights WHERE share_id = ?",
+    )
+    .bind(&share)
+    .fetch_one(db)
+    .await
+    .unwrap();
+    assert_eq!(row, ("player".to_owned(), Some(w.b), 1, 1000, 1300, g));
+    let job: (i64, String) = sqlx::query_as(
+        "SELECT j.prio, j.state FROM clip_jobs j JOIN highlights h ON h.id = j.ref_id AND j.job_kind = 'highlight'
+         WHERE h.share_id = ?",
+    )
+    .bind(&share)
+    .fetch_one(db)
+    .await
+    .unwrap();
+    assert_eq!(job, (0, "queued".to_owned()));
+    let res = app.web(&TestWeb::player("b")).get(&clips_path(w.set)).await;
+    assert_eq!(res.status(), 200);
+    let t: Value = res.json().await.unwrap();
+    assert_eq!(t["mine"][0]["share_id"], share.as_str());
+    assert_eq!(t["mine"][0]["state"], "queued");
+    assert_eq!((t["used"].as_i64(), t["limit"].as_i64()), (Some(1), Some(5)));
+    assert_eq!(t["series"], json!([[0, 0.5], [600, 0.7], [1200, 0.4]]));
+    assert_eq!((t["lower_port"].as_i64(), t["side_a_port"].as_i64()), (Some(1), Some(1)));
+    assert_eq!((t["first_frame"].as_i64(), t["last_frame"].as_i64()), (Some(-123), Some(9000)));
+    // The other player's view has none of b's clips as theirs.
+    let t: Value = app.web(&TestWeb::player("a")).get(&clips_path(w.set)).await.json().await.unwrap();
+    assert_eq!(t["mine"], json!([]));
+    // A window over 8 s is cut to 8 s.
+    let res = clip(&app, "a", w.set, 2000, 3000).await;
+    assert_eq!(res.status(), 201);
+    let to: i64 = sqlx::query_scalar("SELECT to_frame FROM highlights WHERE by_account = ?").bind(w.a).fetch_one(db).await.unwrap();
+    assert_eq!(to, 2480);
+}
+
+#[tokio::test]
+async fn clip_refusals() {
+    let app = app().await;
+    let db = &app.state.db;
+    let (w, g) = fresh_set(&app, Some(SERIES)).await;
+    let n = |db: SqlitePool| async move { count(&db, "SELECT COUNT(*) FROM highlights").await };
+    // A stranger, signed out, no CSRF header.
+    assert_eq!(code(clip(&app, "stranger", w.set, 1000, 1300).await).await, (404, "no_game".into()));
+    let anon = reqwest::Client::new()
+        .post(format!("{}{}", app.url, clips_path(w.set)))
+        .json(&json!({"from": 1000, "to": 1300}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(anon.status(), 401);
+    let res = app
+        .web(&TestWeb::player("a"))
+        .request(reqwest::Method::POST, &clips_path(w.set), &["x-ab-csrf"])
+        .json(&json!({"from": 1000, "to": 1300}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 403);
+    // Bad windows: backwards, past the end, before the start, too short a game.
+    for (from, to) in [(1300, 1000), (9500, 9800), (-900, -200)] {
+        assert_eq!(code(clip(&app, "a", w.set, from, to).await).await, (400, "bad_window".into()), "{from}..{to}");
+    }
+    let res = app.web(&TestWeb::player("a")).post_json(&clips_path(w.set), &json!({"from": 1})).await;
+    assert_eq!(code(res).await, (400, "bad_window".into()));
+    assert_eq!(n(db.clone()).await, 0);
+    // The opponent says no.
+    sqlx::query("UPDATE accounts SET hl_opp_clip = 0 WHERE id = ?").bind(w.b).execute(db).await.unwrap();
+    assert_eq!(code(clip(&app, "a", w.set, 1000, 1300).await).await, (403, "opp_clip_off".into()));
+    // b's own setting does not stop b.
+    assert_eq!(clip(&app, "b", w.set, 1000, 1300).await.status(), 201);
+    sqlx::query("UPDATE accounts SET hl_opp_clip = 1 WHERE id = ?").bind(w.b).execute(db).await.unwrap();
+    // Five, then the limit.
+    for i in 0..5 {
+        assert_eq!(clip(&app, "a", w.set, 1000 + i * 300, 1300 + i * 300).await.status(), 201);
+    }
+    assert_eq!(n(db.clone()).await, 6);
+    assert_eq!(code(clip(&app, "a", w.set, 1000, 1300).await).await, (409, "limit".into()));
+    // b still has four left: the limit is per player.
+    assert_eq!(clip(&app, "b", w.set, 1000, 1300).await.status(), 201);
+    // Closed seven days and one second after the set ended.
+    let now = autobracket_server::db::now_unix();
+    sqlx::query("UPDATE ladder_sets SET ended_at = ? WHERE id = ?")
+        .bind(now - autobracket_server::highlights::player::OPEN_SECS - 1)
+        .bind(w.set)
+        .execute(db)
+        .await
+        .unwrap();
+    assert_eq!(code(clip(&app, "b", w.set, 1000, 1300).await).await, (409, "closed".into()));
+    sqlx::query("UPDATE ladder_sets SET ended_at = ? WHERE id = ?").bind(now).bind(w.set).execute(db).await.unwrap();
+    // A void set, a pending game, a test set: no game.
+    sqlx::query("UPDATE ladder_sets SET state = 'void' WHERE id = ?").bind(w.set).execute(db).await.unwrap();
+    assert_eq!(code(clip(&app, "b", w.set, 1000, 1300).await).await, (404, "no_game".into()));
+    sqlx::query("UPDATE ladder_sets SET state = 'done' WHERE id = ?").bind(w.set).execute(db).await.unwrap();
+    sqlx::query("UPDATE ladder_games SET state = 'pending' WHERE id = ?").bind(g).execute(db).await.unwrap();
+    assert_eq!(code(clip(&app, "b", w.set, 1000, 1300).await).await, (404, "no_game".into()));
+    sqlx::query("UPDATE ladder_games SET state = 'counted' WHERE id = ?").bind(g).execute(db).await.unwrap();
+    sqlx::query("INSERT INTO test_data (kind, id) VALUES ('ladder_set', ?)").bind(w.set).execute(db).await.unwrap();
+    assert_eq!(code(clip(&app, "b", w.set, 1000, 1300).await).await, (404, "no_game".into()));
+    assert_eq!(n(db.clone()).await, 7, "no refusal made a row");
+}
+
+#[tokio::test]
+async fn the_timeline_waits_for_win_percent() {
+    let app = app().await;
+    let db = &app.state.db;
+    let (w, g) = fresh_set(&app, None).await;
+    let me = app.web(&TestWeb::player("a"));
+    let res = me.get(&clips_path(w.set)).await;
+    assert_eq!(res.status(), 202);
+    assert_eq!(res.json::<Value>().await.unwrap(), json!({"waiting": true}));
+    // The POST never waits.
+    assert_eq!(clip(&app, "a", w.set, 1000, 1300).await.status(), 201);
+    sqlx::query("INSERT INTO game_winprob (game_id, state, reason, at) VALUES (?, 'unusable', 'x', 1)")
+        .bind(g)
+        .execute(db)
+        .await
+        .unwrap();
+    let res = me.get(&clips_path(w.set)).await;
+    assert_eq!(res.status(), 200);
+    let t: Value = res.json().await.unwrap();
+    assert_eq!(t["series"], Value::Null);
+    assert_eq!(t["last_frame"], 9000);
+    assert_eq!(app.web(&TestWeb::player("stranger")).get(&clips_path(w.set)).await.status(), 404);
+}

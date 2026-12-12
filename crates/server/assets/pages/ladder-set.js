@@ -55,7 +55,8 @@
     return b;
   }
 
-  function gameRow(s, g) {
+  // `clip`: when set, the game gets a Clip button that opens the clip panel for it.
+  function gameRow(s, g, clip) {
     const tr = el("tr");
     const who = g.winner === 0 ? s.a.name : g.winner === 1 ? s.b.name : dash;
     const seen = [g.seen_a ? s.a.name : null, g.seen_b ? s.b.name : null].filter(Boolean).join(" · ") || dash;
@@ -78,6 +79,12 @@
         });
         state.append(" ", btn);
       }
+    }
+    if (clip && g.state === "counted" && g.game_no) {
+      const btn = el("button", "btn btn-sm", "Clip");
+      btn.type = "button";
+      btn.addEventListener("click", () => clip(g.game_no));
+      state.append(" ", btn);
     }
     const chars = el("td", "q wide", charName(g.char_a) + " · " + charName(g.char_b));
     const ia = art([g.char_a, g.costume_a], "stock"), ib = art([g.char_b, g.costume_b], "stock");
@@ -160,7 +167,10 @@
     $("ld-best-of").textContent = "Best of " + s.best_of + (s.reason ? " · " + s.reason : "");
 
     const rows = $("ld-games");
-    for (const g of s.games) rows.append(gameRow(s, g));
+    // "Clip this": the set's two players, a done ladder set, within seven days of its end.
+    const clipOpen = mine && done && !s.event && typeof s.ended_at === "number" && Date.now() / 1000 < s.ended_at + 7 * 86400;
+    const clip = clipOpen ? (n) => SetClips.mount($("lc-panel"), s.id, n) : null;
+    for (const g of s.games) rows.append(gameRow(s, g, clip));
     if (!s.games.length) {
       const tr = el("tr");
       tr.append(el("td", "n q", dash));

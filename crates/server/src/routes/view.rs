@@ -157,6 +157,9 @@ const SOURCES: &[(&str, &str, &str, &str)] = &[
             include_str!("../../assets/pages/ladder-procedure.js"),
             "
 ",
+            include_str!("../../assets/pages/ladder-clips.js"),
+            "
+",
             include_str!("../../assets/pages/ladder-set.js"),
         ),
     ),

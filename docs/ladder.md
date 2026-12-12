@@ -1038,6 +1038,16 @@ first, then automatic ones. A highlight job is not handed out while either playe
 Off (Highlights page, Share links, Featured on site, On Twitch): nothing could show it. Turning
 one back On makes it claimable again.
 
+### Clip this
+
+On a done ladder set's page, each of its two players gets a **Clip** button on every counted
+game for 7 days after the set ended. It opens a panel with the game's win% line (from the
+stored series; the panel waits while the game is not analysed yet), a start, a length of 4 to
+8 s, and the player's own clips of the set with their render state. Up to 5 clips per player
+per set; the opponent's Clips by opponents setting (`hl_opp_clip`) must be On. A player clip's
+render is claimed before automatic clips and cards. Code: `crates/server/src/highlights/player.rs`,
+`assets/pages/ladder-clips.js`.
+
 ### Serving and curation
 
 The routes are in `docs/api.md` section 10. A clip is shown only while its render is `ready`, it
