@@ -1,4 +1,34 @@
-# autobracket
+<p align="center"><img src="docs/readme/wordmark.svg" alt="melee.rs" width="360"></p>
+
+<p align="center">
+<img src="https://img.shields.io/badge/license-AGPL--3.0-1f6feb" alt="AGPL-3.0">
+<img src="https://img.shields.io/badge/supports-Slippi-21ba45" alt="Supports Slippi">
+<img src="https://img.shields.io/badge/built%20with-Rust-b7410e" alt="Rust">
+</p>
+
+<p align="center">The ladder, brackets and replay clips behind melee.rs.</p>
+
+<table>
+<tr>
+<td><img src="docs/readme/ladder.png" alt="Ladder"></td>
+<td><img src="docs/readme/player-card.png" alt="Player card"></td>
+</tr>
+<tr>
+<td><img src="docs/readme/highlights.png" alt="Highlights"></td>
+<td><img src="docs/readme/pack.gif" alt="Pack opening"></td>
+</tr>
+</table>
+
+- **Ladder:** play your set on Slippi; the rating moves when it ends. Game 1 random, then the loser picks.
+- **Brackets:** self-hostable; results come from both players' replays.
+- **Highlights:** each set's biggest moments, clipped automatically.
+- **Cards and packs:** your own plays become cards.
+- **On air:** live sets on Twitch with a scorebug and eval bar.
+- **Skins:** from SSBM Nucleus, checked so they're safe online.
+
+The game client: [GurekamDhillon/melee](https://github.com/GurekamDhillon/melee)
+
+## Self-hosting
 
 A self-hostable HTTP service that owns a Super Smash Bros. Melee tournament bracket and
 advances it from verified match results. A tournament organiser runs one binary with one
@@ -37,7 +67,7 @@ re-simulates them. Turning verification on is optional; see
 
 ### A. Release archive
 
-The repository is private and has no published release yet: `<release URL>` below stands for
+There is no published release yet: `<release URL>` below stands for
 the address of a release's files once there is one. Until then, build the same archive
 yourself with `scripts/build-release.sh` (path C). The binaries are built on Ubuntu 24.04
 (the release workflow's runner, `ubuntu-24.04`), which is the baseline: they need glibc 2.39
