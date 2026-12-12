@@ -1029,6 +1029,21 @@ first, then automatic ones. A highlight job is not handed out while either playe
 Off (Highlights page, Share links, Featured on site, On Twitch): nothing could show it. Turning
 one back On makes it claimable again.
 
+### Serving and curation
+
+The routes are in `docs/api.md` section 10. A clip is shown only while its render is `ready`, it
+is not hidden, its set is a `done` ladder set and not test data, and both players allow that use
+(Highlights page, Share links, Featured on site, On Twitch; the set's two players always see
+their own clips by share link). A set voided or disputed later takes its clips down at once; it
+needs no job.
+
+- **Hide.** `highlights::hide` sets `hidden_at`: the clip is 404 everywhere at the next request
+  (the files are `private, no-cache`, checked before any `304`). `highlights::unhide` brings it
+  back.
+- **Purge.** `highlights::purge_hidden` runs on the recap worker's loop: a clip hidden for 30 days
+  (`PURGE_AFTER_SECS`) has its mp4 and poster deleted, and its job becomes `none` with reason
+  `purged`. Unhiding a purged clip queues its render again from scratch.
+
 ### Test data
 
 Removing test data (`autobracket admin test-data remove`, or the admin page) deletes the test sets' highlights, their jobs and their

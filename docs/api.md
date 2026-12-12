@@ -20,6 +20,7 @@ Contents:
 7. [Round names](#7-round-names)
 8. [Accounts and in-game client](#8-accounts-and-in-game-client)
 9. [Card pages and clips](#9-card-pages-and-clips)
+10. [Highlights](#10-highlights)
 
 ## 1. Conventions
 
@@ -1677,3 +1678,42 @@ jobs updated in the last 600 s over 10.
 player's season card has a page. The binder links season cards to
 `/cards/view/player/{account}/{season_id}` when `card` is true; an anonymised player's row has
 `card: false` (their card page is 404), and the binder links to `/ladder/players/{account}`.
+
+## 10. Highlights
+
+Short clips of moments of counted ladder games (`crates/server/src/highlights/`; the operator's
+view is `docs/ladder.md`, "Highlights"). Every route answers 404 without `[ladder]`.
+
+| Method | Path | Auth | Answer |
+|---|---|---|---|
+| GET, HEAD | `/clips/{share_id}.mp4` | public (a session counts for the set's players) | the clip, `video/mp4`, ranges; `?download=1` adds `Content-Disposition: attachment; filename="melee-rs-<share_id>.mp4"` |
+| GET, HEAD | `/clips/{share_id}.jpg` | as above | the poster, `image/jpeg` |
+| GET, HEAD | `/highlights/media/{share_id}.mp4`, `.jpg` | public | the clip and poster the Highlights page and the featured strips play |
+| GET | `/v1/highlights?player=&char=&before=` | public | `{"clips": [ClipJson], "next": <highlight id>\|null}`: 30 per page, newest first |
+| GET | `/v1/highlights/{share_id}` | public (a session counts for the set's players) | one `ClipJson` |
+
+`share_id` is 32 lowercase hex digits; anything else is 404. `player` is an account id (either
+side), `char` an external character id (either side), `before` the `next` of the page before.
+
+**Visibility.** A clip is shown only when its render is `ready`, it is not hidden, its set is a
+`done` ladder set (not a bracket set, not test data), and both players allow the use:
+
+| Route | Use (account setting) |
+|---|---|
+| `/clips/...`, `/v1/highlights/{share_id}` | Share links (`hl_share`); the set's two players see their own clips whatever the setting |
+| `/highlights/media/...` | Highlights page (`hl_list`) or Featured on site (`hl_feature`, a featured clip) |
+| `/v1/highlights` | Highlights page (`hl_list`) |
+
+Anything not shown is 404, the same as an unknown id.
+
+**ClipJson.** `{"share_id", "kind": "auto_swing"|"auto_kill"|"player", "created_at", "set_id",
+"game_no", "stage", "players": [{"id", "name", "char", "costume"}, …] (side a first),
+"subject": 0|1 (whose moment), "media", "poster" (null without one), "duration_frames"}`.
+`media` and `poster` are the share link's addresses from `/v1/highlights/{share_id}` and the
+`/highlights/media/` ones from the list. Never a connect code; an anonymised player's name is
+`player <id>`.
+
+**Caching.** Files: `Cache-Control: private, no-cache`, `ETag` the clip's sha-256 (the mp4),
+`Vary: Cookie`. The visibility check runs before the conditional answer, so a clip hidden or a
+setting turned Off is 404 at the next request, never a 304. A 404 is `Cache-Control: no-store`.
+`/v1/highlights` is `no-cache`; `/v1/highlights/{share_id}` is `private, no-cache`.

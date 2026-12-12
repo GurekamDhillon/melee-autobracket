@@ -6,7 +6,7 @@ use autobracket_server::audit::Actor;
 use autobracket_server::clips::{clip_name, HIGHLIGHT_NEEDS};
 use autobracket_server::highlights::{self, pick};
 use autobracket_server::ladder::LadderConfig;
-use autobracket_server::testkit::TestApp;
+use autobracket_server::testkit::{TestApp, TestWeb};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
@@ -353,4 +353,280 @@ async fn removing_test_data_removes_its_highlights_and_jobs() {
     assert_eq!(count(db, "SELECT COUNT(*) FROM highlights").await, 0);
     assert_eq!(count(db, "SELECT COUNT(*) FROM highlight_picks").await, 0);
     assert_eq!(count(db, "SELECT COUNT(*) FROM clip_jobs").await, 0);
+}
+
+// --- Serving, listing, hide/unhide and the purge (Task 6) ---
+
+/// A world whose three highlights are rendered → `(world, the best one's id and share id)`.
+async fn ready(app: &TestApp) -> (World, i64, String) {
+    let w = world(app).await;
+    assert_eq!(pick::pick_sets(&app.state, 200).await.unwrap(), 1);
+    let key = worker_key(app).await;
+    assert_eq!(render_all(app, &key).await.len(), 3);
+    let (id, share): (i64, String) = sqlx::query_as("SELECT id, share_id FROM highlights ORDER BY score DESC LIMIT 1")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    (w, id, share)
+}
+
+async fn get(app: &TestApp, path: &str) -> reqwest::Response {
+    reqwest::get(format!("{}{path}", app.url)).await.unwrap()
+}
+
+async fn status(app: &TestApp, path: &str) -> u16 {
+    get(app, path).await.status().as_u16()
+}
+
+/// A GET as signed-in `sub`.
+async fn status_as(app: &TestApp, sub: &str, path: &str) -> u16 {
+    let web = app.web(&TestWeb::player(sub));
+    web.request(reqwest::Method::GET, path, &[]).send().await.unwrap().status().as_u16()
+}
+
+/// The share ids `/v1/highlights` lists (with `query`).
+async fn listed(app: &TestApp, query: &str) -> Vec<String> {
+    let res = get(app, &format!("/v1/highlights{query}")).await;
+    assert_eq!(res.status(), 200);
+    let v: Value = res.json().await.unwrap();
+    v["clips"].as_array().unwrap().iter().map(|c| c["share_id"].as_str().unwrap().to_owned()).collect()
+}
+
+fn hdr(res: &reqwest::Response, name: &str) -> String {
+    res.headers().get(name).map_or(String::new(), |v| v.to_str().unwrap().to_owned())
+}
+
+async fn hide(app: &TestApp, id: i64, now: i64) -> bool {
+    let mut conn = app.state.db.acquire().await.unwrap();
+    highlights::hide(&mut conn, id, 1, now).await.unwrap()
+}
+
+async fn unhide(app: &TestApp, id: i64, now: i64) -> bool {
+    let mut conn = app.state.db.acquire().await.unwrap();
+    highlights::unhide(&mut conn, id, now).await.unwrap()
+}
+
+/// Every address of clip `s` and whether each answers 200.
+async fn reach(app: &TestApp, s: &str) -> [u16; 5] {
+    [
+        status(app, &format!("/clips/{s}.mp4")).await,
+        status(app, &format!("/clips/{s}.jpg")).await,
+        status(app, &format!("/highlights/media/{s}.mp4")).await,
+        status(app, &format!("/highlights/media/{s}.jpg")).await,
+        status(app, &format!("/v1/highlights/{s}")).await,
+    ]
+}
+
+#[tokio::test]
+async fn a_ready_clip_is_served_by_share_link_and_listed() {
+    let app = app().await;
+    let (w, _, s) = ready(&app).await;
+    let res = get(&app, &format!("/clips/{s}.mp4")).await;
+    assert_eq!(res.status(), 200);
+    assert_eq!(hdr(&res, "content-type"), "video/mp4");
+    assert_eq!(hdr(&res, "vary"), "Cookie");
+    assert!(!hdr(&res, "etag").is_empty());
+    let res = reqwest::Client::new()
+        .get(format!("{}/clips/{s}.mp4", app.url))
+        .header("range", "bytes=0-3")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 206);
+    assert_eq!(res.bytes().await.unwrap().as_ref(), &[0, 0, 0, 16]);
+    let res = get(&app, &format!("/clips/{s}.jpg")).await;
+    assert_eq!(res.status(), 200);
+    assert_eq!(hdr(&res, "content-type"), "image/jpeg");
+    let res = get(&app, &format!("/clips/{s}.mp4?download=1")).await;
+    assert_eq!(hdr(&res, "content-disposition"), format!("attachment; filename=\"melee-rs-{s}.mp4\""));
+    assert_eq!(reach(&app, &s).await, [200; 5]);
+
+    let all = listed(&app, "").await;
+    assert_eq!(all.len(), 3);
+    assert!(all.contains(&s));
+    let res = get(&app, &format!("/v1/highlights/{s}")).await;
+    let v: Value = res.json().await.unwrap();
+    assert_eq!(v["share_id"], s.as_str());
+    assert_eq!(v["kind"], "auto_kill");
+    assert_eq!(v["media"], format!("/clips/{s}.mp4"));
+    assert_eq!(v["poster"], format!("/clips/{s}.jpg"));
+    assert_eq!(v["players"][0]["id"], w.a);
+    assert_eq!(v["players"][1]["id"], w.b);
+    assert_eq!(v["players"][0]["char"], 0);
+    assert_eq!(v["subject"], 0);
+    assert_eq!(v["game_no"], 1);
+    assert!(v["duration_frames"].as_i64().unwrap() > 0);
+    assert!(!v.to_string().contains("AAAA#001"), "never a connect code");
+    // The list points at the list's own addresses.
+    let res = get(&app, "/v1/highlights").await;
+    let v: Value = res.json().await.unwrap();
+    assert!(v["clips"][0]["media"].as_str().unwrap().starts_with("/highlights/media/"));
+    assert_eq!(v["next"], Value::Null);
+    // Filters.
+    assert_eq!(listed(&app, &format!("?player={}", w.a)).await.len(), 3);
+    assert_eq!(listed(&app, "?player=999").await.len(), 0);
+    assert_eq!(listed(&app, "?char=2").await.len(), 3);
+    assert_eq!(listed(&app, "?char=9").await.len(), 0);
+    // Unknown or malformed addresses.
+    for path in ["/clips/abc.mp4", "/clips/0123456789abcdef0123456789abcdef.mp4", &format!("/clips/{s}.png")] {
+        assert_eq!(status(&app, path).await, 404, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn the_list_pages_by_highlight_id() {
+    let app = app().await;
+    let (_, id, s) = ready(&app).await;
+    let all = listed(&app, "").await;
+    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM highlights ORDER BY id DESC").fetch_all(&app.state.db).await.unwrap();
+    assert_eq!(all.len(), ids.len());
+    let older = listed(&app, &format!("?before={}", ids[0])).await;
+    assert_eq!(older, all[1..].to_vec());
+    let _ = (id, s);
+}
+
+#[tokio::test]
+async fn a_hidden_clip_is_404_everywhere_even_with_a_cached_etag() {
+    let app = app().await;
+    let (_, id, s) = ready(&app).await;
+    let res = get(&app, &format!("/clips/{s}.mp4")).await;
+    let etag = hdr(&res, "etag");
+    assert!(etag.starts_with('"'));
+    assert!(hide(&app, id, 1000).await);
+    assert!(!hide(&app, id, 1000).await, "already hidden");
+    let res = reqwest::Client::new()
+        .get(format!("{}/clips/{s}.mp4", app.url))
+        .header("if-none-match", &etag)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 404, "not 304");
+    assert_eq!(hdr(&res, "cache-control"), "no-store");
+    assert_eq!(reach(&app, &s).await, [404; 5]);
+    assert!(!listed(&app, "").await.contains(&s));
+    assert_eq!(status_as(&app, "a", &format!("/clips/{s}.mp4")).await, 404, "a set player too");
+    assert!(unhide(&app, id, 1100).await);
+    assert_eq!(reach(&app, &s).await, [200; 5]);
+}
+
+#[tokio::test]
+async fn a_set_resolved_void_or_disputed_later_hides_its_clips() {
+    let app = app().await;
+    let (w, _, s) = ready(&app).await;
+    for state in ["void", "disputed"] {
+        sqlx::query("UPDATE ladder_sets SET state = ? WHERE id = ?").bind(state).bind(w.set).execute(&app.state.db).await.unwrap();
+        assert_eq!(reach(&app, &s).await, [404; 5], "{state}");
+        assert_eq!(listed(&app, "").await, Vec::<String>::new(), "{state}");
+        assert_eq!(status_as(&app, "a", &format!("/clips/{s}.mp4")).await, 404);
+    }
+    sqlx::query("UPDATE ladder_sets SET state = 'done' WHERE id = ?").bind(w.set).execute(&app.state.db).await.unwrap();
+    assert_eq!(reach(&app, &s).await, [200; 5]);
+}
+
+#[tokio::test]
+async fn share_off_is_404_except_to_the_two_players() {
+    let app = app().await;
+    let (w, _, s) = ready(&app).await;
+    sqlx::query("UPDATE accounts SET hl_share = 0 WHERE id = ?").bind(w.b).execute(&app.state.db).await.unwrap();
+    assert_eq!(reach(&app, &s).await, [404, 404, 200, 200, 404], "the list's media still plays");
+    for path in [format!("/clips/{s}.mp4"), format!("/clips/{s}.jpg"), format!("/v1/highlights/{s}")] {
+        assert_eq!(status_as(&app, "a", &path).await, 200, "{path}");
+        assert_eq!(status_as(&app, "b", &path).await, 200, "{path}");
+        assert_eq!(status_as(&app, "stranger", &path).await, 404, "{path}");
+    }
+    assert!(listed(&app, "").await.contains(&s));
+}
+
+#[tokio::test]
+async fn list_off_drops_the_clip_from_the_list_and_media() {
+    let app = app().await;
+    let (w, _, s) = ready(&app).await;
+    sqlx::query("UPDATE accounts SET hl_list = 0 WHERE id = ?").bind(w.a).execute(&app.state.db).await.unwrap();
+    assert_eq!(listed(&app, "").await, Vec::<String>::new());
+    assert_eq!(reach(&app, &s).await, [200, 200, 404, 404, 200], "the share link still works");
+    // A featured clip still plays from the media address (the strips), list or not.
+    sqlx::query("UPDATE highlights SET featured_at = 1, feature_rank = 1 WHERE share_id = ?")
+        .bind(&s)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(status(&app, &format!("/highlights/media/{s}.mp4")).await, 200);
+}
+
+#[tokio::test]
+async fn the_list_and_the_single_check_agree() {
+    let app = app().await;
+    let (w, id, s) = ready(&app).await;
+    let db = &app.state.db;
+    for n in 0..16u8 {
+        let (a_list, b_list, hidden, void) = (n & 1 != 0, n & 2 != 0, n & 4 != 0, n & 8 != 0);
+        sqlx::query("UPDATE accounts SET hl_list = ? WHERE id = ?").bind(a_list).bind(w.a).execute(db).await.unwrap();
+        sqlx::query("UPDATE accounts SET hl_list = ? WHERE id = ?").bind(b_list).bind(w.b).execute(db).await.unwrap();
+        sqlx::query("UPDATE highlights SET hidden_at = ? WHERE id = ?")
+            .bind(hidden.then_some(5_i64))
+            .bind(id)
+            .execute(db)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE ladder_sets SET state = ? WHERE id = ?")
+            .bind(if void { "void" } else { "done" })
+            .bind(w.set)
+            .execute(db)
+            .await
+            .unwrap();
+        let mut conn = db.acquire().await.unwrap();
+        let c = highlights::load(&mut conn, &s).await.unwrap().unwrap();
+        let single = highlights::visible(&c.facts, highlights::Use::List, &c.prefs.0, &c.prefs.1);
+        assert_eq!(single, a_list && b_list && !hidden && !void, "case {n}");
+        assert_eq!(listed(&app, "").await.contains(&s), single, "case {n}");
+    }
+}
+
+#[tokio::test]
+async fn hidden_files_are_purged_after_thirty_days_and_unhide_re_queues() {
+    let app = app().await;
+    let db = &app.state.db;
+    let (_, id, s) = ready(&app).await;
+    let (job, file, poster): (i64, String, String) =
+        sqlx::query_as("SELECT id, file, poster FROM clip_jobs WHERE job_kind = 'highlight' AND ref_id = ?")
+            .bind(id)
+            .fetch_one(db)
+            .await
+            .unwrap();
+    let dir = app.state.cfg.replay_dir.join("ladder-clips");
+    let t = 1_000_000;
+    assert!(hide(&app, id, t).await);
+    assert_eq!(highlights::purge_hidden(&app.state, t + highlights::PURGE_AFTER_SECS - 1).await.unwrap(), 0);
+    assert!(dir.join(&file).exists());
+    assert_eq!(highlights::purge_hidden(&app.state, t + highlights::PURGE_AFTER_SECS).await.unwrap(), 1);
+    assert!(!dir.join(&file).exists());
+    assert!(!dir.join(&poster).exists());
+    let row: (String, Option<String>, Option<String>, Option<String>) =
+        sqlx::query_as("SELECT state, reason, file, poster FROM clip_jobs WHERE id = ?").bind(job).fetch_one(db).await.unwrap();
+    assert_eq!(row, ("none".to_owned(), Some("purged".to_owned()), None, None));
+    assert_eq!(highlights::purge_hidden(&app.state, t + 2 * highlights::PURGE_AFTER_SECS).await.unwrap(), 0, "once");
+    // The other clips were not touched.
+    assert_eq!(count(db, "SELECT COUNT(*) FROM clip_jobs WHERE state = 'ready'").await, 2);
+    assert!(unhide(&app, id, t + highlights::PURGE_AFTER_SECS + 5).await);
+    let row: (String, i64, Option<String>) =
+        sqlx::query_as("SELECT state, attempts, reason FROM clip_jobs WHERE id = ?").bind(job).fetch_one(db).await.unwrap();
+    assert_eq!(row, ("queued".to_owned(), 0, None));
+    assert_eq!(reach(&app, &s).await, [404; 5], "not ready until it renders again");
+}
+
+#[tokio::test]
+async fn media_is_never_publicly_cached() {
+    let app = app().await;
+    let (_, id, s) = ready(&app).await;
+    for path in [format!("/clips/{s}.mp4"), format!("/clips/{s}.jpg"), format!("/highlights/media/{s}.mp4")] {
+        let res = get(&app, &path).await;
+        assert_eq!(res.status(), 200);
+        assert_eq!(hdr(&res, "cache-control"), "private, no-cache", "{path}");
+    }
+    assert!(hide(&app, id, 5).await);
+    for path in [format!("/clips/{s}.mp4"), format!("/highlights/media/{s}.mp4"), format!("/v1/highlights/{s}")] {
+        let res = get(&app, &path).await;
+        assert_eq!(res.status(), 404);
+        assert_eq!(hdr(&res, "cache-control"), "no-store", "{path}");
+    }
 }

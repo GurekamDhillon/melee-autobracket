@@ -4,15 +4,24 @@
 //! its render is a `highlight` job of [`crate::clips`] (`clip_jobs.ref_id` = the highlight).
 //!
 //! - [`pick`]: the automatic picker.
+//! - [`routes`]: the files by share link and for the lists, and the JSON ([`clip_json`], [`list`]).
+//! - **Curation.** [`hide`] and [`unhide`]; [`purge_hidden`] deletes a clip's files
+//!   [`PURGE_AFTER_SECS`] after it was hidden.
 //! - **Visibility.** A clip is shown for a [`Use`] only when [`visible`]: the job is `ready`, the
 //!   clip is not hidden, its set is a `done` ladder set (not a bracket set) and not test data, and
 //!   both players allow that use ([`Prefs`], one account setting per use, default On).
 //!   [`BASE_SQL`] and [`use_sql`] are the same rule in SQL, for lists.
 
 pub mod pick;
+pub mod routes;
 
 use rand::RngCore;
+use serde_json::{json, Value};
 use sqlx::{Row, SqliteConnection};
+
+use crate::db::begin_write;
+use crate::routes::ApiError;
+use crate::state::AppState;
 
 /// One use of a player's games, each with its own account setting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -275,6 +284,189 @@ pub fn new_share_id() -> String {
 /// Whether `s` is a share id as [`new_share_id`] makes them.
 pub fn is_share_id(s: &str) -> bool {
     s.len() == 32 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Hidden highlights' files are deleted this long after hiding (spec: 30 days).
+pub const PURGE_AFTER_SECS: i64 = 30 * 86_400;
+
+/// Hides highlight `id` (by admin `by`): it is gone from every use at once. False when there is
+/// no such highlight or it is already hidden.
+pub async fn hide(conn: &mut SqliteConnection, id: i64, by: i64, now: i64) -> Result<bool, sqlx::Error> {
+    let r = sqlx::query("UPDATE highlights SET hidden_at = ?, hidden_by = ? WHERE id = ? AND hidden_at IS NULL")
+        .bind(now)
+        .bind(by)
+        .bind(id)
+        .execute(&mut *conn)
+        .await?;
+    Ok(r.rows_affected() == 1)
+}
+
+/// Unhides highlight `id`. Its render comes back with it; when [`purge_hidden`] already deleted
+/// the files (`none`/`purged`), the job is queued again from scratch. False when there is no such
+/// highlight or it is not hidden.
+pub async fn unhide(conn: &mut SqliteConnection, id: i64, now: i64) -> Result<bool, sqlx::Error> {
+    let r = sqlx::query("UPDATE highlights SET hidden_at = NULL, hidden_by = NULL WHERE id = ? AND hidden_at IS NOT NULL")
+        .bind(id)
+        .execute(&mut *conn)
+        .await?;
+    if r.rows_affected() == 0 {
+        return Ok(false);
+    }
+    sqlx::query(
+        "UPDATE clip_jobs SET state = 'queued', reason = NULL, attempts = 0, engine = NULL, claimed_by = NULL,
+             claimed_at = NULL, file = NULL, sha256 = NULL, bytes = NULL, poster = NULL, updated_at = ?
+         WHERE job_kind = 'highlight' AND ref_id = ? AND state = 'none' AND reason = 'purged'",
+    )
+    .bind(now)
+    .bind(id)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query(
+        "DELETE FROM clip_job_engines WHERE job_id IN (SELECT id FROM clip_jobs
+             WHERE job_kind = 'highlight' AND ref_id = ? AND state = 'queued' AND attempts = 0)",
+    )
+    .bind(id)
+    .execute(conn)
+    .await?;
+    Ok(true)
+}
+
+/// Deletes the clip and poster files of highlights hidden for [`PURGE_AFTER_SECS`] or more; their
+/// jobs become `none`/`purged` with no file. Returns how many jobs it purged. A file that cannot
+/// be deleted is logged and its job left for the next pass.
+pub async fn purge_hidden(state: &AppState, now: i64) -> Result<usize, ApiError> {
+    let rows: Vec<(i64, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT j.id, j.file, j.poster FROM highlights h
+             JOIN clip_jobs j ON j.job_kind = 'highlight' AND j.ref_id = h.id
+         WHERE h.hidden_at IS NOT NULL AND h.hidden_at <= ? AND NOT (j.state = 'none' AND j.reason = 'purged')",
+    )
+    .bind(now - PURGE_AFTER_SECS)
+    .fetch_all(&state.db)
+    .await?;
+    let dir = state.cfg.replay_dir.join(crate::clips::CLIP_DIR);
+    let mut purged = 0;
+    for (job, file, poster) in rows {
+        let mut ok = true;
+        for name in [file, poster].into_iter().flatten() {
+            // Bare names the upload wrote; never a path.
+            if name.starts_with('.') || name.contains(['/', '\\']) || !name.starts_with(&format!("{job}-")) {
+                continue;
+            }
+            match tokio::fs::remove_file(dir.join(&name)).await {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    tracing::warn!(job, file = %name, error = %e, "hidden highlight file not purged");
+                    ok = false;
+                }
+            }
+        }
+        if !ok {
+            continue;
+        }
+        let mut tx = begin_write(&state.db).await?;
+        // A render may have landed meanwhile: purge only what is still hidden.
+        let r = sqlx::query(
+            "UPDATE clip_jobs SET state = 'none', reason = 'purged', file = NULL, sha256 = NULL, bytes = NULL,
+                 poster = NULL, claimed_by = NULL, claimed_at = NULL, updated_at = ?
+             WHERE id = ? AND EXISTS (SELECT 1 FROM highlights h WHERE h.id = clip_jobs.ref_id
+                                      AND h.hidden_at IS NOT NULL AND h.hidden_at <= ?)",
+        )
+        .bind(now)
+        .bind(job)
+        .bind(now - PURGE_AFTER_SECS)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        purged += r.rows_affected() as usize;
+    }
+    if purged > 0 {
+        tracing::info!(purged, "hidden highlights purged");
+    }
+    Ok(purged)
+}
+
+/// Clips per page of [`list`].
+pub const PAGE: i64 = 30;
+
+/// One page of the highlights visible for [`Use::List`], newest first: clips of `player` (either
+/// side) and of `character` (either side's external id) when given, older than highlight
+/// `before` when given → `(clips, the next page's before)`.
+pub async fn list(
+    conn: &mut SqliteConnection,
+    player: Option<i64>,
+    character: Option<i64>,
+    before: Option<i64>,
+) -> Result<(Vec<Value>, Option<i64>), sqlx::Error> {
+    let sql = format!(
+        "SELECT h.share_id FROM {FROM_SQL} JOIN ladder_games g ON g.id = h.game_id
+         WHERE {BASE_SQL} AND {u}
+           AND (?1 IS NULL OR s.a = ?1 OR s.b = ?1)
+           AND (?2 IS NULL OR g.char_a = ?2 OR g.char_b = ?2)
+           AND (?3 IS NULL OR h.id < ?3)
+         ORDER BY h.id DESC LIMIT ?4",
+        u = use_sql(Use::List),
+    );
+    let ids: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(player)
+        .bind(character)
+        .bind(before)
+        .bind(PAGE + 1)
+        .fetch_all(&mut *conn)
+        .await?;
+    let more = ids.len() as i64 > PAGE;
+    let mut out = Vec::new();
+    let mut last = None;
+    for s in ids.into_iter().take(PAGE as usize) {
+        if let Some(c) = load(conn, &s).await? {
+            last = Some(c.id);
+            out.push(clip_json(conn, &c, Media::List).await?);
+        }
+    }
+    Ok((out, if more { last } else { None }))
+}
+
+/// Which addresses a [`clip_json`] points at: the share link's (`/clips/...`) or the list's
+/// (`/highlights/media/...`, which follows the list and feature settings, not the share one).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Media {
+    Share,
+    List,
+}
+
+/// A clip as the API shows it: `{"share_id", "kind", "created_at", "set_id", "game_no", "stage",
+/// "players": [{"id", "name", "char", "costume"}, …] (side a first), "subject", "media", "poster"
+/// (null without one), "duration_frames"}`. Never a connect code.
+pub async fn clip_json(conn: &mut SqliteConnection, c: &Clip, media: Media) -> Result<Value, sqlx::Error> {
+    let g: Option<(Option<i64>, i64, i64, i64, Option<i64>, Option<i64>)> = sqlx::query_as(
+        "SELECT game_no, stage, char_a, char_b, costume_a, costume_b FROM ladder_games WHERE id = ?",
+    )
+    .bind(c.game_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let (game_no, stage, char_a, char_b, costume_a, costume_b) = g.unwrap_or((None, 0, 0, 0, None, None));
+    let name_a = crate::ladder::display_name(conn, c.a).await?;
+    let name_b = crate::ladder::display_name(conn, c.b).await?;
+    let base = match media {
+        Media::Share => "/clips",
+        Media::List => "/highlights/media",
+    };
+    Ok(json!({
+        "share_id": c.share_id,
+        "kind": c.kind,
+        "created_at": c.created_at,
+        "set_id": c.set_id,
+        "game_no": game_no,
+        "stage": stage,
+        "players": [
+            {"id": c.a, "name": name_a, "char": char_a, "costume": costume_a},
+            {"id": c.b, "name": name_b, "char": char_b, "costume": costume_b},
+        ],
+        "subject": c.subject_side,
+        "media": format!("{base}/{}.mp4", c.share_id),
+        "poster": c.poster.as_ref().map(|_| format!("{base}/{}.jpg", c.share_id)),
+        "duration_frames": c.to_frame - c.from_frame + 1,
+    }))
 }
 
 #[cfg(test)]

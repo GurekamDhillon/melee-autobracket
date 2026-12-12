@@ -63,6 +63,9 @@ pub async fn run(state: AppState, model: Option<Arc<WinProb>>) {
                 Ok(picked) => info!(picked, "highlights picked"),
                 Err(e) => warn!(error = %e, "highlights: picking failed"),
             }
+            if let Err(e) = crate::highlights::purge_hidden(&state, now).await {
+                warn!(error = ?e, "highlights: purge failed");
+            }
             Ok::<usize, String>(n)
         }
         .await;

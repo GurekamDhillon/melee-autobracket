@@ -128,6 +128,7 @@ pub fn router() -> Router<AppState> {
         .merge(packs::router())
         .merge(crate::ladder::relay::router())
         .merge(crate::clips::router())
+        .merge(crate::highlights::routes::router())
         .merge(crate::card_view::router())
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
