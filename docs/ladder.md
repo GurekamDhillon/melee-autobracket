@@ -1124,6 +1124,15 @@ resolutions" and "Privacy (owner, Dec 11)" win over the rest). Plan:
 clip jobs of [Card pages and clips](#card-pages-and-clips) (`job_kind = 'highlight'`). Tables:
 `highlights`, `highlight_picks` (migration 0043), and six account settings on `accounts`.
 
+The automatic picker reads the punishes (conversions, `stats_engine::conversions`) of each counted
+game's stored replay, not the win% swings: a punish scores its hits and damage, a kill adds only
+what led to it (3+ hit combo, early kill, off-stage finish, the set-deciding kill; a lone hit adds
+nothing), and a stored swing adds a little. Only a punish of 2+ hits scoring `MIN_SCORE` (0.90, the
+top 7% of the punishes of 200 Lunar games) is kept, at most 3 per set and 2 per game; a set with none
+gets none. The clip runs from 45 frames before the first hit to 40 after the last (killing) hit,
+8 s at most (the start is cut). `accounts.hl_auto_off` (migration 0044, admin-only, no UI) skips a
+set when either account has it on.
+
 A highlight is a moment of a counted ladder game worth a short clip: `auto_swing` and
 `auto_kill` (picked automatically) or `player` ("clip this", by one of the set's two players).
 `subject_side` is whose moment it is; `share_id` (32 hex) is its public id. Render state is not

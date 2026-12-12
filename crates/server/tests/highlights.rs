@@ -1,12 +1,13 @@
 //! Ladder highlights (`highlights`): the automatic picker after a set is counted, the render gate,
 //! a fake worker rendering one end to end, serving, listing, hiding and the 30-day purge.
-//! Synthetic rows, dummy replay bytes and bodies, never real games or footage.
+//! Synthetic rows, scripted replays and dummy bodies, never real games or footage.
 
 use autobracket_server::audit::Actor;
 use autobracket_server::clips::{clip_name, HIGHLIGHT_NEEDS};
 use autobracket_server::highlights::{self, pick};
 use autobracket_server::ladder::LadderConfig;
 use autobracket_server::testkit::{TestApp, TestWeb};
+use replay::testkit::{punish_game, ScriptedPunish};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
@@ -54,7 +55,23 @@ async fn set_of(db: &SqlitePool, season: i64, a: i64, b: i64, state: &str, ended
     .unwrap()
 }
 
-/// A counted game `no` of `set` (ports 1 and 2, last frame 9000) with a dummy replay on disk.
+fn punish(attacker: u8, start: i32, hits: u32, damage: f32, kill: bool) -> ScriptedPunish {
+    ScriptedPunish { attacker, start, hits, damage, kill, offstage: false }
+}
+
+/// The scripted replay of game `no`. Game 1: a 6-hit combo of port 1 into a kill (about 1.4), a
+/// 6-hit combo of port 2 with no kill (about 1.1) and a 4-hit one of port 1 below the floor.
+/// Every other game: a 5-hit combo of port 2 into a kill (about 1.35) and a lone 1-hit kill of
+/// port 1, which never qualifies.
+fn script_of(no: i64) -> Vec<ScriptedPunish> {
+    if no == 1 {
+        vec![punish(1, 1000, 6, 12.0, true), punish(2, 2000, 6, 15.0, false), punish(1, 3000, 4, 10.0, false)]
+    } else {
+        vec![punish(1, 700, 1, 22.0, true), punish(2, 1500, 5, 14.0, true)]
+    }
+}
+
+/// A counted game `no` of `set` (ports 1 and 2, last frame 9000) with its scripted replay on disk.
 async fn counted_game(app: &TestApp, set: i64, no: i64) -> i64 {
     let sha = format!("{:064x}", set * 100 + no);
     let id: i64 = sqlx::query_scalar(
@@ -71,7 +88,7 @@ async fn counted_game(app: &TestApp, set: i64, no: i64) -> i64 {
     .unwrap();
     let dir = app.state.cfg.replay_dir.join("ladder").join(set.to_string());
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join(format!("{sha}.slp")), b"not a real replay").unwrap();
+    std::fs::write(dir.join(format!("{sha}.slp")), punish_game(&script_of(no), 3400)).unwrap();
     id
 }
 
@@ -98,8 +115,8 @@ struct World {
     set: i64,
 }
 
-/// A done set between new accounts `a` and `b` with two counted, analysed games: five swings,
-/// of which the picker keeps game 1's best two and game 2's best.
+/// A done set between new accounts `a` and `b` with two counted, analysed games (see
+/// [`script_of`]): five punishes, of which three qualify.
 async fn world(app: &TestApp) -> World {
     world_of(app, "a", "b").await
 }
@@ -213,9 +230,9 @@ async fn a_done_set_gets_its_top_three_once() {
     .await
     .unwrap();
     assert_eq!(rows.len(), 3, "{rows:?}");
-    assert_eq!((rows[0].0.as_str(), rows[0].1, rows[0].2, rows[0].3), ("auto_kill", 1, 0, 910));
-    assert_eq!((rows[1].0.as_str(), rows[1].1, rows[1].2), ("auto_swing", 1, 1));
-    assert_eq!((rows[2].0.as_str(), rows[2].1, rows[2].2), ("auto_swing", 2, 1));
+    assert_eq!((rows[0].0.as_str(), rows[0].1, rows[0].2, rows[0].3), ("auto_kill", 1, 0, 955));
+    assert_eq!((rows[1].0.as_str(), rows[1].1, rows[1].2), ("auto_kill", 2, 1));
+    assert_eq!((rows[2].0.as_str(), rows[2].1, rows[2].2), ("auto_swing", 1, 1));
     let jobs: Vec<(String, i64, String, i64)> = sqlx::query_as(
         "SELECT job_kind, prio, state, side FROM clip_jobs WHERE job_kind = 'highlight' ORDER BY id",
     )
@@ -299,7 +316,7 @@ async fn a_missing_replay_gives_no_candidate_from_that_game() {
     .fetch_all(db)
     .await
     .unwrap();
-    assert_eq!(games, vec![2, 2], "only game 2's two swings");
+    assert_eq!(games, vec![2], "only game 2's combo");
 }
 
 #[tokio::test]
@@ -670,6 +687,49 @@ async fn the_highlights_loop_runs_without_a_win_model() {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     assert!(done, "the loop purged the hidden clip and picked the new set");
+}
+
+#[tokio::test]
+async fn a_set_with_nothing_above_the_floor_makes_no_highlight() {
+    let app = app().await;
+    let db = &app.state.db;
+    let (a, b) = (account(db, "a").await, account(db, "b").await);
+    let s = season(db).await;
+    let set = set_of(db, s, a, b, "done", 100).await;
+    let g = counted_game(&app, set, 1).await;
+    // Replace the replay by one of lone kills and a small combo.
+    let sha = format!("{:064x}", set * 100 + 1);
+    let path = app.state.cfg.replay_dir.join("ladder").join(set.to_string()).join(format!("{sha}.slp"));
+    std::fs::write(
+        path,
+        punish_game(&[punish(1, 700, 1, 22.0, true), punish(2, 1500, 1, 30.0, true), punish(1, 2500, 4, 8.0, false)], 3400),
+    )
+    .unwrap();
+    // Big stored swings do not make a lone kill a highlight.
+    winprob(db, g, &[sw(700, 1, SwingKind::Stock, 0.2), sw(1500, 2, SwingKind::Stock, 0.2)]).await;
+    assert_eq!(pick::pick_sets(&app.state, 200).await.unwrap(), 1, "the set is taken once");
+    assert_eq!(count(db, "SELECT COUNT(*) FROM highlights").await, 0);
+    assert_eq!(count(db, "SELECT COUNT(*) FROM clip_jobs").await, 0);
+    assert_eq!(count(db, "SELECT made FROM highlight_picks").await, 0);
+}
+
+#[tokio::test]
+async fn hl_auto_off_on_either_account_skips_the_set() {
+    let app = app().await;
+    let db = &app.state.db;
+    let w = world(&app).await;
+    assert_eq!(count(db, "SELECT COUNT(*) FROM accounts WHERE hl_auto_off = 1").await, 0, "off by default");
+    sqlx::query("UPDATE accounts SET hl_auto_off = 1 WHERE id = ?").bind(w.b).execute(db).await.unwrap();
+    assert_eq!(pick::pick_sets(&app.state, 200).await.unwrap(), 0);
+    assert_eq!(count(db, "SELECT COUNT(*) FROM highlights").await, 0);
+    assert_eq!(count(db, "SELECT COUNT(*) FROM highlight_picks").await, 0);
+    // Cleared again, it is picked.
+    sqlx::query("UPDATE accounts SET hl_auto_off = 0 WHERE id = ?").bind(w.b).execute(db).await.unwrap();
+    sqlx::query("UPDATE accounts SET hl_auto_off = 1 WHERE id = ?").bind(w.a).execute(db).await.unwrap();
+    assert_eq!(pick::pick_sets(&app.state, 200).await.unwrap(), 0, "side a counts too");
+    sqlx::query("UPDATE accounts SET hl_auto_off = 0 WHERE id = ?").bind(w.a).execute(db).await.unwrap();
+    assert_eq!(pick::pick_sets(&app.state, 200).await.unwrap(), 1);
+    assert_eq!(count(db, "SELECT COUNT(*) FROM highlights").await, 3);
 }
 
 // --- "Clip this" (Task 8) ---

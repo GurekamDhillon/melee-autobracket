@@ -523,3 +523,71 @@ pub fn two_games(first: &[u8], second: &[u8]) -> Vec<u8> {
     out.extend_from_slice(&first[a1..]);
     out
 }
+
+/// One scripted punish of [`punish_game`]: port `attacker` hits the other port `hits` times
+/// (every 12 frames from `start`, `damage` percent each); a `kill` takes a stock 25 frames after
+/// the last hit; `offstage` puts the victim far off the stage for it.
+#[derive(Debug, Clone, Copy)]
+pub struct ScriptedPunish {
+    pub attacker: u8,
+    pub start: i32,
+    pub hits: u32,
+    pub damage: f32,
+    pub kill: bool,
+    pub offstage: bool,
+}
+
+impl ScriptedPunish {
+    /// The frame of the last hit.
+    pub fn last_hit(&self) -> i32 {
+        self.start + 12 * (self.hits.max(1) as i32 - 1)
+    }
+}
+
+/// A 1v1 game between ports 1 and 2 (Final Destination) on frames `-123 ..= last_frame` in which
+/// exactly the `script`'s punishes happen, in start order, at least 100 frames apart. Both stay in
+/// control otherwise; a victim's percent and stocks carry over from one punish to the next.
+pub fn punish_game(script: &[ScriptedPunish], last_frame: i32) -> Vec<u8> {
+    let mut b = SlpBuilder::new()
+        .stage(32)
+        .player(1, 2, PlayerKind::Human)
+        .player(2, 9, PlayerKind::Human);
+    let (mut percent, mut stocks) = ([0.0f32; 2], [4u8; 2]);
+    for f in -123..=last_frame {
+        let mut action = [0x0Eu16; 2];
+        let mut x = [0.0f32; 2];
+        for p in script {
+            let v = usize::from(3 - p.attacker - 1);
+            let last = p.last_hit();
+            if f >= p.start && f <= last + 15 {
+                action[v] = 0x4B;
+            }
+            if p.offstage && f >= p.start && f <= last + 25 {
+                x[v] = 120.0;
+            }
+            if f >= p.start && f <= last && (f - p.start) % 12 == 0 {
+                percent[v] += p.damage;
+            }
+            if p.kill && f == last + 25 {
+                stocks[v] -= 1;
+                percent[v] = 0.0;
+            }
+        }
+        for port in 1..=2u8 {
+            let i = usize::from(port - 1);
+            b = b.frame_state(
+                f,
+                port,
+                PlayerFrame {
+                    port,
+                    action: action[i],
+                    percent: percent[i],
+                    stocks: stocks[i],
+                    x: x[i],
+                    ..PlayerFrame::default()
+                },
+            );
+        }
+    }
+    b.end(2, None).build()
+}
