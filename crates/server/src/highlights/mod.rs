@@ -339,8 +339,8 @@ pub async fn unhide(conn: &mut SqliteConnection, id: i64, now: i64) -> Result<bo
 /// jobs become `none`/`purged` with no file. Returns how many jobs it purged. A file that cannot
 /// be deleted is logged and its job left for the next pass.
 pub async fn purge_hidden(state: &AppState, now: i64) -> Result<usize, ApiError> {
-    let rows: Vec<(i64, Option<String>, Option<String>)> = sqlx::query_as(
-        "SELECT j.id, j.file, j.poster FROM highlights h
+    let jobs: Vec<i64> = sqlx::query_scalar(
+        "SELECT j.id FROM highlights h
              JOIN clip_jobs j ON j.job_kind = 'highlight' AND j.ref_id = h.id
          WHERE h.hidden_at IS NOT NULL AND h.hidden_at <= ? AND NOT (j.state = 'none' AND j.reason = 'purged')",
     )
@@ -349,7 +349,21 @@ pub async fn purge_hidden(state: &AppState, now: i64) -> Result<usize, ApiError>
     .await?;
     let dir = state.cfg.replay_dir.join(crate::clips::CLIP_DIR);
     let mut purged = 0;
-    for (job, file, poster) in rows {
+    for job in jobs {
+        // One write transaction per job: it re-checks that the clip is still hidden, deletes the files it names
+        // and marks it purged, so an unhide or an upload (which renames inside its own write transaction) can
+        // never land between the delete and the update.
+        let mut tx = begin_write(&state.db).await?;
+        let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+            "SELECT j.file, j.poster FROM clip_jobs j JOIN highlights h ON h.id = j.ref_id
+             WHERE j.id = ? AND j.job_kind = 'highlight' AND h.hidden_at IS NOT NULL AND h.hidden_at <= ?
+               AND NOT (j.state = 'none' AND j.reason = 'purged')",
+        )
+        .bind(job)
+        .bind(now - PURGE_AFTER_SECS)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some((file, poster)) = row else { continue };
         let mut ok = true;
         for name in [file, poster].into_iter().flatten() {
             // Bare names the upload wrote; never a path.
@@ -366,19 +380,15 @@ pub async fn purge_hidden(state: &AppState, now: i64) -> Result<usize, ApiError>
             }
         }
         if !ok {
-            continue;
+            continue; // rolled back; the next pass tries again
         }
-        let mut tx = begin_write(&state.db).await?;
-        // A render may have landed meanwhile: purge only what is still hidden.
         let r = sqlx::query(
             "UPDATE clip_jobs SET state = 'none', reason = 'purged', file = NULL, sha256 = NULL, bytes = NULL,
                  poster = NULL, claimed_by = NULL, claimed_at = NULL, updated_at = ?
-             WHERE id = ? AND EXISTS (SELECT 1 FROM highlights h WHERE h.id = clip_jobs.ref_id
-                                      AND h.hidden_at IS NOT NULL AND h.hidden_at <= ?)",
+             WHERE id = ?",
         )
         .bind(now)
         .bind(job)
-        .bind(now - PURGE_AFTER_SECS)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;

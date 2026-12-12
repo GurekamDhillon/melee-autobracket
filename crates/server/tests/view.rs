@@ -281,7 +281,7 @@ async fn pages_have_security_headers() {
         for directive in [
             "default-src 'none'",
             "connect-src 'self'",
-            "img-src data: https://cdn.discordapp.com;",
+            "https://cdn.discordapp.com;",
             "base-uri 'none'",
             "form-action 'none'",
             "frame-ancestors 'none'",

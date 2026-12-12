@@ -927,6 +927,7 @@ async fn only_the_embed_may_be_framed_by_x() {
     let (_, _, s) = ready(&app).await;
     let csp = |res: &reqwest::Response| hdr(res, "content-security-policy");
     let embed = csp(&get(&app, &format!("/highlights/{s}/embed")).await);
+    assert!(embed.contains("img-src data: 'self' https://cdn.discordapp.com"), "the poster loads: {embed}");
     let page = csp(&get(&app, &format!("/highlights/{s}")).await);
     let grid = csp(&get(&app, "/highlights").await);
     assert!(embed.contains("frame-ancestors https://twitter.com https://*.twitter.com https://x.com https://*.x.com"), "{embed}");
@@ -996,6 +997,8 @@ async fn admins_feature_rank_and_hide() {
     assert_eq!(v["clips"][0]["id"], ids[2], "newest first");
     assert_eq!(admin_post(&app, &format!("/admin/api/highlights/{}/unhide", ids[1]), json!({})).await.0, 204);
     assert!(listed(&app, "").await.contains(&share));
+    // Unhiding what is not hidden changes nothing and is not audited.
+    assert_eq!(admin_post(&app, &format!("/admin/api/highlights/{}/unhide", ids[1]), json!({})).await.0, 204);
     let actions: Vec<String> = sqlx::query_scalar("SELECT action FROM audit_log WHERE action LIKE 'highlight.%' ORDER BY rowid")
         .fetch_all(db)
         .await
@@ -1115,6 +1118,8 @@ async fn the_strip_pages_may_play_clips() {
         assert_eq!(res.status(), 200, "{path}");
         let csp = hdr(&res, "content-security-policy");
         assert_eq!(csp.matches("media-src 'self'").count(), 1, "{path}: {csp}");
+        let img = csp.split(';').find(|d| d.trim_start().starts_with("img-src")).unwrap();
+        assert_eq!(img.matches("'self'").count(), 1, "{path}: posters load under img-src: {csp}");
         let html = res.text().await.unwrap();
         if path != "/highlights" {
             assert!(html.contains(r#"id="hl-strip""#), "{path}");
@@ -1122,4 +1127,31 @@ async fn the_strip_pages_may_play_clips() {
     }
     let html = get(&app, "/players").await.text().await.unwrap();
     assert!(!html.contains(r#"id="hl-strip""#));
+}
+
+#[tokio::test]
+async fn hidden_or_unsettled_highlights_are_not_rendered() {
+    let app = app().await;
+    let w = world(&app).await;
+    assert_eq!(pick::pick_sets(&app.state, 200).await.unwrap(), 1);
+    let db = &app.state.db;
+    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM highlights ORDER BY id").fetch_all(db).await.unwrap();
+    assert_eq!(ids.len(), 3);
+    let mut conn = db.acquire().await.unwrap();
+    assert!(highlights::hide(&mut conn, ids[0], 1, 1).await.unwrap());
+    drop(conn);
+    let key = worker_key(&app).await;
+    let got: Vec<i64> = claim(&app, &key).await.iter().map(|j| j["job"].as_i64().unwrap()).collect();
+    let refs: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT ref_id FROM clip_jobs WHERE id IN ({}) ORDER BY ref_id",
+        got.iter().map(|g| g.to_string()).collect::<Vec<_>>().join(",")
+    )))
+    .fetch_all(db)
+    .await
+    .unwrap();
+    assert_eq!(refs, [ids[1], ids[2]], "the hidden clip is not claimed");
+    // A set that is no longer done (disputed, voided): its clips wait.
+    sqlx::query("UPDATE clip_jobs SET state = 'queued', claimed_by = NULL, claimed_at = NULL").execute(db).await.unwrap();
+    sqlx::query("UPDATE ladder_sets SET state = 'disputed' WHERE id = ?").bind(w.set).execute(db).await.unwrap();
+    assert_eq!(claim(&app, &key).await, Vec::<Value>::new());
 }

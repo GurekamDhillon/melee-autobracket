@@ -531,7 +531,8 @@ async fn the_card_page_is_served_with_its_policy() {
     ] {
         assert_eq!(get(&app, bad).await.status(), 404, "{bad}");
     }
-    for other in ["/players", "/packs", "/ladder"] {
+    // (The ladder page plays its featured highlights strip, so it has media-src too: highlights tests.)
+    for other in ["/players", "/packs"] {
         let res = get(&app, other).await;
         assert_eq!(res.status(), 200, "{other}");
         assert!(!hdr(&res, "content-security-policy").contains("media-src"), "{other}");

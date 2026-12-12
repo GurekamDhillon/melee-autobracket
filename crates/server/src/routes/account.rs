@@ -41,7 +41,7 @@ pub const SETTINGS: [&str; 7] =
     ["recaps_public", "hl_list", "hl_share", "hl_feature", "hl_twitch", "hl_opp_clip", "live_onair"];
 
 /// `GET /account/api/settings` → every [`SETTINGS`] key as a boolean.
-async fn settings(State(state): State<AppState>, user: WebUser) -> Result<Json<Value>, ApiError> {
+async fn settings(State(state): State<AppState>, user: WebUser) -> Result<axum::response::Response, ApiError> {
     let sql = format!("SELECT {} FROM accounts WHERE id = ?", SETTINGS.join(", "));
     let row = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(user.account_id).fetch_one(&state.db).await?;
     let mut out = Map::new();
@@ -49,7 +49,8 @@ async fn settings(State(state): State<AppState>, user: WebUser) -> Result<Json<V
         let on: i64 = row.try_get(i)?;
         out.insert((*key).to_owned(), Value::Bool(on != 0));
     }
-    Ok(Json(Value::Object(out)))
+    // A personal answer: never stored by a cache, and it varies with the session.
+    Ok(super::overlay::private_json(Value::Object(out), true))
 }
 
 /// `POST /account/api/settings`: any of the [`SETTINGS`] keys, each a boolean, saved in one

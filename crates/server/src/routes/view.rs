@@ -494,6 +494,9 @@ fn assemble(name: &str, title: &str, body: &str, script: &str) -> Page {
     };
     let mut page = fill(SHELL, name, &tab, title, &style, body, &script);
     if MEDIA_PAGES.contains(&name) {
+        // Clips, and their poster frames (an <video poster> loads under img-src).
+        // Written as an art pack writes it (crate::art::with_art), which then leaves it alone.
+        page.csp = page.csp.replacen("img-src data:", "img-src data: 'self'", 1);
         page.csp.push_str("; media-src 'self'");
     }
     if engine {
@@ -677,6 +680,7 @@ static EMBED: LazyLock<Page> = LazyLock::new(|| {
 /// [`EMBED`] with its headers: its policy plus `media-src 'self'`, and framing by X only.
 pub(crate) fn highlight_embed() -> Response {
     let csp = EMBED.csp.replacen("frame-ancestors 'none'", EMBED_ANCESTORS, 1);
+    let csp = csp.replacen("img-src data:", "img-src data: 'self'", 1);
     served(&EMBED, format!("{csp}; media-src 'self'"), "")
 }
 

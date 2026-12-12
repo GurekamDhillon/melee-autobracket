@@ -18,6 +18,8 @@ async fn app() -> TestApp {
 async fn settings(app: &TestApp, sub: &str) -> Value {
     let res = app.web(&TestWeb::player(sub)).get("/account/api/settings").await;
     assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()["cache-control"], "no-store");
+    assert_eq!(res.headers()["vary"], "Cookie");
     res.json().await.unwrap()
 }
 

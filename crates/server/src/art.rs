@@ -170,7 +170,10 @@ pub async fn with_art(state: &AppState, res: Response) -> Response {
     };
     let html = String::from_utf8_lossy(&bytes).replacen("</head>", &format!("{block}</head>"), 1);
     if let Some(csp) = parts.headers.get(header::CONTENT_SECURITY_POLICY).and_then(|v| v.to_str().ok()) {
-        let csp = csp.replacen("img-src data:", "img-src data: 'self'", 1);
+        let has_self = csp
+            .split(';')
+            .any(|d| d.trim_start().starts_with("img-src ") && d.split_whitespace().any(|t| t == "'self'"));
+        let csp = if has_self { csp.to_owned() } else { csp.replacen("img-src data:", "img-src data: 'self'", 1) };
         if let Ok(v) = HeaderValue::from_str(&csp) {
             parts.headers.insert(header::CONTENT_SECURITY_POLICY, v);
         }

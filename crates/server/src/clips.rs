@@ -684,6 +684,9 @@ pub async fn claim_route(
                AND NOT EXISTS (",
             nothing_renders!(),
             ")
+               AND NOT EXISTS (SELECT 1 FROM highlights h JOIN ladder_sets hs ON hs.id = h.set_id
+                               WHERE j.job_kind = 'highlight' AND h.id = j.ref_id
+                                 AND (h.hidden_at IS NOT NULL OR hs.state <> 'done'))
                AND ((j.state = 'queued' AND j.from_frame IS NOT NULL AND j.to_frame IS NOT NULL)
                 OR (j.state = 'rendering' AND j.claimed_at < ?)
                 OR (j.state = 'none' AND j.reason = 'not_exact'

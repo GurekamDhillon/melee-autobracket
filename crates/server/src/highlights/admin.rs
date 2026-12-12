@@ -148,10 +148,14 @@ async fn action_route(
             renumber(&mut tx, None).await?;
         }
         "hide" => {
-            super::hide(&mut tx, id, by, now).await?;
+            if !super::hide(&mut tx, id, by, now).await? {
+                return Ok(StatusCode::NO_CONTENT); // already hidden: nothing changed, nothing audited
+            }
         }
         "unhide" => {
-            super::unhide(&mut tx, id, now).await?;
+            if !super::unhide(&mut tx, id, now).await? {
+                return Ok(StatusCode::NO_CONTENT); // not hidden: nothing changed, nothing audited
+            }
         }
         _ => return Err(ApiError::new(StatusCode::NOT_FOUND, "no such route")),
     }
