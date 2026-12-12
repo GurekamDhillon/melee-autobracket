@@ -48,6 +48,7 @@ pub fn router() -> Router<AppState> {
         .route("/ladder/api/sets/{id}/procedure/offers/{n}/{answer}", post(procedure_answer))
         .route("/ladder/api/sets/{id}/games/{n}/keep", post(keep_game))
         .route("/ladder/api/presence", post(presence))
+        .route("/ladder/api/skins/report", post(crate::skins::report::report))
         .route("/ladder/api/admin/sets/{id}/resolve", post(resolve))
         .route("/ladder/api/admin/sets/{id}/procedure", post(admin_procedure))
         .route("/ladder/api/admin/seasons", post(new_season))
