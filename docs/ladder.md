@@ -980,6 +980,60 @@ Staging first (bracket.gsd.sh); production only together with the rest of the ca
    works, and for a set where a player turned public recaps off, a signed-out viewer gets no clip
    and no source block.
 
+## Highlights
+
+Spec: `docs/superpowers/specs/2026-12-11-ladder-highlights-design.md` (its "Builder-check
+resolutions" and "Privacy (owner, Dec 11)" win over the rest). Plan:
+`docs/superpowers/plans/2026-12-11-ladder-highlights.md`. Code: `crates/server/src/highlights/`
+(`mod.rs` the rows and the visibility rule, `pick.rs` the automatic picker), renders through the
+clip jobs of [Card pages and clips](#card-pages-and-clips) (`job_kind = 'highlight'`). Tables:
+`highlights`, `highlight_picks` (migration 0035), and six account settings on `accounts`.
+
+A highlight is a moment of a counted ladder game worth a short clip: `auto_swing` and
+`auto_kill` (picked automatically) or `player` ("clip this", by one of the set's two players).
+`subject_side` is whose moment it is; `share_id` (32 hex) is its public id. Render state is not
+on the row: it is its `highlight` job's (`clip_jobs.ref_id` = the highlight id). Deleting a
+highlight deletes its job (trigger `highlights_gone`); deleting its set or game deletes it.
+
+### The automatic picker
+
+`highlights::pick::pick_sets` runs once per loop of the recap worker (after the win% and model
+passes), on up to 20 sets per call, newest `ended_at` first. It takes a set once
+(`highlight_picks`), when the set is `done`, a ladder set (no `event_id`), not test data, has no
+game `pending` or `disputed`, and every counted game has a `game_winprob` row. It never parses a
+replay: it reads the swings the recap worker stored (`game_winprob.swings_json`). A game gives
+candidates only when its row is `done`, its ports are known and its replay is still on disk.
+
+- **Candidates.** One per swing by one of the set's two ports. Window: 90 frames (`PAD`) before
+  the swing starts to 90 after it ends; longer than 480 frames (`CAP`), 480 around the swing's
+  centre; clamped to the game.
+- **Score.** The size of the win% change, plus 0.05 (`STOCK_BONUS`) for a `Stock` swing (a kill)
+  and 0.10 (`DECIDER_BONUS`) for a `Stock` swing of the set's last game ending within 120 frames
+  of the game's end (`DECIDER_TAIL`). Stored swings carry no percent, so there is no
+  high-percent bonus.
+- **Merging.** Overlapping candidates of one game merge: the scores add up, it is a kill if any
+  member is, the side is the best member's, the window is the union cut to 480 frames around the
+  best member.
+- **Keeping.** The 3 best of the set (`KEEP_PER_SET`), at most 2 from one game
+  (`KEEP_PER_GAME`). `auto_kill` when the kept candidate holds a kill, else `auto_swing`.
+- The highlights, their `queued` jobs (`prio` 1) and the `highlight_picks` row are written in one
+  write transaction, so a set is picked exactly once.
+
+The picker runs only where the recap worker runs (a win% model loaded or approved site models):
+with no swings there is nothing to pick.
+
+### The render gate
+
+Highlight jobs go only to workers with the `highlight` cap (see Workers above), player clips
+first, then automatic ones. A highlight job is not handed out while either player has every use
+Off (Highlights page, Share links, Featured on site, On Twitch): nothing could show it. Turning
+one back On makes it claimable again.
+
+### Test data
+
+Removing test data (`autobracket admin test-data remove`, or the admin page) deletes the test sets' highlights, their jobs and their
+`highlight_picks` rows; test sets are never picked.
+
 ## Running the viewer and the server on one Linux box
 
 The viewer and the server run side by side as two systemd services on the server's machine. The

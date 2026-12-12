@@ -525,6 +525,9 @@ pub async fn remove(state: &AppState, actor: &Actor) -> Result<Value, ApiError> 
         ),
         format!("DELETE FROM ladder_uploads WHERE set_id IN ({lsets}) OR account_id IN ({accounts})"),
         format!("DELETE FROM ladder_rating_history WHERE set_id IN ({lsets}) OR account_id IN ({accounts}) OR season_id IN ({seasons})"),
+        // A highlight's render job goes with it (trigger highlights_gone).
+        format!("DELETE FROM highlights WHERE set_id IN ({lsets})"),
+        format!("DELETE FROM highlight_picks WHERE set_id IN ({lsets})"),
         format!("DELETE FROM ladder_games WHERE set_id IN ({lsets})"),
         format!("DELETE FROM ladder_sets WHERE id IN ({lsets})"),
         format!("DELETE FROM ladder_ratings WHERE account_id IN ({accounts}) OR season_id IN ({seasons})"),

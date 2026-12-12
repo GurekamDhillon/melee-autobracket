@@ -5,7 +5,8 @@
 //!
 //! Each swing by one of the set's two ports is a [`Candidate`] with a [`swing_window`] and a
 //! [`score`]; overlapping candidates of one game [`merge`]; [`top`] keeps [`KEEP_PER_SET`], at
-//! most [`KEEP_PER_GAME`] from one game.
+//! most [`KEEP_PER_GAME`] from one game. [`pick_sets`] runs on the recap worker's loop and
+//! writes them as highlights with queued renders.
 //!
 //! The spec's "bonus for kills at high percent" cannot be computed: stored swings carry no
 //! percent. A `Stock` swing gets a flat [`STOCK_BONUS`] instead (plan Task 4).
@@ -13,6 +14,8 @@
 use winprob::{Swing, SwingKind};
 
 use crate::clips::FIRST_FRAME;
+use crate::db::begin_write;
+use crate::state::AppState;
 
 /// Frames of padding before a swing starts and after it ends.
 pub const PAD: i32 = 90;
@@ -174,6 +177,107 @@ pub fn top(mut c: Vec<Candidate>) -> Vec<Candidate> {
         }
     }
     out
+}
+
+/// Sets [`pick_sets`] takes per call.
+pub const SETS_PER_PASS: i64 = 20;
+
+/// Picks the automatic highlights of up to [`SETS_PER_PASS`] sets, newest `ended_at` first, and
+/// queues their renders. A set is taken once (`highlight_picks`), when it is `done`, a ladder set
+/// (no `event_id`), not test data, has no game `pending` or `disputed`, and every counted game
+/// has its `game_winprob` row. Candidates come only from counted games whose row is `done`,
+/// whose ports are known and whose replay is on disk (`<replay_dir>/ladder/<set>/<sha>.slp`).
+/// Each set's highlights and its `highlight_picks` row are written in one write transaction.
+/// Returns how many sets it picked.
+pub async fn pick_sets(state: &AppState, now: i64) -> Result<usize, sqlx::Error> {
+    let sql = format!(
+        "SELECT s.id FROM ladder_sets s
+         WHERE s.state = 'done' AND s.event_id IS NULL AND NOT {test}
+           AND NOT EXISTS (SELECT 1 FROM highlight_picks p WHERE p.set_id = s.id)
+           AND NOT EXISTS (SELECT 1 FROM ladder_games g WHERE g.set_id = s.id AND g.state IN ('pending', 'disputed'))
+           AND NOT EXISTS (SELECT 1 FROM ladder_games g WHERE g.set_id = s.id AND g.state = 'counted'
+                           AND NOT EXISTS (SELECT 1 FROM game_winprob w WHERE w.game_id = g.id))
+         ORDER BY s.ended_at DESC, s.id DESC
+         LIMIT ?",
+        test = crate::testdata::TEST_SET_SQL,
+    );
+    let sets: Vec<i64> =
+        sqlx::query_scalar(sqlx::AssertSqlSafe(sql)).bind(SETS_PER_PASS).fetch_all(&state.db).await?;
+    let mut picked = 0;
+    for set in sets {
+        let games = set_swings(state, set).await?;
+        let mut all = Vec::new();
+        for g in &games {
+            all.extend(candidates(g));
+        }
+        let keep = top(merge(all));
+        let mut tx = begin_write(&state.db).await?;
+        let first = sqlx::query(
+            "INSERT INTO highlight_picks (set_id, picked_at, made) VALUES (?, ?, ?) ON CONFLICT (set_id) DO NOTHING",
+        )
+        .bind(set)
+        .bind(now)
+        .bind(keep.len() as i64)
+        .execute(&mut *tx)
+        .await?;
+        if first.rows_affected() == 0 {
+            // Another pass took it meanwhile.
+            continue;
+        }
+        for k in &keep {
+            let kind = if k.kill { "auto_kill" } else { "auto_swing" };
+            super::create(&mut tx, set, k.game_id, kind, None, k.side, k.from, k.to, Some(k.score), now).await?;
+        }
+        tx.commit().await?;
+        picked += 1;
+    }
+    Ok(picked)
+}
+
+/// The counted games of `set` that can give candidates: `game_winprob` `done`, ports known,
+/// the replay on disk, swings that parse.
+async fn set_swings(state: &AppState, set: i64) -> Result<Vec<GameSwings>, sqlx::Error> {
+    type Row = (i64, Option<i64>, Option<i64>, Option<i64>, i64, String, Option<String>);
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT g.id, g.game_no, g.port_a, g.port_b, g.last_frame, g.replay_sha256, w.swings_json
+         FROM ladder_games g JOIN game_winprob w ON w.game_id = g.id
+         WHERE g.set_id = ? AND g.state = 'counted' AND w.state = 'done'
+         ORDER BY g.game_no, g.id",
+    )
+    .bind(set)
+    .fetch_all(&state.db)
+    .await?;
+    let last_no: Option<i64> =
+        sqlx::query_scalar("SELECT MAX(game_no) FROM ladder_games WHERE set_id = ? AND state = 'counted'")
+            .bind(set)
+            .fetch_one(&state.db)
+            .await?;
+    let mut out = Vec::new();
+    for (id, no, pa, pb, last_frame, sha, swings) in rows {
+        let (Some(pa), Some(pb)) = (pa.and_then(|p| u8::try_from(p).ok()), pb.and_then(|p| u8::try_from(p).ok()))
+        else {
+            continue;
+        };
+        if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+            continue;
+        }
+        let path = state.cfg.replay_dir.join("ladder").join(set.to_string()).join(format!("{sha}.slp"));
+        if !tokio::fs::try_exists(&path).await.unwrap_or(false) {
+            continue;
+        }
+        let Some(swings) = swings.and_then(|j| serde_json::from_str::<Vec<Swing>>(&j).ok()) else { continue };
+        let no = no.unwrap_or(0);
+        out.push(GameSwings {
+            game_id: id,
+            game_no: no,
+            port_a: pa,
+            port_b: pb,
+            last_frame: i32::try_from(last_frame).unwrap_or(i32::MAX),
+            last_game: last_no == Some(no),
+            swings,
+        });
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

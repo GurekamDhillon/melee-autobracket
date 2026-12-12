@@ -194,6 +194,32 @@ pub async fn queue(conn: &mut SqliteConnection, moment: i64, now: i64) -> Result
     Ok(true)
 }
 
+/// Queues highlight `highlight`'s render: a `highlight` job (`ref_id` the highlight) with its
+/// set's season, its game, side and window, `prio` [`PRIO_PLAYER`] for a player clip and
+/// [`PRIO_AUTO`] otherwise, `queued`. Idempotent: an existing job is left as it is. Returns the
+/// job id.
+pub async fn queue_highlight(conn: &mut SqliteConnection, highlight: i64, now: i64) -> Result<i64, sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO clip_jobs (job_kind, ref_id, prio, season_id, game_id, side, from_frame, to_frame, state,
+             created_at, updated_at)
+         SELECT 'highlight', h.id, CASE h.kind WHEN 'player' THEN ? ELSE ? END, s.season_id, h.game_id,
+             h.subject_side, h.from_frame, h.to_frame, 'queued', ?, ?
+         FROM highlights h JOIN ladder_sets s ON s.id = h.set_id WHERE h.id = ?
+         ON CONFLICT (job_kind, ref_id) DO NOTHING",
+    )
+    .bind(PRIO_PLAYER)
+    .bind(PRIO_AUTO)
+    .bind(now)
+    .bind(now)
+    .bind(highlight)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query_scalar("SELECT id FROM clip_jobs WHERE job_kind = 'highlight' AND ref_id = ?")
+        .bind(highlight)
+        .fetch_one(conn)
+        .await
+}
+
 /// What one [`sweep`] did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SweepReport {
@@ -602,6 +628,16 @@ async fn holds(conn: &mut SqliteConnection, key: i64, job: i64, now: i64) -> Res
     Ok(held.is_some())
 }
 
+// A highlight job (alias `j`) neither of whose players would let any use show it
+// ([`crate::highlights::Prefs::renders`]): it is not rendered.
+macro_rules! nothing_renders {
+    () => {
+        "SELECT 1 FROM highlights h JOIN ladder_sets s ON s.id = h.set_id JOIN accounts x ON x.id IN (s.a, s.b)
+         WHERE j.job_kind = 'highlight' AND h.id = j.ref_id
+           AND x.hl_list = 0 AND x.hl_share = 0 AND x.hl_feature = 0 AND x.hl_twitch = 0"
+    };
+}
+
 /// `POST /v1/clips/claim {"engine", "slots", "caps"}` (clip worker) → `{"jobs": [...]}`. A worker
 /// with every one of [`HIGHLIGHT_NEEDS`] gets card and highlight jobs as `{"job", "job_kind",
 /// "moment" (a card's moment, else null), "game_id", "port", "from", "to", "kind", "replay"
@@ -612,7 +648,8 @@ async fn holds(conn: &mut SqliteConnection, key: i64, job: i64, now: i64) -> Res
 /// Hands out at most `slots` minus the leases this key holds, none to a worker lacking any of
 /// [`MOMENT_NEEDS`]. A job is one that is `queued` with its window, `rendering` with a lease
 /// older than [`LEASE_SECS`], or `none`/`not_exact` with its window and never found not exact on
-/// this engine (`clip_job_engines`). Order: `prio` (player clips, then automatic highlights, then
+/// this engine (`clip_job_engines`). A highlight job is not handed out while either of its
+/// players has every use Off (nothing could show it). Order: `prio` (player clips, then automatic highlights, then
 /// cards), the newest season first, then cards by moment and highlights newest first.
 /// Each is taken in the one write transaction with an `UPDATE` conditional on the state and claim
 /// it was seen with. Taking over a lease that ran out counts an attempt; at [`MAX_ATTEMPTS`] the
@@ -639,11 +676,14 @@ pub async fn claim_route(
     let mut want = if able { (ad.slots - held).max(0) } else { 0 };
     while want > 0 {
         type Seen = (i64, String, i64, String, Option<i64>, i64, i64, i64, i64, i64, Option<i64>, Option<i64>);
-        let seen: Option<Seen> = sqlx::query_as(
+        let seen: Option<Seen> = sqlx::query_as(concat!(
             "SELECT j.id, j.job_kind, j.ref_id, j.state, j.claimed_at, j.attempts, j.game_id, j.side, j.from_frame,
                  j.to_frame, g.port_a, g.port_b
              FROM clip_jobs j JOIN ladder_games g ON g.id = j.game_id
              WHERE (j.job_kind = 'card' OR ?)
+               AND NOT EXISTS (",
+            nothing_renders!(),
+            ")
                AND ((j.state = 'queued' AND j.from_frame IS NOT NULL AND j.to_frame IS NOT NULL)
                 OR (j.state = 'rendering' AND j.claimed_at < ?)
                 OR (j.state = 'none' AND j.reason = 'not_exact'
@@ -651,7 +691,7 @@ pub async fn claim_route(
                     AND j.from_frame IS NOT NULL AND j.to_frame IS NOT NULL))
              ORDER BY j.prio, j.season_id DESC, CASE j.job_kind WHEN 'card' THEN j.ref_id ELSE -j.id END
              LIMIT 1",
-        )
+        ))
         .bind(new)
         .bind(now - LEASE_SECS)
         .bind(&ad.engine)

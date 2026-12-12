@@ -57,6 +57,12 @@ pub async fn run(state: AppState, model: Option<Arc<WinProb>>) {
             if models_on {
                 n += models_step(&state, &models, now).await?;
             }
+            // Highlights read the swings just stored; a failure is logged and the loop goes on.
+            match crate::highlights::pick::pick_sets(&state, now).await {
+                Ok(0) => {}
+                Ok(picked) => info!(picked, "highlights picked"),
+                Err(e) => warn!(error = %e, "highlights: picking failed"),
+            }
             Ok::<usize, String>(n)
         }
         .await;

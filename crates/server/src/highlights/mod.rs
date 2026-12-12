@@ -227,6 +227,44 @@ pub fn may(c: &Clip, u: Use, viewer: Option<i64>) -> bool {
     visible(&c.facts, u, &c.prefs.0, &c.prefs.1)
 }
 
+/// Inserts a highlight of game `game` of set `set` (`kind` `auto_swing`, `auto_kill` or
+/// `player`; `by` the clipper of a player clip; `side` whose moment; Slippi frames `from ..= to`;
+/// `score` the picker's) and queues its render ([`crate::clips::queue_highlight`]) →
+/// `(highlight id, share id)`.
+#[allow(clippy::too_many_arguments)]
+pub async fn create(
+    conn: &mut SqliteConnection,
+    set: i64,
+    game: i64,
+    kind: &str,
+    by: Option<i64>,
+    side: u8,
+    from: i32,
+    to: i32,
+    score: Option<f32>,
+    now: i64,
+) -> Result<(i64, String), sqlx::Error> {
+    let share = new_share_id();
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO highlights (share_id, set_id, game_id, kind, by_account, subject_side, from_frame, to_frame,
+             score, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+    )
+    .bind(&share)
+    .bind(set)
+    .bind(game)
+    .bind(kind)
+    .bind(by)
+    .bind(i64::from(side))
+    .bind(from)
+    .bind(to)
+    .bind(score.map(f64::from))
+    .bind(now)
+    .fetch_one(&mut *conn)
+    .await?;
+    crate::clips::queue_highlight(conn, id, now).await?;
+    Ok((id, share))
+}
+
 /// A new share id: 32 lowercase hex digits (128 random bits).
 pub fn new_share_id() -> String {
     let mut b = [0u8; 16];
