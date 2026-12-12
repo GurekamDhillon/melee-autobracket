@@ -88,6 +88,11 @@ pub enum Status {
         /// bracket set without one.
         #[serde(skip_serializing_if = "Option::is_none")]
         procedure: Option<ProcRef>,
+        /// A ladder set's stage rule (procedure.rs `ladder_stage`), flattened: `stage_rule`,
+        /// `stage_rev`, `stage_game`, `chosen_stage`, `picker`, `pick_deadline`,
+        /// `excluded_stages`; absent for a bracket set or without one.
+        #[serde(flatten)]
+        stage: Option<super::procedure::LadderStage>,
     },
     /// Paired, but the opponent's client has not been seen again yet (it may be finishing an online
     /// game): the set starts when both are seen, or is dropped at `until` (unix seconds) and both
@@ -509,6 +514,7 @@ pub async fn status(state: &AppState, account: i64, now: i64) -> Result<Status, 
                 }),
                 rejoin,
                 procedure,
+                stage: None,
             });
         }
         let opponent_main = super::mains(&mut conn, super::MainsOf::Season(season))
@@ -519,6 +525,7 @@ pub async fn status(state: &AppState, account: i64, now: i64) -> Result<Status, 
             event: None,
             rejoin,
             procedure: None,
+            stage: super::procedure::ladder_stage(&mut conn, id, u8::from(a != account), now).await?,
             opponent_main,
             set_id: id,
             opponent: super::display_name(&mut conn, opp).await?,
@@ -771,10 +778,11 @@ pub async fn tick(state: &AppState, now: i64) -> Result<(), sqlx::Error> {
     for (id, a, b, code_a, code_b, created, last, bracket_set) in active {
         let mut tx = begin_write(&state.db).await?;
         super::ingest::settle(&mut tx, cfg, id, now).await?;
+        // The procedure (a ladder set's stage rule too): due moves, pauses, and the revision to
+        // its long-polls.
+        let rev = super::procedure::tick_set(&mut tx, cfg, id, now).await?;
         if bracket_set {
             // No ladder no-show or abandoned voiding: the bracket's stalled-set check decides.
-            // The procedure: due moves, pauses, and the revision to its long-polls.
-            let rev = super::procedure::tick_set(&mut tx, cfg, id, now).await?;
             tx.commit().await?;
             if let Some(rev) = rev {
                 state.ladder.procs.publish(id, rev);
@@ -836,6 +844,9 @@ pub async fn tick(state: &AppState, now: i64) -> Result<(), sqlx::Error> {
             end_void(&mut tx, id, "abandoned: no game for too long (disconnect?)", now).await?;
         }
         tx.commit().await?;
+        if let Some(rev) = rev {
+            state.ladder.procs.publish(id, rev);
+        }
     }
     // The procedure long-polls' watches of sets no longer active, with no one waiting.
     state.ladder.procs.prune(&live);

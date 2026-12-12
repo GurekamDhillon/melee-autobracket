@@ -627,11 +627,12 @@ async fn procedures(State(state): State<AppState>, _admin: AdminUser) -> Result<
     let mut out = Vec::new();
     for id in ids {
         let Some(l) = crate::ladder::procedure::load(&mut conn, id).await? else { continue };
+        let Some(link) = l.link.clone() else { continue };
         let Ok(st) = l.state() else { continue };
         out.push(json!({
             "id": id,
-            "event_id": l.link.event_id,
-            "set": l.link.set,
+            "event_id": link.event_id,
+            "set": link.set,
             "a": crate::ladder::display_name(&mut conn, l.row.a).await?,
             "b": crate::ladder::display_name(&mut conn, l.row.b).await?,
             "game_no": l.row.game,

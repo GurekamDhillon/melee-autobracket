@@ -1147,8 +1147,14 @@ async fn procedure_append(
     match r {
         Ok(_) => Ok(per_viewer(Json(body), true)),
         Err(e) => {
-            tracing::info!(set = id, slot, code = e.code(), "procedure move refused (P01)");
-            Err(ApiError::coded(StatusCode::CONFLICT, e.code(), e.to_string()).with("state", body))
+            // A ladder set's stage clause is Dave's stupid rule: `dsr`.
+            let code = if e == bracket::procedure::ProcError::StageClause && body["stage_rule"].is_string() {
+                "dsr"
+            } else {
+                e.code()
+            };
+            tracing::info!(set = id, slot, code, "procedure move refused (P01)");
+            Err(ApiError::coded(StatusCode::CONFLICT, code, e.to_string()).with("state", body))
         }
     }
 }

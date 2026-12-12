@@ -258,7 +258,9 @@ in another game); its answer is the queue status. The older bearer `GET` presenc
 - nginx strips `Authorization` at server level; it must pass it through for `/ladder/api/` (see the game's
   report for the exact change).
 - A matched queue status carries `ruleset {best_of, stocks, timer_secs, legal_stages}`: the game sets up Slippi
-  Direct with the opponent's code by itself and limits the stage pick to these stages.
+  Direct with the opponent's code by itself and limits the stage pick to these stages. A ladder set's matched status
+  also carries the stage rule (`stage_rule`, `chosen_stage`, `picker`, `pick_deadline`, `excluded_stages`; see
+  [The ladder's stage rule](#the-ladders-stage-rule-ladderprocedurers-random_then_loser_picks)).
 - `examples/ladder_game_demo.rs`: this API plus a fake identity provider on 127.0.0.1, for the game's local
   end-to-end run.
 
@@ -380,6 +382,61 @@ the ladder.
   setting the rules on one side only desyncs). Until then, keep `stocks = 4` and
   `timer_secs = 480`.
 
+## The ladder's stage rule (`ladder/procedure.rs`, `random_then_loser_picks`)
+
+Owner's rule for ladder sets (no event): game 1 is on a random legal stage; every later game the loser of the
+previous game picks the stage from the ladder's `legal_stages`, except the stage of their own most recent win in
+the set (Dave's stupid rule in Slippi ranked's last-win form; a picker with no win yet has nothing excluded). No
+strikes, no bans, no winner ban, no character declarations. Bracket sets keep their event's procedure.
+
+- It runs on the bracket procedure engine (same move log, revision, long-poll, timers, HMAC draws, pause and
+  return-window bookkeeping) with a fixed definition (`procedure::ladder_def`): `game1: [random_stage over all]`,
+  `later: [pick by prev_loser over all, clause last_won]`, `first_mover: slot0` (no coin), pick timer
+  `[ladder] pick_secs` (default 30). The definition is stored on the set (`ladder_sets.proc_def`) when the set's
+  procedure starts, so a ruleset change mid-set does not move it.
+- It needs `[ladder] procedure_secret`. Without it ladder sets carry none of the fields below and play as before
+  (the client's own random stage every game). A set that already has a game in when the secret is configured
+  finishes without it.
+- **Game 1:** when the set becomes active (the queue tick's `start_new`, about a second after the ready check)
+  the site draws game 1's stage uniformly from `legal_stages` (HMAC of the secret, recorded as a `random_stage`
+  move) and that is `chosen_stage`.
+- **Later games:** once a game counts and the set is not over, the next game begins and its loser gets the
+  `pick` step, timed from that moment. A pick of the excluded stage is refused with 409 `dsr`; a stage outside the
+  list with 409 `not_in_pool`; the winner's pick with 409 `not_your_turn`. Past `pick_deadline` the site picks at
+  random among the stages still open (never the excluded one), a timeout move (`last_auto {kind: "pick"}`).
+- **Who sets the stage up:** whichever client builds the game uses `chosen_stage`. Our client reads it from the
+  queue status (or the procedure state) and limits its stage select to it; it picks in the game when `picker` is
+  `me` by `POST /ladder/api/sets/{id}/procedure/moves` `{rev, game_no, kind: "pick", value: <stage>}` (rev and
+  game_no from `GET /ladder/api/sets/{id}/procedure`; `stage_rev` and `stage_game` in the status are the same
+  numbers). Players on stock Slippi / Melee Unlocked have no pick screen in Slippi Direct: they pick on the set
+  page (`/ladder/sets/{id}`), whose stage panel shows the pick to the loser; the queue page's set button reads
+  `Pick stage` while the pick is theirs.
+- **A game on another stage** than `chosen_stage` (or played before the loser picked) is handled as on a bracket
+  set: it is excluded with the reason `wrong_stage: played X, chosen Y`, and the set page offers both players
+  `Keep this game` (`POST /ladder/api/sets/{id}/games/{n}/keep`); once both keep it, it counts. Without a keep the
+  game is replayed on the chosen stage. A second wrong-stage game is excluded the same way (a ladder set has no
+  organiser review to send it to).
+- Organiser overrides (`POST /ladder/api/admin/sets/{id}/procedure`, `set_stage`, `undo`, `extend`, `pause`,
+  `resume`, `restart_game`) work on ladder sets too.
+
+The queue status' `matched` for a ladder set with the rule carries these fields beside `ruleset` (from the
+polling player's side; absent for a bracket set and without the rule):
+
+| field | type | meaning |
+|---|---|---|
+| `stage_rule` | string | `"random_then_loser_picks"` |
+| `stage_rev` | integer | the set's procedure revision (`/procedure?rev=` long-poll) |
+| `stage_game` | integer | the game the stage is for (1-based) |
+| `chosen_stage` | integer or null | the stage this game is played on (external stage id); null while the loser picks |
+| `picker` | `"me"`, `"opponent"` or null | who picks now; null for game 1 and once the stage is chosen |
+| `pick_deadline` | integer or null | unix seconds when the site picks at random; null without a pick |
+| `excluded_stages` | array of integers | stages the picker may not pick (their last win); empty without a pick |
+
+`GET /ladder/api/sets/{id}/procedure` (the `ProcedureState` of [set-procedure.md](set-procedure.md)) answers for
+ladder sets too, with `stage_rule` (null for a bracket set), `excluded_stages`, and the excluded stage's card in
+`stages` as `won_here`. Its `procedure` is `{preset: "random_then_loser_picks", version: 1}`; `characters` stay
+null (players choose fighters in the game). The game's `X-Procedure-Steps` should include `pick`.
+
 ## Bracket sets in the game (`ladder/bracket.rs`)
 
 Players play their bracket sets from the game's LADDER tab the way they play ladder sets.
@@ -444,8 +501,8 @@ Sign-up and check-in stay on the website.
 | GET/POST/DELETE | `/ladder/api/queue` | signed in | status / join (204; refusals carry `code`: 403 `not_member`, 409 `no_code`, `in_set` (+`set_id`), `cooldown` (+`until`)) / leave |
 | POST | `/ladder/api/sets/{id}/forfeit` | the set's two players | 200 `{"set": {"id", "state", "wins": [me, opponent]}}`; the caller forfeits the set in play; 404 not theirs, 409 `not_active` |
 | POST | `/ladder/api/sets/{id}/back` | the set's two players | 204; the between-games wait ends; 404 not theirs, 409 `not_active` |
-| GET | `/ladder/api/sets/{id}/procedure?rev=N&wait=25` | the set's two players (bearer, or the web session) | a bracket set's `ProcedureState` ([set-procedure.md](set-procedure.md)): at once when its `rev` is not `N`, else after the next change or `wait` seconds (at most 25); counts as the player's presence and records `X-Procedure-Steps`; 403 `not_your_set`, 404 `no_procedure` |
-| POST | `/ladder/api/sets/{id}/procedure/moves` `{rev, game_no, kind, value}` | the set's two players (web: CSRF header and Origin) | 200 the new state; 409 `{code, state}` with code `stale`, `not_your_turn`, `not_in_pool`, `stage_clause`, `done` or `wrong_kind` and the fresh state; 400 `bad_kind` |
+| GET | `/ladder/api/sets/{id}/procedure?rev=N&wait=25` | the set's two players (bearer, or the web session) | a bracket set's or a ladder set's (stage rule) `ProcedureState` ([set-procedure.md](set-procedure.md)): at once when its `rev` is not `N`, else after the next change or `wait` seconds (at most 25); counts as the player's presence and records `X-Procedure-Steps`; 403 `not_your_set`, 404 `no_procedure` |
+| POST | `/ladder/api/sets/{id}/procedure/moves` `{rev, game_no, kind, value}` | the set's two players (web: CSRF header and Origin) | 200 the new state; 409 `{code, state}` with code `stale`, `not_your_turn`, `not_in_pool`, `stage_clause` (`dsr` on a ladder set), `done` or `wrong_kind` and the fresh state; 400 `bad_kind` |
 | POST | `/ladder/api/sets/{id}/procedure/offers` `{stage}` or `{waive: "clause"}` | the set's two players | a gentleman's offer (one open per player); 200 the new state; 409 as a move; 400 `bad_offer` |
 | POST | `/ladder/api/sets/{id}/procedure/offers/{n}/accept`, `/decline` | the set's two players | the answer to the opponent's offer `n`; 200 the new state; 409 `stale` (no such offer), `not_your_turn` (one's own) |
 | POST | `/ladder/api/sets/{id}/games/{n}/keep` | the set's two players | keeps procedure game `n`'s wrong-stage game; it counts once both have; 204; 404 `no_keep` |
@@ -564,6 +621,7 @@ one_sided_wait_secs = 300
 no_show_secs = 600
 idle_secs = 1200
 ready_secs = 180                         # a new pairing waits this long for both clients (ready check)
+pick_secs = 30                           # a ladder set's loser has this long to pick the next stage (needs procedure_secret)
 queue_client_alive_secs = 10             # a queue entry lives this long after the client's last poll (it polls every 3 s)
 queue_busy_alive_secs = 600              # ... after a busy=1 poll (no polls during an online fight, up to 8 min)
 queue_page_alive_secs = 180              # ... after the web queue page's heartbeat (hidden tabs tick about once a minute)

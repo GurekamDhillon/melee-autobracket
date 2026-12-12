@@ -146,6 +146,10 @@ pub struct LadderConfig {
     /// bracket sets are played without a procedure, as before.
     #[serde(default)]
     pub procedure_secret: Option<ProcedureSecret>,
+    /// A ladder set's stage pick (ladder/procedure.rs `random_then_loser_picks`): seconds the
+    /// loser of a game has to pick the next stage before the site picks one at random.
+    #[serde(default = "default_pick")]
+    pub pick_secs: u16,
 }
 
 /// [`LadderConfig::procedure_secret`]: shown as `<redacted>` in `Debug`.
@@ -276,6 +280,9 @@ fn default_no_show() -> i64 {
 }
 fn default_idle() -> i64 {
     1200
+}
+fn default_pick() -> u16 {
+    30
 }
 fn default_ready() -> i64 {
     180
@@ -413,6 +420,9 @@ impl LadderConfig {
             if v < 0 {
                 bail!("ladder.*_secs must not be negative");
             }
+        }
+        if self.pick_secs == 0 {
+            bail!("ladder.pick_secs must be > 0");
         }
         if self.ready_secs <= 0 {
             bail!("ladder.ready_secs must be > 0");

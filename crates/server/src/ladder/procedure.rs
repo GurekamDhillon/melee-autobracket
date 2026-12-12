@@ -67,7 +67,9 @@ impl SetRow {
 /// moves.
 #[derive(Clone, Debug)]
 pub struct Loaded {
-    pub link: Link,
+    /// The bracket set's link; None for a ladder set (its procedure is the ladder's stage rule,
+    /// [`LADDER_PRESET`]).
+    pub link: Option<Link>,
     pub def: Procedure,
     pub row: SetRow,
     pub facts: SetFacts,
@@ -202,18 +204,29 @@ pub async fn moves(conn: &mut SqliteConnection, set: i64, game_no: u8) -> Result
         .collect()
 }
 
-/// The procedure of set `id`, if it is a bracket set whose procedure has started (`proc_game`).
+/// The procedure of set `id`, if its procedure has started (`proc_game`): a bracket set's (the
+/// event's), or a ladder set's stage rule (`proc_def`, fixed when it started).
 pub async fn load(conn: &mut SqliteConnection, id: i64) -> Result<Option<Loaded>, sqlx::Error> {
-    let Some(link) = super::bracket::link_of(conn, id).await? else {
-        return Ok(None);
-    };
+    let link = super::bracket::link_of(conn, id).await?;
     let Some(row) = set_row(conn, id).await? else {
         return Ok(None);
     };
     if row.game == 0 {
         return Ok(None);
     }
-    let def = link.ruleset.procedure();
+    let def = match &link {
+        Some(link) => link.ruleset.procedure(),
+        None => {
+            let json: Option<String> = sqlx::query_scalar("SELECT proc_def FROM ladder_sets WHERE id = ?")
+                .bind(id)
+                .fetch_one(&mut *conn)
+                .await?;
+            match json.and_then(|j| serde_json::from_str::<Procedure>(&j).ok()) {
+                Some(def) => def,
+                None => return Ok(None),
+            }
+        }
+    };
     let facts = facts(conn, &def, &row).await?;
     let moves = moves(conn, id, row.game).await?;
     Ok(Some(Loaded { link, def, row, facts, moves }))
@@ -447,10 +460,36 @@ impl Hub {
     }
 }
 
-/// Starts the procedure of every active bracket set that has none yet (`proc_game` 0) and no
-/// game recorded: game 1
-/// begins now, and its first immediate move (the coin) is made at once, so both players' first
-/// read already shows it. Nothing without `[ladder] procedure_secret`.
+/// The ladder's stage rule: game 1 on a random legal stage; every later game the previous game's
+/// loser picks from the legal stages, not the stage of their own last win in the set (Dave's
+/// stupid rule in Slippi ranked's last-win form). No strikes, bans or characters.
+pub const LADDER_PRESET: &str = "random_then_loser_picks";
+
+/// [`LADDER_PRESET`] over the ladder's legal stages, with `pick_secs` to pick.
+pub fn ladder_def(cfg: &super::LadderConfig) -> Procedure {
+    use bracket::procedure::{Clause, FirstMover, PoolRef, Pools, Step, Timers, Who};
+    Procedure {
+        preset: LADDER_PRESET.to_string(),
+        version: 1,
+        pools: Pools {
+            starters: bracket::procedure::dedup(&cfg.legal_stages),
+            counterpicks: vec![],
+        },
+        // No coin: nobody strikes, so nobody moves first.
+        first_mover: FirstMover::Slot0,
+        game1: vec![Step::RandomStage { pool: PoolRef::All, avoid_repeat: false }],
+        later: vec![Step::Pick { who: Who::PrevLoser, pool: PoolRef::All, clause: Clause::LastWon }],
+        agreements: Default::default(),
+        timers: Timers { move_s: cfg.pick_secs.max(1), ..Timers::default() },
+        on_timeout: Default::default(),
+    }
+}
+
+/// Starts the procedure of every active set that has none yet (`proc_game` 0) and no game
+/// recorded: a bracket set's (the event's), or a ladder set's stage rule ([`ladder_def`], stored
+/// in `proc_def`). Game 1 begins now, and its first immediate move (the coin, or the ladder's
+/// random stage) is made at once, so both players' first read already shows it. Nothing without
+/// `[ladder] procedure_secret`.
 pub async fn start_new(conn: &mut SqliteConnection, cfg: &super::LadderConfig, now: i64) -> Result<Vec<i64>, sqlx::Error> {
     let Some(secret) = cfg.procedure_secret.as_ref() else {
         return Ok(vec![]);
@@ -458,12 +497,23 @@ pub async fn start_new(conn: &mut SqliteConnection, cfg: &super::LadderConfig, n
     // Only a set with no game in yet: one already under way when the secret was configured (or
     // the site updated) would start at game 1's coin and strikes over its real score, and its
     // next game would be excluded as played on another stage. It finishes as before.
-    let ids: Vec<i64> = sqlx::query_scalar(
-        "SELECT id FROM ladder_sets s WHERE event_id IS NOT NULL AND state = 'active' AND proc_game = 0
+    let ids: Vec<(i64, bool)> = sqlx::query_as(
+        "SELECT id, event_id IS NULL FROM ladder_sets s WHERE state = 'active' AND proc_game = 0
              AND NOT EXISTS (SELECT 1 FROM ladder_games g WHERE g.set_id = s.id)",
     )
     .fetch_all(&mut *conn)
     .await?;
+    let ladder = serde_json::to_string(&ladder_def(cfg)).expect("a procedure serializes");
+    for (id, is_ladder) in &ids {
+        if *is_ladder {
+            sqlx::query("UPDATE ladder_sets SET proc_def = ? WHERE id = ?")
+                .bind(&ladder)
+                .bind(id)
+                .execute(&mut *conn)
+                .await?;
+        }
+    }
+    let ids: Vec<i64> = ids.into_iter().map(|(id, _)| id).collect();
     for id in &ids {
         // Clock time: nothing has paused this set yet.
         sqlx::query("UPDATE ladder_sets SET proc_game = 1, proc_since = ? - proc_paused_total WHERE id = ?")
@@ -689,7 +739,63 @@ pub fn view_json(
         "procedure": {"preset": l.def.preset, "version": l.def.version},
         "agreements": {"stage": l.def.agreements.stage, "waive_clause": l.def.agreements.waive_clause},
         "web_url": format!("{}/ladder/sets/{}", site.trim_end_matches('/'), row.id),
+        "stage_rule": l.link.is_none().then_some(l.def.preset.as_str()),
+        "excluded_stages": excluded(&v),
     })
+}
+
+/// The stages the stage clause rules out of the current pick (`won_here`): for a ladder set, the
+/// picker's last win (Dave's stupid rule).
+fn excluded(st: &State) -> Vec<u16> {
+    st.stages
+        .iter()
+        .filter(|s| matches!(s.cell, engine::StageCell::WonHere { .. }))
+        .map(|s| s.id)
+        .collect()
+}
+
+/// A ladder set's stage rule as the queue status' `matched` carries it (flattened into it), from
+/// player `me`'s side (docs/ladder.md "The ladder's stage rule").
+#[derive(serde::Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct LadderStage {
+    /// [`LADDER_PRESET`].
+    pub stage_rule: String,
+    /// The procedure revision (the set's `/procedure?rev=` long-poll).
+    pub stage_rev: i64,
+    /// The game the stage is for (1-based).
+    pub stage_game: u8,
+    /// The stage this game is played on; None while the loser is still picking.
+    pub chosen_stage: Option<u16>,
+    /// Who picks now: `me`, `opponent`, or None (game 1's random stage, or chosen already).
+    pub picker: Option<&'static str>,
+    /// When the pick times out and the site picks at random (unix seconds); None without a pick.
+    pub pick_deadline: Option<i64>,
+    /// Stages the picker may not pick (their last win in the set); empty without a pick.
+    pub excluded_stages: Vec<u16>,
+}
+
+/// The stage rule of ladder set `id` as player `me` (0 = side a) sees it at `now`; None for a
+/// bracket set or a set whose procedure has not started (no `procedure_secret`, or older sets).
+pub async fn ladder_stage(conn: &mut SqliteConnection, id: i64, me: u8, now: i64) -> Result<Option<LadderStage>, sqlx::Error> {
+    let Some(l) = load(conn, id).await? else {
+        return Ok(None);
+    };
+    if l.link.is_some() {
+        return Ok(None);
+    }
+    let Ok(st) = l.state() else {
+        return Ok(None);
+    };
+    let pick = st.step.filter(|s| s.kind == engine::StepKind::Pick);
+    Ok(Some(LadderStage {
+        stage_rule: l.def.preset.clone(),
+        stage_rev: l.row.rev,
+        stage_game: l.facts.game_no,
+        chosen_stage: st.chosen_stage,
+        picker: pick.and_then(|s| s.slot).map(|s| who(s, me)),
+        pick_deadline: pick.map(|s| l.row.wall(s.deadline(), now)),
+        excluded_stages: if pick.is_some() { excluded(&st) } else { vec![] },
+    }))
 }
 
 /// The wrong-stage game of set `id` its players may still keep: the latest game excluded as
