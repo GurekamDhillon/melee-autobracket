@@ -14,7 +14,7 @@
   let timer = null;
 
   async function load() {
-    R = await AB.getJson(OV.api + "/recap");
+    R = await AB.getJson(OV.recapApi);
     version = R.version;
     P.set(R);
   }

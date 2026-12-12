@@ -1521,7 +1521,7 @@ async fn recap_access(
 /// The recap the public address of set `set` shows `viewer`: their own when they played it,
 /// else the winner's (side `a`'s when there is none). `(share id, is the viewer's own)`.
 /// 404 when there is none or it is hidden from them.
-async fn public_share(
+pub(crate) async fn public_share(
     conn: &mut sqlx::SqliteConnection,
     set: i64,
     viewer: Option<i64>,

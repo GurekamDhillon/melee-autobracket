@@ -45,6 +45,8 @@ pub struct AppState {
     pub models: Arc<crate::models::ModelStore>,
     /// The live relay's model stats (display only).
     pub live_stats: Arc<crate::live_stats::LiveStats>,
+    /// The channel overlays' key and on-air set (display only).
+    pub channel: Arc<crate::channel::Channel>,
 }
 
 /// Abort handles of spawned background tasks, so an embedder (e.g. a test) can stop them.

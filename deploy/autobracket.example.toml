@@ -124,6 +124,11 @@ allowed_gecko = []
 # guild_id = "<server id>"
 # bot_token_file = "/etc/autobracket/discord-bot-token"
 
+# The channel stream's overlays (/overlay/channel/{key}/..., docs/ladder.md "Channel overlays"):
+# a root-only file holding one random token (openssl rand -hex 32). Leave out to keep them off.
+# [stream]
+# channel_overlay_key_file = "/etc/autobracket/channel-overlay-key"
+
 # Character art on the ladder's pages and overlays, from a private art pack (built with
 # tools/moonwalk_art_pack.py; never inside the repo). Absent: names only.
 # [art]
