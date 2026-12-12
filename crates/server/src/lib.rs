@@ -175,6 +175,10 @@ pub async fn build_app(cfg: Config, resim: Arc<dyn Resim>) -> anyhow::Result<(Ro
         let st = state.clone();
         let win = tokio::spawn(recap::worker::run(st, model));
         state.tasks.add(win.abort_handle());
+        // Picking and the 30-day purge run with or without a win% model.
+        if state.cfg.highlights_loop {
+            highlights::start(&state);
+        }
     }
     let limiter = governor.limiter().clone();
     let art_limiter = art_governor.limiter().clone();

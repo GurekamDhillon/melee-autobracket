@@ -61,6 +61,10 @@ pub struct Config {
     /// tests that drive judging themselves turn it off, in code.
     #[serde(skip_deserializing, default = "default_worker_enabled")]
     pub worker_enabled: bool,
+    /// Runs the highlights loop ([`crate::highlights::start`]) with `[ladder]`. Not settable from
+    /// the configuration file: the test kit turns it off so tests pick and purge themselves.
+    #[serde(skip_deserializing, default = "default_worker_enabled")]
+    pub highlights_loop: bool,
     // --- API surface (final fix wave, engineer B) ---
     /// Most connections served at once; further ones wait to be accepted.
     #[serde(default = "default_max_connections")]
@@ -525,6 +529,7 @@ impl Config {
             verifier: VerifierConfig::default(),
             ruleset: Ruleset::default(),
             worker_enabled: default_worker_enabled(),
+            highlights_loop: default_worker_enabled(),
             max_connections: default_max_connections(),
             trusted_proxies: Vec::new(),
             no_show_grace_secs: default_no_show_grace_secs(),
@@ -924,6 +929,13 @@ mod tests {
     fn worker_enabled_is_not_a_config_key() {
         let err = rejection("worker_enabled = false");
         assert!(err.contains("worker_enabled"), "{err}");
+    }
+
+    #[test]
+    fn highlights_loop_is_not_a_config_key() {
+        let err = rejection("highlights_loop = false");
+        assert!(err.contains("highlights_loop"), "{err}");
+        assert!(Config::new(vec![KEY.into()]).highlights_loop);
     }
 
     #[test]

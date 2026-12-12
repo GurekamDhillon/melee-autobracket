@@ -101,9 +101,17 @@ struct World {
 /// A done set between new accounts `a` and `b` with two counted, analysed games: five swings,
 /// of which the picker keeps game 1's best two and game 2's best.
 async fn world(app: &TestApp) -> World {
+    world_of(app, "a", "b").await
+}
+
+/// [`world`] between new accounts `sa` and `sb` (in the first season).
+async fn world_of(app: &TestApp, sa: &str, sb: &str) -> World {
     let db = &app.state.db;
-    let (a, b) = (account(db, "a").await, account(db, "b").await);
-    let s = season(db).await;
+    let (a, b) = (account(db, sa).await, account(db, sb).await);
+    let s = match sqlx::query_scalar("SELECT id FROM ladder_seasons ORDER BY id LIMIT 1").fetch_optional(db).await.unwrap() {
+        Some(id) => id,
+        None => season(db).await,
+    };
     let set = set_of(db, s, a, b, "done", 100).await;
     let g1 = counted_game(app, set, 1).await;
     let g2 = counted_game(app, set, 2).await;
@@ -629,4 +637,37 @@ async fn media_is_never_publicly_cached() {
         assert_eq!(res.status(), 404);
         assert_eq!(hdr(&res, "cache-control"), "no-store", "{path}");
     }
+}
+
+#[tokio::test]
+async fn the_highlights_loop_runs_without_a_win_model() {
+    // The test app has no win% model, so the recap worker does not run; the highlights loop
+    // (off in the test kit, started here as the server starts it with `[ladder]`) does.
+    let app = app().await;
+    let db = &app.state.db;
+    let (_, id, _) = ready(&app).await;
+    let now = autobracket_server::db::now_unix();
+    sqlx::query("UPDATE highlights SET hidden_at = ?, hidden_by = 1 WHERE id = ?")
+        .bind(now - highlights::PURGE_AFTER_SECS - 60)
+        .bind(id)
+        .execute(db)
+        .await
+        .unwrap();
+    // A second done set, analysed, not yet picked.
+    let w2 = world_of(&app, "c", "d").await;
+    highlights::start(&app.state);
+    let mut done = false;
+    for _ in 0..100 {
+        let purged = count(db, &format!(
+            "SELECT COUNT(*) FROM clip_jobs WHERE job_kind = 'highlight' AND ref_id = {id} AND reason = 'purged'"
+        ))
+        .await;
+        let picked = count(db, &format!("SELECT COUNT(*) FROM highlight_picks WHERE set_id = {}", w2.set)).await;
+        if purged == 1 && picked == 1 {
+            done = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(done, "the loop purged the hidden clip and picked the new set");
 }

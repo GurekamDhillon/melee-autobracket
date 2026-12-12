@@ -386,6 +386,36 @@ pub async fn purge_hidden(state: &AppState, now: i64) -> Result<usize, ApiError>
     Ok(purged)
 }
 
+/// How often [`start`]'s loop runs.
+const LOOP_SECS: u64 = 30;
+
+/// One pass of the highlights loop: picks newly counted sets ([`pick::pick_sets`]) and purges
+/// hidden clips' files ([`purge_hidden`]). Errors are logged; the loop goes on.
+pub async fn tick(state: &AppState, now: i64) {
+    match pick::pick_sets(state, now).await {
+        Ok(0) => {}
+        Ok(picked) => tracing::info!(picked, "highlights picked"),
+        Err(e) => tracing::warn!(error = %e, "highlights: picking failed"),
+    }
+    if let Err(e) = purge_hidden(state, now).await {
+        tracing::warn!(error = ?e, "highlights: purge failed");
+    }
+}
+
+/// Spawns the highlights loop: [`tick`] at once, then every 30 s. It runs on every server with
+/// `[ladder]`, win% model or not: the 30-day purge of hidden clips is a privacy promise.
+pub fn start(state: &AppState) {
+    let st = state.clone();
+    let task = tokio::spawn(async move {
+        let mut every = tokio::time::interval(std::time::Duration::from_secs(LOOP_SECS));
+        loop {
+            every.tick().await;
+            tick(&st, crate::db::now_unix()).await;
+        }
+    });
+    state.tasks.add(task.abort_handle());
+}
+
 /// Clips per page of [`list`].
 pub const PAGE: i64 = 30;
 

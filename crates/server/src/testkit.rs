@@ -65,6 +65,7 @@ impl TestApp {
         cfg.rate_per_sec = 1_000_000;
         cfg.rate_burst = 1_000_000;
         cfg.worker_enabled = false;
+        cfg.highlights_loop = false;
         cfg.no_show_grace_secs = 0;
         edit(&mut cfg);
 

@@ -997,8 +997,8 @@ highlight deletes its job (trigger `highlights_gone`); deleting its set or game 
 
 ### The automatic picker
 
-`highlights::pick::pick_sets` runs once per loop of the recap worker (after the win% and model
-passes), on up to 20 sets per call, newest `ended_at` first. It takes a set once
+`highlights::pick::pick_sets` runs on the highlights loop (`highlights::start`, every 30 s, on
+every server with `[ladder]`, win% model or not), on up to 20 sets per call, newest `ended_at` first. It takes a set once
 (`highlight_picks`), when the set is `done`, a ladder set (no `event_id`), not test data, has no
 game `pending` or `disputed`, and every counted game has a `game_winprob` row. It never parses a
 replay: it reads the swings the recap worker stored (`game_winprob.swings_json`). A game gives
@@ -1019,8 +1019,8 @@ candidates only when its row is `done`, its ports are known and its replay is st
 - The highlights, their `queued` jobs (`prio` 1) and the `highlight_picks` row are written in one
   write transaction, so a set is picked exactly once.
 
-The picker runs only where the recap worker runs (a win% model loaded or approved site models):
-with no swings there is nothing to pick.
+Without a win% model no swings are stored, so there is nothing to pick; the loop still runs for
+the purge.
 
 ### The render gate
 
@@ -1040,7 +1040,7 @@ needs no job.
 - **Hide.** `highlights::hide` sets `hidden_at`: the clip is 404 everywhere at the next request
   (the files are `private, no-cache`, checked before any `304`). `highlights::unhide` brings it
   back.
-- **Purge.** `highlights::purge_hidden` runs on the recap worker's loop: a clip hidden for 30 days
+- **Purge.** `highlights::purge_hidden` runs on the same highlights loop, on every server: a clip hidden for 30 days
   (`PURGE_AFTER_SECS`) has its mp4 and poster deleted, and its job becomes `none` with reason
   `purged`. Unhiding a purged clip queues its render again from scratch.
 

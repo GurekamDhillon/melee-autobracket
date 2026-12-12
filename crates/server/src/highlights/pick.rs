@@ -5,7 +5,7 @@
 //!
 //! Each swing by one of the set's two ports is a [`Candidate`] with a [`swing_window`] and a
 //! [`score`]; overlapping candidates of one game [`merge`]; [`top`] keeps [`KEEP_PER_SET`], at
-//! most [`KEEP_PER_GAME`] from one game. [`pick_sets`] runs on the recap worker's loop and
+//! most [`KEEP_PER_GAME`] from one game. [`pick_sets`] runs on the highlights loop ([`super::start`]) and
 //! writes them as highlights with queued renders.
 //!
 //! The spec's "bonus for kills at high percent" cannot be computed: stored swings carry no
