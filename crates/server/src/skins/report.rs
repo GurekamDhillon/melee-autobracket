@@ -96,8 +96,7 @@ fn day_start(now: i64) -> i64 {
 }
 
 /// `POST /ladder/api/skins/report` → 204. 400 `bad_report`, 403 `not_your_set` (the account is not
-/// side a or b of the set, or the set is not active) or `port_taken` (another account already
-/// reported this port of this game), 429 `rate`.
+/// side a or b of the set, or the set is not active), 429 `rate`.
 ///
 /// An unknown hash becomes a `pending` skin (its title, author and URLs are filled in by an admin or
 /// the box); every report counts in `skins.reports`. At most [`NEW_SKINS_PER_DAY`] new skins per
@@ -141,18 +140,17 @@ pub async fn report(
         return Err(ApiError::coded(StatusCode::FORBIDDEN, "not_your_set", "not your active set"));
     }
 
-    // One row per (set, game, port): another account's report of this port is not overwritten.
-    let held: Option<(i64, i64)> =
-        sqlx::query_as("SELECT id, account_id FROM skin_reports WHERE set_id = ? AND game_no = ? AND port = ?")
-            .bind(req.set_id)
-            .bind(req.game_no)
-            .bind(req.port)
-            .fetch_optional(&mut *tx)
-            .await?;
-    if held.is_some_and(|(_, other)| other != acc) {
-        tx.commit().await?;
-        return Err(ApiError::coded(StatusCode::FORBIDDEN, "port_taken", "this port of this game was already reported"));
-    }
+    // One row per (set, game, port, account): the other player may claim the same port too (a wrong
+    // claim must not block the owner); ingest keeps only the owner's.
+    let held: Option<(i64, i64)> = sqlx::query_as(
+        "SELECT id, account_id FROM skin_reports WHERE set_id = ? AND game_no = ? AND port = ? AND account_id = ?",
+    )
+    .bind(req.set_id)
+    .bind(req.game_no)
+    .bind(req.port)
+    .bind(acc)
+    .fetch_optional(&mut *tx)
+    .await?;
 
     let skin: Option<i64> = sqlx::query_scalar("SELECT id FROM skins WHERE skin_key = ?")
         .bind(&ck.key)

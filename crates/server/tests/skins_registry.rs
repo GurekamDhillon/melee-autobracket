@@ -33,7 +33,7 @@ async fn migration_adds_tables_and_default_off() {
         .fetch_one(&app.state.db)
         .await
         .unwrap();
-    assert_eq!(on, 0, "Show my skin publicly is Off until the player turns it on");
+    assert_eq!(on, 0, "Public skin is Off until the player turns it on");
     for sql in [
         "SELECT COUNT(*) FROM skins",
         "SELECT COUNT(*) FROM skin_defaults",

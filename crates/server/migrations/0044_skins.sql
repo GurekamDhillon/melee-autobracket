@@ -50,7 +50,9 @@ CREATE TABLE skin_defaults (
 );
 
 -- What a client said a port wore in a game of a ladder set. `port` is 1-based. `game_id`/`verified`
--- are set only once ingest proves the port carries the reporter's linked connect code.
+-- are set only once ingest proves the port carries the reporter's linked connect code. One row per
+-- (set, game, port, account): both players may report the same port (one of them is wrong); ingest keeps
+-- only the report of the account whose connect code the port carries.
 CREATE TABLE skin_reports (
     id         INTEGER PRIMARY KEY,
     account_id INTEGER NOT NULL,
@@ -62,7 +64,7 @@ CREATE TABLE skin_reports (
     game_id    INTEGER NULL,
     verified   INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
-    UNIQUE (set_id, game_no, port)
+    UNIQUE (set_id, game_no, port, account_id)
 );
 CREATE INDEX skin_reports_key ON skin_reports (set_id, game_key);
 CREATE INDEX skin_reports_game ON skin_reports (game_id);

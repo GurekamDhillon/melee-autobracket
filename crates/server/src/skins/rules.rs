@@ -123,25 +123,32 @@ pub async fn for_game_id(conn: &mut SqliteConnection, game_id: i64) -> Result<Op
 
 /// The ports of game `game_no` of set `set_id` that have been reported, before the game is ingested:
 /// the reports are not verified yet and are used as they are (display only; they are replaced by
-/// [`for_game_id`] once the game is stored). A port nobody reported is absent (retail). The port's
-/// character and colour are the skin's own.
+/// [`for_game_id`] once the game is stored). A port is listed only when exactly one account reported
+/// it: if both players claim it, one of them is wrong and nothing is shown until ingest proves which.
+/// A port nobody reported is absent (retail). The port's character and colour are the skin's own.
 pub async fn for_live(conn: &mut SqliteConnection, set_id: i64, game_no: i64) -> Result<Vec<PortShown>, sqlx::Error> {
-    let rows: Vec<(i64, i64)> =
-        sqlx::query_as("SELECT port, account_id FROM skin_reports WHERE set_id = ? AND game_no = ? ORDER BY port")
-            .bind(set_id)
-            .bind(game_no)
-            .fetch_all(&mut *conn)
-            .await?;
+    let rows: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT port, account_id FROM skin_reports WHERE set_id = ? AND game_no = ? AND port IN
+             (SELECT port FROM skin_reports WHERE set_id = ? AND game_no = ? GROUP BY port HAVING COUNT(*) = 1)
+         ORDER BY port",
+    )
+    .bind(set_id)
+    .bind(game_no)
+    .bind(set_id)
+    .bind(game_no)
+    .fetch_all(&mut *conn)
+    .await?;
     let mut out = Vec::with_capacity(rows.len());
     for (port, acc) in rows {
         let player: Option<SkinRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT {} FROM skin_reports r JOIN skins s ON s.id = r.skin_id
-             WHERE r.set_id = ? AND r.game_no = ? AND r.port = ?",
+             WHERE r.set_id = ? AND r.game_no = ? AND r.port = ? AND r.account_id = ?",
             super::cols("s")
         )))
         .bind(set_id)
         .bind(game_no)
         .bind(port)
+        .bind(acc)
         .fetch_optional(&mut *conn)
         .await?;
         let Some(player) = player else { continue };

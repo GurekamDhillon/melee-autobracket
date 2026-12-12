@@ -31,7 +31,7 @@ async fn every_setting_defaults_on() {
     for k in KEYS {
         assert_eq!(v[k], true, "{k}: {v}");
     }
-    // "Show my skin publicly" is the one setting that starts Off.
+    // "Public skin" is the one setting that starts Off.
     assert_eq!(v["skin_public"], false, "{v}");
     assert_eq!(v.as_object().unwrap().len(), KEYS.len() + 1, "{v}");
 }

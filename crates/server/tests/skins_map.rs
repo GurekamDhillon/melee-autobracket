@@ -209,3 +209,25 @@ async fn skin_public_setting_gates_the_map_end_to_end() {
     assert_eq!(me.post_json("/account/api/settings", &json!({"skin_public": false})).await.status(), 204);
     assert_eq!(map(&app, set, 1).await["ports"], json!([]), "nothing cached per game");
 }
+
+#[tokio::test]
+async fn live_map_leaves_out_a_port_two_accounts_claim() {
+    let app = app().await;
+    let (set, a, b) = active_set(&app).await;
+    for (sub, sha) in [("sub-1", SHA), ("sub-2", SHA2)] {
+        let mut r = body(set, 1, 1, sha);
+        r["character"] = json!(20);
+        assert_eq!(report(&app, sub, r).await.status(), 204);
+    }
+    sqlx::query("UPDATE skins SET character = 20").execute(&app.state.db).await.unwrap();
+    approve(&app, SHA).await;
+    approve(&app, SHA2).await;
+    skin_public(&app, a, true).await;
+    skin_public(&app, b, true).await;
+    assert_eq!(map(&app, set, 1).await["ports"], json!([]), "two claims: nothing shown before ingest");
+    // After ingest the owner of port 1 (TEST#001 = account a) wins.
+    ingest_game(&app, 1).await;
+    let m = map(&app, set, 1).await;
+    assert_eq!(m["ports"].as_array().unwrap().len(), 1);
+    assert_eq!(m["ports"][0]["sha256"], SHA);
+}

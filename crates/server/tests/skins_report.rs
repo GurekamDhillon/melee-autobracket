@@ -151,17 +151,32 @@ async fn partner_contract_on_the_report() {
 }
 
 #[tokio::test]
-async fn a_port_cannot_be_reported_by_both_accounts() {
+async fn an_opponents_false_claim_does_not_block_the_owner() {
     let app = app().await;
     let (set, _, _) = active_set(&app).await;
+    // sub-2 claims port 1 (TEST#001's) first; sub-1's real report is accepted all the same.
+    assert_eq!(report(&app, "sub-2", body(set, 1, 1, SHA2)).await.status(), 204);
     assert_eq!(report(&app, "sub-1", body(set, 1, 1, SHA)).await.status(), 204);
-    let r = report(&app, "sub-2", body(set, 1, 1, SHA2)).await;
-    assert_eq!(r.status(), 403);
-    let v: Value = r.json().await.unwrap();
-    assert_eq!(v["code"], "port_taken");
-    // The reporter may correct their own report.
+    assert_eq!(count(&app, "SELECT COUNT(*) FROM skin_reports").await, 2);
+    // A player may correct their own report: still one row per (game, port, account).
     assert_eq!(report(&app, "sub-1", body(set, 1, 1, SHA3)).await.status(), 204);
-    assert_eq!(count(&app, "SELECT COUNT(*) FROM skin_reports").await, 1);
+    assert_eq!(count(&app, "SELECT COUNT(*) FROM skin_reports").await, 2);
+}
+
+#[tokio::test]
+async fn the_owners_skin_wins_after_ingest() {
+    let app = app().await;
+    let set = active_set(&app).await;
+    assert_eq!(report(&app, "sub-2", body(set.0, 1, 1, SHA2)).await.status(), 204, "the false claim");
+    assert_eq!(report(&app, "sub-1", body(set.0, 1, 1, SHA)).await.status(), 204);
+    let game = ingest_game(&app, 1).await;
+    let rows: Vec<(i64, String, Option<i64>, i64)> = sqlx::query_as(
+        "SELECT r.account_id, s.sha256, r.game_id, r.verified FROM skin_reports r JOIN skins s ON s.id = r.skin_id",
+    )
+    .fetch_all(&app.state.db)
+    .await
+    .unwrap();
+    assert_eq!(rows, vec![(set.1, SHA.to_owned(), Some(game), 1)], "only the owner's report is kept");
 }
 
 #[tokio::test]
@@ -205,7 +220,10 @@ async fn late_report_links_to_ingested_game() {
         sqlx::query_as("SELECT game_id, verified FROM skin_reports").fetch_one(&app.state.db).await.unwrap();
     assert_eq!((g, v), (Some(game), 1));
     // A late report for the wrong port is dropped at once.
-    assert_eq!(report(&app, "sub-1", body(set.0, 1, 2, SHA)).await.status(), 403, "port 2 already taken");
+    // sub-1 claims sub-2's port 2: accepted (204), but ingest's proof already ran, so it is dropped at once.
+    assert_eq!(report(&app, "sub-1", body(set.0, 1, 2, SHA)).await.status(), 204);
+    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM skin_reports").fetch_one(&app.state.db).await.unwrap();
+    assert_eq!(n, 1, "the foreign claim is gone, the owner's stays");
 }
 
 #[tokio::test]

@@ -62,7 +62,7 @@ struct MapQuery {
 }
 
 /// `GET /ladder/api/skins/map?set=S&game=N` or `?game_id=G`: which skin each port of a game shows
-/// (only approved skins; a player's own only with their "Show my skin publicly" On and, once the game
+/// (only approved skins; a player's own only with their "Public skin" On and, once the game
 /// is ingested, a report proven to be their port's). Public, cached for 30 s. Before the game is
 /// ingested the reports as sent are used; a port nobody reported is not listed.
 async fn map(State(state): State<AppState>, Query(q): Query<MapQuery>) -> Result<Response, ApiError> {
