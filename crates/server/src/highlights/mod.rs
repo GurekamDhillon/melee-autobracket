@@ -3,10 +3,13 @@
 //! `docs/ladder.md` "Highlights"). A `highlights` row is a clip-worthy moment of a ladder game;
 //! its render is a `highlight` job of [`crate::clips`] (`clip_jobs.ref_id` = the highlight).
 //!
+//! - [`pick`]: the automatic picker.
 //! - **Visibility.** A clip is shown for a [`Use`] only when [`visible`]: the job is `ready`, the
 //!   clip is not hidden, its set is a `done` ladder set (not a bracket set) and not test data, and
 //!   both players allow that use ([`Prefs`], one account setting per use, default On).
 //!   [`BASE_SQL`] and [`use_sql`] are the same rule in SQL, for lists.
+
+pub mod pick;
 
 use rand::RngCore;
 use sqlx::{Row, SqliteConnection};
