@@ -1,0 +1,18 @@
+[Unit]
+Description=Set the Twitch channel title from the melee.rs director feed
+After=network-online.target autobracket.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+ExecStart=/usr/bin/python3 /opt/twitch-title/twitch-title.py
+Restart=always
+RestartSec=30
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/etc/autobracket/twitch
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

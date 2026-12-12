@@ -355,13 +355,22 @@ pub struct DownloadConfig {
 
 /// The `[stream]` table: the channel stream (one Twitch channel, produced by OBS), as opposed to
 /// a player's own overlays.
-#[derive(Deserialize, Clone, Debug, Default)]
+#[derive(Deserialize, Clone, Debug)]
 #[serde(default, deny_unknown_fields)]
 pub struct StreamConfig {
     /// A root-only file holding the channel overlays' key (`/overlay/channel/{key}/...`,
     /// `crate::channel`): a random token, read at start-up, never logged. Unset: every channel
     /// overlay route is 404.
     pub channel_overlay_key_file: Option<PathBuf>,
+    /// Seconds the channel stream stays up after the last on-air set left the relay
+    /// (`director.json`'s `live`). Default 1200.
+    pub channel_idle_secs: u64,
+}
+
+impl Default for StreamConfig {
+    fn default() -> Self {
+        StreamConfig { channel_overlay_key_file: None, channel_idle_secs: 1200 }
+    }
 }
 
 /// The `[site]` table.

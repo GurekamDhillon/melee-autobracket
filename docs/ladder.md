@@ -458,7 +458,7 @@ Sign-up and check-in stay on the website.
 | GET | `/overlay/{key}/scorebug`, `/overlay/{key}/swing`, `/overlay/{key}/recap`, `/ladder/api/overlay/{key}`, `/ladder/api/overlay/{key}/recap` | anyone with the key | stream overlays (see [Stream overlays](#stream-overlays)) |
 | GET | `/ladder/api/overlay-key` | signed in | `{"key"}`: the caller's own overlay key (made on first use) |
 | POST | `/ladder/api/overlay-key/rotate` | signed in | `{"key"}`: a new key; the old one is 404 at once |
-| GET | `/overlay/channel/{key}/evalbar`, `/overlay/channel/{key}/scorebug`, `/overlay/channel/{key}/swing`, `/overlay/channel/{key}/recap`, `/overlay/channel/{key}/onair.json`, `/overlay/channel/{key}/recap.json` | anyone with the channel key | channel overlays (see [Channel overlays](#channel-overlays)) |
+| GET | `/overlay/channel/{key}/evalbar`, `/overlay/channel/{key}/scorebug`, `/overlay/channel/{key}/swing`, `/overlay/channel/{key}/recap`, `/overlay/channel/{key}/onair.json`, `/overlay/channel/{key}/director.json`, `/overlay/channel/{key}/recap.json` | anyone with the channel key | channel overlays (see [Channel overlays](#channel-overlays)) |
 | POST | `/overlay/channel/{key}/onair` | anyone with the channel key | pin the on-air set, or back to automatic |
 | GET | `/ladder/api/admin/reports` | organiser | the open game reports |
 | POST | `/ladder/api/admin/sets/{id}/resolve` `{"outcome": "a"\|"b"\|"void"}` | organiser | 204 |
@@ -727,6 +727,22 @@ Tests: `crates/server/tests/channel_overlays.rs`.
     https://melee.rs/overlay/channel/$(sudo cat /etc/autobracket/channel-overlay-key)/onair`
 - **`/overlay/channel/{key}/recap.json`:** as `/ladder/api/overlay/{key}/recap` (the winner's
   recap of that set); 404 without one, or when a player turned public recaps off.
+- **Director feed** (`GET /overlay/channel/{key}/director.json`, `no-store`; the GPU box polls
+  it every ~5 s, outbound only, and starts/stops the Twitch stream itself via obs-websocket):
+  `{"live", "set": {"event","set"}|null, "title"|null, "idle_since"|null, "idle_secs"}`.
+  `set` is what `onair.json` puts on air (automatic or pinned); demo replays and bracket sets
+  only when pinned. `live` is true while a set is on air and for `[stream] channel_idle_secs`
+  (default 1200; also returned as `idle_secs`) after the last on-air set left the relay;
+  `idle_since` is when it left (`null` while one is on air or none yet). In memory: after a
+  restart it is not live until a set shows. `title` is `melee.rs ladder: {A} vs {B}` for an
+  on-air ladder set (event 0; same names and order as `onair.json`), at most 140 characters (the
+  names are cut, not the prefix), else `null` (bracket and demo sets included). Only event and
+  set ids, names; no connect codes, account ids or share ids. The state is updated whenever any
+  channel route resolves the on-air set, so the overlays' polling also keeps it current.
+- **Twitch title:** `deploy/twitch-title/` (script, systemd unit, README, unit tests): a root
+  script on the VPS that polls the director feed every 15 s and PATCHes the channel title (a null `title` becomes the fixed `melee.rs ladder`) with
+  the Twitch refresh token it alone holds (`/etc/autobracket/twitch/`). The site server holds no
+  Twitch secrets. `--dry-run` prints the title it would set.
 - **Never in a channel overlay:** connect codes, account ids in `onair.json`, recap `share_id`.
 - **Open:** bracket sets pinned on air show ports (`P1`, `P2`) for names and no score.
 

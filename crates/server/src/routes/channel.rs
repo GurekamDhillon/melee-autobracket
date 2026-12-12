@@ -33,6 +33,7 @@ pub fn router() -> Router<AppState> {
         .route("/overlay/channel/{key}/swing", get(|s, k| page(s, k, "overlay-channel-swing")))
         .route("/overlay/channel/{key}/recap", get(|s, k| page(s, k, "overlay-channel-recap")))
         .route("/overlay/channel/{key}/onair.json", get(onair))
+        .route("/overlay/channel/{key}/director.json", get(director))
         .route("/overlay/channel/{key}/onair", post(pin))
         .route("/overlay/channel/{key}/recap.json", get(recap_json))
 }
@@ -87,7 +88,9 @@ async fn resolve(state: &AppState, conn: &mut SqliteConnection) -> Result<(Optio
         Vec::new()
     };
     let auto = auto(conn, &live).await?;
-    Ok(state.channel.resolve(&live, auto))
+    let out = state.channel.resolve(&live, auto);
+    state.channel.note(out.0.is_some(), now_unix());
+    Ok(out)
 }
 
 /// The live game's two players from the relay stats, lower port first: `(port, char, costume)`.
@@ -305,4 +308,33 @@ async fn recap_json(State(state): State<AppState>, Path(key): Path<String>) -> R
     let (_, set) = last.filter(|k| is_ladder(k.0)).ok_or_else(not_found)?;
     let (share, _) = channel_recap(&mut conn, set).await?.ok_or_else(not_found)?;
     Ok(private_json(recap_overlay_json(&mut conn, &share, set).await?, false))
+}
+
+/// `GET /overlay/channel/{key}/director.json`: what the stream box needs to run the channel:
+/// `live` (a set is on air, or one was within `[stream] channel_idle_secs`), `set` (`event`,
+/// `set` of the on-air set, as `onair.json` chooses it, else `null`), `title` (the Twitch title
+/// for an on-air ladder set, else `null`), `idle_since` (unix seconds the last on-air set left;
+/// `null` while one is on air or none yet) and `idle_secs` (the configured window).
+async fn director(State(state): State<AppState>, Path(key): Path<String>) -> Result<Response, ApiError> {
+    check(&state, &key)?;
+    let mut conn = state.db.acquire().await?;
+    let (on, _, _) = resolve(&state, &mut conn).await?;
+    let mut title = Value::Null;
+    if let Some((event, set)) = on.filter(|k| k.0 == LADDER_EVENT) {
+        let v = set_json(&state, &mut conn, (event, set)).await?;
+        if let (Some(a), Some(b)) = (v["players"][0]["name"].as_str(), v["players"][1]["name"].as_str()) {
+            title = json!(crate::channel::title(a, b));
+        }
+    }
+    let (live, idle_since, idle_secs) = state.channel.director(now_unix());
+    Ok(private_json(
+        json!({
+            "live": live,
+            "set": on.map(|(event, set)| json!({"event": event, "set": set})),
+            "title": title,
+            "idle_since": idle_since,
+            "idle_secs": idle_secs,
+        }),
+        false,
+    ))
 }

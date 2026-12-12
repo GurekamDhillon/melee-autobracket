@@ -26,6 +26,7 @@ async fn app(key: Option<&str>) -> (TestApp, tempfile::TempDir) {
         cfg.ladder = Some(LadderConfig { members_only: false, one_sided: OneSided::Accept, ..LadderConfig::default() });
         if key.is_some() {
             cfg.stream.channel_overlay_key_file = Some(path);
+            cfg.stream.channel_idle_secs = 2;
         }
     })
     .await;
@@ -130,6 +131,7 @@ fn paths(k: &str) -> Vec<(bool, String)> {
     let mut out: Vec<(bool, String)> = KINDS.iter().map(|kind| (false, format!("/overlay/channel/{k}/{kind}"))).collect();
     out.push((false, format!("/overlay/channel/{k}/onair.json")));
     out.push((false, format!("/overlay/channel/{k}/recap.json")));
+    out.push((false, format!("/overlay/channel/{k}/director.json")));
     out.push((true, format!("/overlay/channel/{k}/onair")));
     out
 }
@@ -390,4 +392,87 @@ async fn a_replayed_set_counts_the_games_before_the_one_shown() {
     assert_eq!(v["set"]["replay"], true);
     assert_eq!(v["set"]["players"][0]["wins"], 1);
     assert_eq!(v["set"]["players"][1]["wins"], 1);
+}
+
+async fn director(app: &TestApp) -> (Value, String) {
+    let res = get(app, &format!("/overlay/channel/{KEY}/director.json")).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()["cache-control"], "no-store");
+    let text = res.text().await.unwrap();
+    (serde_json::from_str(&text).unwrap(), text)
+}
+
+#[tokio::test]
+async fn director_goes_live_with_a_set_and_idles_out() {
+    let (app, _d) = app(Some(KEY)).await;
+    let db = &app.state.db;
+    let a = player(db, "a", "Player One", "TEST#001", 1912.0).await;
+    let b = player(db, "b", "Player Two", "TEST#002", 1874.0).await;
+
+    // Start-up: nothing on air, never was: not live.
+    let (v, _) = director(&app).await;
+    assert_eq!(v, json!({"live": false, "set": null, "title": null, "idle_since": null, "idle_secs": 2}));
+
+    // A ladder set goes live: live, titled, no idle.
+    let s = set(db, a, b, 5, (0, 0)).await;
+    go_live(&app, 0, s, 1);
+    let (v, text) = director(&app).await;
+    assert_eq!(v["live"], true);
+    assert_eq!(v["set"], json!({"event": 0, "set": s}));
+    assert_eq!(v["title"], "melee.rs ladder: Player One vs Player Two");
+    assert!(v["idle_since"].is_null());
+    assert_eq!(v.as_object().unwrap().len(), 5);
+    // Never a connect code, an account id key, a share id.
+    for secret in ["TEST#00", "share", "code", "account"] {
+        assert!(!text.contains(secret), "{secret} in {text}");
+    }
+
+    // The set leaves: still live for the idle window, no title, idle_since set.
+    app.state.live.forget(0, s);
+    let (v, _) = director(&app).await;
+    assert_eq!((v["live"].clone(), v["set"].clone(), v["title"].clone()), (json!(true), Value::Null, Value::Null));
+    let since = v["idle_since"].as_i64().expect("idle_since");
+    assert!((autobracket_server::db::now_unix() - since).abs() <= 2);
+    // Past the window: off.
+    tokio::time::sleep(std::time::Duration::from_millis(3200)).await;
+    let (v, _) = director(&app).await;
+    assert_eq!(v["live"], false);
+    assert_eq!(v["idle_since"], since);
+    // A new set brings it back.
+    go_live(&app, 0, s, 2);
+    let (v, _) = director(&app).await;
+    assert_eq!((v["live"].clone(), v["idle_since"].clone()), (json!(true), Value::Null));
+}
+
+#[tokio::test]
+async fn director_titles_truncate_the_names_and_follow_the_pin_rules() {
+    let (app, _d) = app(Some(KEY)).await;
+    let db = &app.state.db;
+    let long = "N".repeat(200);
+    let a = player(db, "a", &long, "TEST#001", 1500.0).await;
+    let b = player(db, "b", "Bee", "TEST#002", 1500.0).await;
+    let s = set(db, a, b, 5, (0, 0)).await;
+    go_live(&app, 0, s, 1);
+    let (v, _) = director(&app).await;
+    let t = v["title"].as_str().unwrap();
+    assert_eq!(t.chars().count(), 140);
+    assert!(t.starts_with("melee.rs ladder: NNN") && t.ends_with(" vs Bee"), "{t}");
+
+    // A bracket set is live only when pinned, and has no title.
+    app.state.live.forget(0, s);
+    go_live(&app, 7, 3, 1);
+    let (v, _) = director(&app).await;
+    assert_eq!(v["set"], Value::Null);
+    post(&app, &format!("/overlay/channel/{KEY}/onair"), &json!({"event": 7, "set": 3})).await;
+    let (v, _) = director(&app).await;
+    assert_eq!((v["live"].clone(), v["set"].clone(), v["title"].clone()), (json!(true), json!({"event": 7, "set": 3}), Value::Null));
+
+    // A demo replay (event -1) only when pinned; live, no title.
+    app.state.live.forget(7, 3);
+    go_live(&app, -1, s, 1);
+    let (v, _) = director(&app).await;
+    assert_eq!(v["set"], Value::Null);
+    post(&app, &format!("/overlay/channel/{KEY}/onair"), &json!({"event": -1, "set": s})).await;
+    let (v, _) = director(&app).await;
+    assert_eq!((v["live"].clone(), v["set"].clone(), v["title"].clone()), (json!(true), json!({"event": -1, "set": s}), Value::Null));
 }

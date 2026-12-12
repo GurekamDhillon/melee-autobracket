@@ -22,6 +22,8 @@ pub type SetKey = (i64, i64);
 pub struct Channel {
     key: Option<String>,
     air: Mutex<Air>,
+    /// Seconds the stream stays up after the last on-air set left (`[stream] channel_idle_secs`).
+    idle_secs: u64,
 }
 
 /// Who is on air.
@@ -33,6 +35,10 @@ pub struct Air {
     pub current: Option<SetKey>,
     /// The last on-air set that left the relay while on air (its recap is the recap overlay's).
     pub last: Option<SetKey>,
+    /// Whether something was on air when last asked.
+    pub on_air: bool,
+    /// When the last on-air set left (unix seconds); `None` while one is on air or never.
+    pub idle_since: Option<i64>,
 }
 
 impl std::fmt::Debug for Channel {
@@ -49,7 +55,7 @@ pub fn is_key(key: &str) -> bool {
 impl Channel {
     /// A channel with `key` (none: every channel route is 404).
     pub fn new(key: Option<String>) -> Channel {
-        Channel { key, air: Mutex::default() }
+        Channel { key, air: Mutex::default(), idle_secs: 1200 }
     }
 
     /// The channel of `cfg`: reads `[stream] channel_overlay_key_file` now. A configured file
@@ -69,7 +75,35 @@ impl Channel {
                 path.display()
             );
         }
-        Ok(Channel::new(Some(key)))
+        let mut channel = Channel::new(Some(key));
+        channel.idle_secs = cfg.stream.channel_idle_secs;
+        Ok(channel)
+    }
+
+    /// The same channel with another idle window (seconds).
+    pub fn with_idle_secs(mut self, secs: u64) -> Channel {
+        self.idle_secs = secs;
+        self
+    }
+
+    /// Records whether something is on air at `now`, for [`Channel::director`].
+    pub fn note(&self, on_air: bool, now: i64) {
+        let mut air = self.lock();
+        if on_air {
+            air.on_air = true;
+            air.idle_since = None;
+        } else if air.on_air {
+            air.on_air = false;
+            air.idle_since = Some(now);
+        }
+    }
+
+    /// `(live, idle_since, idle_secs)` at `now`: live while on air and for the idle window after
+    /// the last on-air set left. A restart counts as idle since start: not live until a set shows.
+    pub fn director(&self, now: i64) -> (bool, Option<i64>, u64) {
+        let air = self.lock();
+        let live = air.on_air || air.idle_since.is_some_and(|t| now.saturating_sub(t) < self.idle_secs as i64);
+        (live, air.idle_since, self.idle_secs)
     }
 
     /// Whether `given` is the channel key (compared in constant time).
@@ -122,9 +156,61 @@ pub fn step(air: &mut Air, live: &[SetKey], auto: Option<SetKey>) -> (Option<Set
     (on, air.pin.is_some(), air.last)
 }
 
+/// Twitch's title limit.
+pub const TITLE_MAX_CHARS: usize = 140;
+
+/// The channel title for a ladder set between `a` and `b` (display names): at most
+/// [`TITLE_MAX_CHARS`] characters, the names cut, never the prefix.
+pub fn title(a: &str, b: &str) -> String {
+    const PREFIX: &str = "melee.rs ladder: ";
+    const VS: &str = " vs ";
+    let budget = TITLE_MAX_CHARS - PREFIX.chars().count() - VS.chars().count();
+    let (la, lb) = (a.chars().count(), b.chars().count());
+    let (ka, kb) = if la + lb <= budget {
+        (la, lb)
+    } else if la <= budget / 2 {
+        (la, budget - la)
+    } else if lb <= budget - budget / 2 {
+        (budget - lb, lb)
+    } else {
+        (budget / 2, budget - budget / 2)
+    };
+    let cut = |s: &str, n: usize| s.chars().take(n).collect::<String>();
+    format!("{PREFIX}{}{VS}{}", cut(a, ka), cut(b, kb))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn titles_cut_names_not_the_prefix() {
+        assert_eq!(title("A", "B"), "melee.rs ladder: A vs B");
+        let long = "x".repeat(300);
+        let t = title(&long, "Bee");
+        assert_eq!(t.chars().count(), 140);
+        assert!(t.starts_with("melee.rs ladder: xxx") && t.ends_with(" vs Bee"));
+        let t = title(&long, &long);
+        assert_eq!(t.chars().count(), 140);
+        let t = title("日本語", &long);
+        assert_eq!(t.chars().count(), 140);
+        assert!(t.starts_with("melee.rs ladder: 日本語 vs x"));
+    }
+
+    #[test]
+    fn director_stays_live_for_the_idle_window() {
+        let c = Channel::new(None).with_idle_secs(100);
+        assert_eq!(c.director(5), (false, None, 100));
+        c.note(false, 5);
+        assert_eq!(c.director(6), (false, None, 100));
+        c.note(true, 10);
+        assert_eq!(c.director(11), (true, None, 100));
+        c.note(false, 20);
+        assert_eq!(c.director(119), (true, Some(20), 100));
+        assert_eq!(c.director(120), (false, Some(20), 100));
+        c.note(false, 130);
+        assert_eq!(c.director(130).1, Some(20));
+    }
 
     #[test]
     fn keys_must_be_long_tokens() {
