@@ -299,26 +299,47 @@ fn gone_rules() {
     let cfg = ladder_cfg();
     let t = 1_000_000;
     // Fresh set: nobody gone.
-    assert_eq!(ladder::queue::gone(&cfg, t + 59, t, t, [0, 0], CLIENTS), Gone::Nobody);
+    assert_eq!(ladder::queue::gone(&cfg, t + 59, t, t, [0, 0]), Gone::Nobody);
     // Neither seen nor a game for the window: both gone.
-    assert_eq!(ladder::queue::gone(&cfg, t + 60, t, t, [0, 0], CLIENTS), Gone::Both);
-    // A recent game keeps it.
-    assert_eq!(ladder::queue::gone(&cfg, t + 60, t, t + 30, [0, 0], CLIENTS), Gone::Nobody);
-    // a never seen, b seen recently: a gone.
-    assert_eq!(ladder::queue::gone(&cfg, t + 60, t, t, [0, t + 50], CLIENTS), Gone::One(0));
-    // b seen long ago, a recently: b gone.
-    assert_eq!(ladder::queue::gone(&cfg, t + 200, t, t, [t + 190, t + 100], CLIENTS), Gone::One(1));
-    // Off.
+    assert_eq!(ladder::queue::gone(&cfg, t + 60, t, t, [0, 0]), Gone::Both);
+    // A recent game, or either side seen (any sighting), keeps it.
+    assert_eq!(ladder::queue::gone(&cfg, t + 60, t, t + 30, [0, 0]), Gone::Nobody);
+    assert_eq!(ladder::queue::gone(&cfg, t + 60, t, t, [0, t + 50]), Gone::Nobody);
     let off = LadderConfig { abandoned_set_secs: 0, left_set_secs: 0, ..ladder_cfg() };
-    assert_eq!(ladder::queue::gone(&off, t + 10_000, t, t, [0, t + 9_990], CLIENTS), Gone::Nobody);
-    // A website (stock Slippi) side may be unseeable: never "one gone"; both gone still voids.
-    assert_eq!(ladder::queue::gone(&cfg, t + 60, t, t, [0, t + 50], [true, false]), Gone::Nobody);
-    assert_eq!(ladder::queue::gone(&cfg, t + 60, t, t, [0, 0], [true, false]), Gone::Both);
-    // A game in counts as both seen.
-    assert_eq!(ladder::queue::gone(&cfg, t + 100, t, t + 50, [0, t + 90], CLIENTS), Gone::Nobody);
-    // The owner's default: 5 minutes.
+    assert_eq!(ladder::queue::gone(&off, t + 10_000, t, t, [0, 0]), Gone::Nobody);
+    // The owner's defaults: 5 minutes to leave, 10 to abandon.
     assert_eq!(LadderConfig::default().left_set_secs, 300);
     assert_eq!(LadderConfig::default().abandoned_set_secs, 600);
+}
+
+#[test]
+fn left_rules() {
+    let cfg = ladder_cfg();
+    let max_game = i64::from(cfg.timer_secs) + 120;
+    assert_eq!(max_game, 600, "8 min timer + 2 min slack");
+    let t = 1_000_000;
+    let left = |now, client, web, end| ladder::queue::left(&cfg, now, t, client, web, end);
+    // a last polled at t (it may be in a game), b polls: a is gone only once a game could not
+    // still run.
+    assert_eq!(left(t + max_game - 1, [t, t + max_game - 2], CLIENTS, 0), None);
+    assert_eq!(left(t + max_game, [t, t + max_game - 2], CLIENTS, 0), Some(0));
+    // A game ended after a's last poll: a is gone `left_set_secs` after it.
+    assert_eq!(left(t + 159, [t, t + 150], CLIENTS, t + 100), None);
+    assert_eq!(left(t + 160, [t, t + 150], CLIENTS, t + 100), Some(0));
+    // The game ended before a's last poll: back to the long wait from that poll.
+    assert_eq!(left(t + 200, [t + 120, t + 190], CLIENTS, t + 100), None);
+    // b not seen by its client within the window (a page or a broadcast is not a client poll):
+    // nobody is measured against it.
+    assert_eq!(left(t + 1000, [t, 0], CLIENTS, t + 100), None);
+    assert_eq!(left(t + 1000, [t, t + 939], CLIENTS, t + 100), None);
+    assert_eq!(left(t + 1000, [t, t + 941], CLIENTS, t + 100), Some(0));
+    // b's own side: b gone, a stays.
+    assert_eq!(left(t + 1000, [t + 990, t], CLIENTS, t + 100), Some(1));
+    // A website (stock Slippi) side is never "left".
+    assert_eq!(left(t + 1000, [0, t + 990], [true, false], t + 100), None);
+    // Off.
+    let off = LadderConfig { left_set_secs: 0, ..ladder_cfg() };
+    assert_eq!(ladder::queue::left(&off, t + 10_000, t, [t, t + 9_990], CLIENTS, t + 100), None);
 }
 
 /// Both players unseen for `abandoned_set_secs`: the tick voids the set, no rating change, no
@@ -338,49 +359,143 @@ async fn an_abandoned_set_voids_itself() {
     let history: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ladder_rating_history").fetch_one(db).await.unwrap();
     let strikes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ladder_cooldowns").fetch_one(db).await.unwrap();
     assert_eq!((history, strikes), (0, 0));
+    let posts: Vec<String> = sqlx::query_scalar("SELECT body FROM ladder_posts").fetch_all(db).await.unwrap();
+    assert_eq!(posts, vec![format!("Ladder set {s} void: abandoned: both players gone.")]);
 }
 
-/// One side's client vanishes (no polls, no push, no upload) while the other's queue page keeps
-/// its heartbeat: after `left_set_secs` the vanished side forfeits ("forfeit: left the set").
-/// With no game yet, the no-show rule decides instead: void, the vanished player cooled down.
+/// The tests below run their sets far in the future (`T`): the background tick, on the real
+/// clock, never finds them gone, and its sightings (real time) never move theirs back.
+const T: i64 = 4_000_000_000;
+
+/// Sets `id`'s client sightings (0: none).
+async fn clients(db: &SqlitePool, id: i64, a: i64, b: i64) {
+    sqlx::query("UPDATE ladder_sets SET client_a = ?, client_b = ? WHERE id = ?")
+        .bind(a)
+        .bind(b)
+        .bind(id)
+        .execute(db)
+        .await
+        .unwrap();
+}
+
+/// One side's client vanishes after a game ends while the other's client keeps polling: after
+/// `left_set_secs` the vanished side forfeits ("forfeit: left the set"). A page heartbeat is
+/// presence but not a client sighting; a client poll is both. With no game yet, the no-show rule
+/// decides instead: void, the vanished player cooled down.
 #[tokio::test]
 async fn a_vanished_player_forfeits_the_set() {
     let (app, _d) = app().await;
     let db = &app.state.db;
-    let now = now_unix();
     let a = player(db, "a", "Peace", "PEAC#1", 1500.0).await;
     let b = player(db, "b", "PeaceAlt", "PALT#2", 1500.0).await;
-    let s = set(db, a, b, "active", now).await;
-    // One game in (a set with none is the no-show rule's).
+    let s = set(db, a, b, "active", T).await;
+    // One game in, ended at T + 100 (a set with none is the no-show rule's).
     game(db, s, 1, "counted", 1, 1).await;
-    sqlx::query("UPDATE ladder_sets SET wins_b = 1 WHERE id = ?").bind(s).execute(db).await.unwrap();
-    // b's queue page heartbeat is presence in the set.
-    let r = app.web(&TestWeb::player("b")).post_json("/ladder/api/presence", &json!({})).await;
-    assert_eq!(r.status(), 200);
-    let (alive_a, alive_b): (i64, i64) = sqlx::query_as("SELECT alive_a, alive_b FROM ladder_sets WHERE id = ?").bind(s).fetch_one(db).await.unwrap();
-    assert_eq!(alive_a, 0);
-    assert!(alive_b >= now && alive_b <= now_unix(), "the heartbeat's time: {alive_b}");
-    // b stays (seen again at now + 50); a was never seen.
-    sqlx::query("UPDATE ladder_sets SET alive_b = ? WHERE id = ?").bind(now + 50).bind(s).execute(db).await.unwrap();
-    ladder::queue::tick(&app.state, now + 59).await.unwrap();
+    sqlx::query("UPDATE ladder_games SET first_seen_at = ? WHERE set_id = ?").bind(T + 100).bind(s).execute(db).await.unwrap();
+    sqlx::query("UPDATE ladder_sets SET wins_b = 1, last_activity_at = ? WHERE id = ?").bind(T + 100).bind(s).execute(db).await.unwrap();
+    // a's client polled before the game; b's page heartbeat, then b's client poll.
+    ladder::queue::touch(&app.state, a, T + 10, false).await.unwrap();
+    ladder::queue::touch_as(&app.state, b, T + 140, ladder::queue::Seen::Page).await.unwrap();
+    let seen: (i64, i64, i64, i64) = sqlx::query_as("SELECT alive_a, alive_b, client_a, client_b FROM ladder_sets WHERE id = ?").bind(s).fetch_one(db).await.unwrap();
+    assert_eq!(seen, (T + 10, T + 140, T + 10, 0), "a page heartbeat is not a client sighting");
+    ladder::queue::tick(&app.state, T + 161).await.unwrap();
+    assert_eq!(set_row(db, s).await.0, "active", "b's page alone never makes a look gone");
+    ladder::queue::touch(&app.state, b, T + 150, false).await.unwrap();
+    ladder::queue::tick(&app.state, T + 159).await.unwrap();
     assert_eq!(set_row(db, s).await.0, "active");
-    ladder::queue::tick(&app.state, now + 61).await.unwrap();
+    ladder::queue::tick(&app.state, T + 161).await.unwrap();
     assert_eq!(set_row(db, s).await, ("done".to_owned(), Some(b), Some("forfeit: left the set".to_owned())));
 
     // No game yet: the left rule waits for the no-show rule, which blames the vanished side
     // (a game client never broadcasts, so presence decides).
     let c = player(db, "c", "Third", "THRD#3", 1500.0).await;
     let d = player(db, "d", "Fourth", "FRTH#4", 1500.0).await;
-    let s2 = set(db, c, d, "active", now).await;
-    sqlx::query("UPDATE ladder_sets SET alive_b = ? WHERE id = ?").bind(now + 590).bind(s2).execute(db).await.unwrap();
-    ladder::queue::tick(&app.state, now + 61).await.unwrap();
+    let s2 = set(db, c, d, "active", T).await;
+    ladder::queue::touch(&app.state, d, T + 590, false).await.unwrap();
+    ladder::queue::tick(&app.state, T + 61).await.unwrap();
     assert_eq!(set_row(db, s2).await.0, "active", "no game: not a forfeit");
-    ladder::queue::tick(&app.state, now + 601).await.unwrap();
+    ladder::queue::tick(&app.state, T + 601).await.unwrap();
     let (st, winner, reason) = set_row(db, s2).await;
     assert_eq!((st.as_str(), winner), ("void", None));
     assert!(reason.unwrap().starts_with("no-show"));
     let cooled: Vec<i64> = sqlx::query_scalar("SELECT account_id FROM ladder_cooldowns").fetch_all(db).await.unwrap();
     assert_eq!(cooled, vec![c]);
+}
+
+/// The asymmetric case: a's client is mid-fight (it does not poll then) while b keeps the queue
+/// page open and b's client keeps polling. a is never forfeited while the game could still run
+/// (`timer_secs` + 120 s since a's last poll); an upload ends that wait.
+#[tokio::test]
+async fn a_player_mid_fight_is_not_forfeited_while_the_other_page_ticks() {
+    let (app, _d) = app().await;
+    let db = &app.state.db;
+    let max_game = i64::from(app.state.cfg.ladder.as_ref().unwrap().timer_secs) + 120;
+    let a = player(db, "a", "Peace", "PEAC#1", 1500.0).await;
+    let b = player(db, "b", "PeaceAlt", "PALT#2", 1500.0).await;
+    let s = set(db, a, b, "active", T).await;
+    game(db, s, 1, "counted", 1, 1).await;
+    sqlx::query("UPDATE ladder_games SET first_seen_at = ? WHERE set_id = ?").bind(T + 5).bind(s).execute(db).await.unwrap();
+    // a polls at T + 10, then game 2 starts: no more polls from a.
+    ladder::queue::touch(&app.state, a, T + 10, false).await.unwrap();
+    for at in (20..max_game + 100).step_by(60) {
+        ladder::queue::touch_as(&app.state, b, T + at, ladder::queue::Seen::Page).await.unwrap();
+        ladder::queue::touch(&app.state, b, T + at, false).await.unwrap();
+        ladder::queue::tick(&app.state, T + at).await.unwrap();
+        if at < 10 + max_game {
+            assert_eq!(set_row(db, s).await.0, "active", "a game could still run at T + {at}");
+        }
+    }
+    // Past the longest game with no upload and no poll: a left.
+    assert_eq!(set_row(db, s).await, ("done".to_owned(), Some(b), Some("forfeit: left the set".to_owned())));
+
+    // The same, but b uploads game 2 at T + 300: a is gone left_set_secs after it, unless it polls.
+    let c = player(db, "c", "Third", "THRD#3", 1500.0).await;
+    let d = player(db, "d", "Fourth", "FRTH#4", 1500.0).await;
+    let s2 = set(db, c, d, "active", T).await;
+    game(db, s2, 1, "counted", 1, 1).await;
+    sqlx::query("UPDATE ladder_games SET first_seen_at = ? WHERE set_id = ?").bind(T + 5).bind(s2).execute(db).await.unwrap();
+    ladder::queue::touch(&app.state, c, T + 10, false).await.unwrap();
+    game(db, s2, 2, "counted", 0, 1).await;
+    sqlx::query("UPDATE ladder_games SET first_seen_at = ? WHERE set_id = ? AND game_no = 2").bind(T + 300).bind(s2).execute(db).await.unwrap();
+    sqlx::query("UPDATE ladder_sets SET wins_a = 1, wins_b = 1, last_activity_at = ? WHERE id = ?").bind(T + 300).bind(s2).execute(db).await.unwrap();
+    ladder::queue::touch(&app.state, d, T + 330, false).await.unwrap();
+    ladder::queue::tick(&app.state, T + 359).await.unwrap();
+    assert_eq!(set_row(db, s2).await.0, "active");
+    ladder::queue::touch(&app.state, c, T + 340, false).await.unwrap();
+    ladder::queue::tick(&app.state, T + 361).await.unwrap();
+    assert_eq!(set_row(db, s2).await.0, "active", "c polled after the game: back in the set");
+}
+
+/// No left-set forfeit while a game of the set is pending or held: the winner of the final game
+/// uploads it and leaves; the game waits for the other copy, and the set is not forfeited.
+#[tokio::test]
+async fn the_final_game_winner_leaving_after_the_upload_is_not_forfeited() {
+    let (app, _d) = app().await;
+    let db = &app.state.db;
+    let a = player(db, "a", "Peace", "PEAC#1", 1500.0).await;
+    let b = player(db, "b", "PeaceAlt", "PALT#2", 1500.0).await;
+    let s = set(db, a, b, "active", T).await;
+    // 1-1, then game 3 (the final) uploaded by its winner a at T + 400, pending b's copy.
+    game(db, s, 1, "counted", 0, 1).await;
+    game(db, s, 2, "counted", 1, 1).await;
+    game(db, s, 3, "pending", 0, 1).await;
+    sqlx::query("UPDATE ladder_games SET first_seen_at = ? WHERE set_id = ?").bind(T + 400).bind(s).execute(db).await.unwrap();
+    sqlx::query("UPDATE ladder_sets SET wins_a = 1, wins_b = 1, last_activity_at = ? WHERE id = ?").bind(T + 400).bind(s).execute(db).await.unwrap();
+    clients(db, s, T + 400, T + 390).await;
+    // a is gone; b's client keeps polling.
+    for at in [500, 700, 1000] {
+        ladder::queue::touch(&app.state, b, T + at, false).await.unwrap();
+        ladder::queue::tick(&app.state, T + at).await.unwrap();
+        assert_eq!(set_row(db, s).await.0, "active", "a pending game: no forfeit at T + {at}");
+    }
+    // Held instead of pending: no forfeit either. The game itself may settle the set (the
+    // tick counts a held game whose wait is over): then a, its winner, takes it.
+    sqlx::query("UPDATE ladder_games SET state = 'counted', held = 1 WHERE set_id = ? AND game_no = 3").bind(s).execute(db).await.unwrap();
+    ladder::queue::touch(&app.state, b, T + 1100, false).await.unwrap();
+    ladder::queue::tick(&app.state, T + 1100).await.unwrap();
+    let (st, winner, reason) = set_row(db, s).await;
+    assert_ne!(reason.as_deref(), Some("forfeit: left the set"), "a held game: no forfeit");
+    assert!(st == "active" || (st == "done" && winner == Some(a)), "{st} {winner:?} {reason:?}");
 }
 
 // ---- disputed sets and the queue --------------------------------------------------------------
@@ -594,41 +709,45 @@ async fn recap_json_between_games_shows_the_set_so_far() {
     assert_eq!(onair().await.json::<Value>().await.unwrap()["between"], Value::Null);
 }
 
-/// A long game: the client player does not poll mid-fight and the viewer's broadcast feeds the
-/// relay instead of their push, yet the game on the relay keeps both players seen; a player whose
-/// only sign is their broadcast stays seen too. A stock-Slippi (website) player who cannot be
-/// seen at all is never forfeited by the rule.
+/// A long game: neither client polls mid-fight and the viewer's broadcast feeds the relay, yet
+/// the game on the relay keeps both players seen (no both-gone void), and the left rule waits
+/// for the longest game. A player whose only sign is their broadcast is seen too (presence),
+/// though only client sightings count for the left rule. A stock-Slippi (website) player who
+/// cannot be seen at all is never forfeited. Far-future times: the background tick cannot race.
 #[tokio::test]
 async fn a_long_game_or_a_broadcast_or_stock_slippi_never_reads_as_left() {
     let (app, _d) = app().await;
     let db = &app.state.db;
-    let now = now_unix();
     let a = player(db, "a", "Peace", "PEAC#1", 1500.0).await;
     let b = player(db, "b", "PeaceAlt", "PALT#2", 1500.0).await;
-    let s = set(db, a, b, "active", now).await;
+    let s = set(db, a, b, "active", T).await;
     game(db, s, 1, "counted", 1, 1).await;
-    // Game 2 on the relay, fed just now (by the viewer: a's client is mid-fight, not polling).
+    sqlx::query("UPDATE ladder_games SET first_seen_at = ? WHERE set_id = ?").bind(T + 5).bind(s).execute(db).await.unwrap();
+    clients(db, s, T + 10, T + 10).await;
+    // Game 2 on the relay, fed just now by the viewer.
     let stream = app.state.live.set(0, s);
-    stream.claim(2, autobracket_server::live::Source::Viewer, now).unwrap();
-    sqlx::query("UPDATE ladder_sets SET alive_b = ? WHERE id = ?").bind(now + 50).bind(s).execute(db).await.unwrap();
-    ladder::queue::tick(&app.state, now + 61).await.unwrap();
+    stream.claim(2, autobracket_server::live::Source::Viewer, T).unwrap();
+    ladder::queue::tick(&app.state, T + 590).await.unwrap();
     assert_eq!(set_row(db, s).await.0, "active", "a long game is not leaving");
     let (alive_a, alive_b): (i64, i64) = sqlx::query_as("SELECT alive_a, alive_b FROM ladder_sets WHERE id = ?").bind(s).fetch_one(db).await.unwrap();
-    assert_eq!((alive_a, alive_b), (now + 61, now + 61), "the live game marks both seen");
+    assert_eq!((alive_a, alive_b), (T + 590, T + 590), "the live game marks both seen");
     app.state.live.forget(0, s);
 
-    // Only a's broadcast: a stays seen.
+    // Only c's broadcast: c is seen (presence), the set not abandoned.
     let c = player(db, "c", "Third", "THRD#3", 1500.0).await;
     let d = player(db, "d", "Fourth", "FRTH#4", 1500.0).await;
-    let s2 = set(db, c, d, "active", now).await;
+    let s2 = set(db, c, d, "active", T).await;
     game(db, s2, 1, "counted", 0, 1).await;
-    sqlx::query("UPDATE ladder_sets SET alive_b = ? WHERE id = ?").bind(now + 50).bind(s2).execute(db).await.unwrap();
     app.state.ladder.set_broadcasts(vec![ladder_viewer::Broadcast {
         id: "b1".into(),
         name: "THRD#3".into(),
         broadcaster: ladder_viewer::Broadcaster { name: "THRD#3".into(), uid: "uid-3".into() },
     }]);
-    ladder::queue::tick(&app.state, now + 61).await.unwrap();
+    assert!(app.state.ladder.is_broadcasting("THRD#3"));
+    ladder::queue::tick(&app.state, T + 50).await.unwrap();
+    let (alive_c, alive_d): (i64, i64) = sqlx::query_as("SELECT alive_a, alive_b FROM ladder_sets WHERE id = ?").bind(s2).fetch_one(db).await.unwrap();
+    assert_eq!((alive_c, alive_d), (T + 50, 0), "the broadcast registers as presence");
+    ladder::queue::tick(&app.state, T + 100).await.unwrap();
     assert_eq!(set_row(db, s2).await.0, "active", "broadcasting is being seen");
     app.state.ladder.set_broadcasts(Vec::new());
 
@@ -636,9 +755,30 @@ async fn a_long_game_or_a_broadcast_or_stock_slippi_never_reads_as_left() {
     // client-side opponent stays; the website player is not forfeited.
     let e = player(db, "e", "Stock", "STCK#5", 1500.0).await;
     let f = player(db, "f", "Client", "CLNT#6", 1500.0).await;
-    let s3 = set(db, e, f, "active", now).await;
+    let s3 = set(db, e, f, "active", T).await;
     game(db, s3, 1, "counted", 1, 1).await;
-    sqlx::query("UPDATE ladder_sets SET web_a = 1, alive_b = ? WHERE id = ?").bind(now + 290).bind(s3).execute(db).await.unwrap();
-    ladder::queue::tick(&app.state, now + 301).await.unwrap();
+    sqlx::query("UPDATE ladder_games SET first_seen_at = ? WHERE set_id = ?").bind(T + 5).bind(s3).execute(db).await.unwrap();
+    sqlx::query("UPDATE ladder_sets SET web_a = 1 WHERE id = ?").bind(s3).execute(db).await.unwrap();
+    ladder::queue::touch(&app.state, f, T + 990, false).await.unwrap();
+    ladder::queue::tick(&app.state, T + 1000).await.unwrap();
     assert_eq!(set_row(db, s3).await.0, "active", "never forfeited for not running our client");
+}
+
+/// `game_live` follows the relay's freshness: a source that dropped mid-game (no end_game, not
+/// fed for STALE_AFTER) does not keep it true.
+#[tokio::test]
+async fn director_game_live_drops_with_a_stale_source() {
+    let (app, _d) = quiet_app().await;
+    let db = &app.state.db;
+    let now = now_unix();
+    let a = player(db, "a", "Peace", "PEAC#1", 1500.0).await;
+    let b = player(db, "b", "PeaceAlt", "PALT#2", 1500.0).await;
+    let s = set(db, a, b, "active", now).await;
+    let stream = app.state.live.set(0, s);
+    stream.claim(1, autobracket_server::live::Source::Push(a), now).unwrap();
+    assert_eq!(director(&app).await["game_live"], true);
+    stream.age(autobracket_server::live::STALE_AFTER);
+    tokio::time::sleep(autobracket_server::channel::GAME_DEBOUNCE + std::time::Duration::from_millis(300)).await;
+    let v = director(&app).await;
+    assert_eq!((v["game_live"].clone(), v["set"].clone()), (json!(false), json!({"event": 0, "set": s})));
 }

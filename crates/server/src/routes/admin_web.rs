@@ -680,19 +680,21 @@ async fn live_sets(State(state): State<AppState>, _admin: AdminUser) -> Result<J
 /// `POST /admin/api/ladder/sets/{id}/onair`: the channel shows ladder set `id` (pinned, as the
 /// channel key's `POST onair` does; 404 unless it is on the relay now). Audited.
 async fn put_on_air(State(state): State<AppState>, admin: AdminUser, Path(id): Path<i64>) -> Result<StatusCode, ApiError> {
-    super::channel::pin_set(&state, Some((LADDER_EVENT, id)))?;
+    // Checked, then audited, then applied: a failed audit pins nothing.
+    super::channel::check_live(&state, (LADDER_EVENT, id))?;
     let mut tx = begin_write(&state.db).await?;
     audit::record(&mut tx, &actor(&admin), "channel.onair.pin", Some(&id.to_string()), None).await?;
     tx.commit().await?;
+    super::channel::pin_set(&state, Some((LADDER_EVENT, id)))?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 /// `POST /admin/api/channel/onair/auto`: the channel goes back to its automatic choice. Audited.
 async fn on_air_auto(State(state): State<AppState>, admin: AdminUser) -> Result<StatusCode, ApiError> {
-    super::channel::pin_set(&state, None)?;
     let mut tx = begin_write(&state.db).await?;
     audit::record(&mut tx, &actor(&admin), "channel.onair.auto", None, None).await?;
     tx.commit().await?;
+    super::channel::pin_set(&state, None)?;
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -260,6 +260,14 @@ impl LiveSet {
         self.lock().game.as_ref().map(|g| g.touched.elapsed().as_secs())
     }
 
+    /// Test hook: the current game's source last fed it `by` earlier (a dropped source).
+    #[doc(hidden)]
+    pub fn age(&self, by: std::time::Duration) {
+        if let Some(g) = self.lock().game.as_mut() {
+            g.touched = g.touched.checked_sub(by).unwrap_or(g.touched);
+        }
+    }
+
     /// The source feeding the current game, if there is one.
     pub fn source(&self) -> Option<Source> {
         self.lock().game.as_ref().map(|g| g.source)

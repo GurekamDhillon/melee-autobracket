@@ -195,13 +195,20 @@ account's Spectator ID. Its **Spectate Remote Control** feature (Launcher settin
   `alive_b`): their game client's poll or live push, their queue page's heartbeat, their
   broadcast, their upload; a game of the set on the relay (not ended, fed in the last 10 s)
   counts as both seen, so a long fight never reads as a player gone even though the client does
-  not poll mid-fight; a game in counts too. Once a game is in, a side on our game client not
-  seen for `left_set_secs` (default 300, owner Dec 11) while the other side was seen forfeits
-  the set, rated ("forfeit: left the set"). A side that joined from the website (stock Slippi:
-  no client of ours, perhaps no broadcast and the page shut) may be unseeable, so it is never
-  forfeited by this rule; only the both-gone void and `idle_secs` end such a set. Both sides
-  not seen for `abandoned_set_secs` (default 600) voids it (no rating change, no strike). With
-  no game yet the no-show rule decides, blaming by presence first. 0 turns either rule off. A killed client sends no "Forfeit set?" and no upload of the game it
+  not poll mid-fight; a game in counts too. Both sides not seen for `abandoned_set_secs`
+  (default 600) voids the set (no rating change, no strike; the "Ladder set N void" post is
+  queued). The left-set forfeit (rated, "forfeit: left the set") counts only the game client's
+  own sightings (`client_a`, `client_b`: its polls and its signed uploads), on both sides: a
+  page heartbeat or a broadcast never makes the opponent of a player who is mid-fight look
+  present. A side on our client is gone, once a game is in and none is pending or held, when the
+  other side's client was seen within `left_set_secs` (default 300, owner Dec 11) and either a
+  game ended (arrived or uploaded) after its last poll and `left_set_secs` passed since, or no
+  game ended since its last poll (it may be in one) and the longest game (`timer_secs` + 120 s,
+  600 s) or `left_set_secs`, whichever is longer, passed since that poll. A side that joined from
+  the website (stock Slippi: no client of ours) is never forfeited by this rule, and has no
+  client sightings to hold its opponent to it either; the both-gone void and `idle_secs` end
+  such a set. With no game yet the no-show rule decides, blaming by presence first. 0 turns
+  either rule off. A killed client sends no "Forfeit set?" and no upload of the game it
   dropped, so before these rules such a set stayed active until `no_show_secs`/`idle_secs`.
 - **Disputed sets do not block the queue.** A set under review (`disputed`) stays for an
   organiser, but its players may queue again, and the status a client resumes at sign-in
@@ -582,7 +589,7 @@ no_show_secs = 600
 idle_secs = 1200
 abandoned_set_secs = 600                 # both players of an active set unseen this long: void (0 = off)
 solo_pair_secs = 10                      # exactly two eligible waiters, both waiting this long: paired whatever the gap (0 = off)
-left_set_secs = 300                      # one client player unseen this long while the other is here: rated forfeit (0 = off)
+left_set_secs = 300                      # one client player's client unseen this long (after a game end; else max(this, timer + 120 s)) while the other's polls: rated forfeit (0 = off)
 ready_secs = 180                         # a new pairing waits this long for both clients (ready check)
 queue_client_alive_secs = 10             # a queue entry lives this long after the client's last poll (it polls every 3 s)
 queue_busy_alive_secs = 600              # ... after a busy=1 poll (no polls during an online fight, up to 8 min)

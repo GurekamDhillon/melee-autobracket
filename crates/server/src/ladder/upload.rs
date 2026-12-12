@@ -701,15 +701,20 @@ async fn record(
         }
     }
     super::bracket::touch(&mut tx, sg.set_id, now).await?;
-    // The upload is activity, and its side's presence (queue.rs `gone`).
+    // The upload is activity, and its side's presence, a client sighting (queue.rs `gone`, `left`).
     sqlx::query(
         "UPDATE ladder_sets SET last_activity_at = ?1,
-             alive_a = CASE WHEN ?3 = 0 THEN ?1 ELSE alive_a END, alive_b = CASE WHEN ?3 = 1 THEN ?1 ELSE alive_b END
+             alive_a = CASE WHEN ?3 = 0 THEN MAX(alive_a, ?1) ELSE alive_a END,
+             alive_b = CASE WHEN ?3 = 1 THEN MAX(alive_b, ?1) ELSE alive_b END,
+             client_a = CASE WHEN ?3 = 0 AND ?4 THEN MAX(client_a, ?1) ELSE client_a END,
+             client_b = CASE WHEN ?3 = 1 AND ?4 THEN MAX(client_b, ?1) ELSE client_b END
          WHERE id = ?2",
     )
         .bind(now)
         .bind(sg.set_id)
         .bind(side)
+        // A signed upload is the game client's; the website's fallback (key 0) is not.
+        .bind(sg.key_id != 0)
         .execute(&mut *tx)
         .await?;
     if new_game && rejected.as_ref().is_none_or(|r| matches!(r, super::bracket::Rejected::Replay(_))) {

@@ -237,11 +237,10 @@ async fn channel_recap(conn: &mut SqliteConnection, set: i64) -> Result<Option<(
     Ok(Some((share, version)))
 }
 
-/// Whether on-air set `on`'s current game is on the relay now, started and not ended.
+/// Whether on-air set `on`'s current game is on the relay now: started, not ended, and fed
+/// within [`crate::live::STALE_AFTER`] (a source that dropped mid-game does not keep it live).
 fn playing(state: &AppState, on: Option<SetKey>) -> bool {
-    on.is_some_and(|(event, set)| {
-        state.cfg.live_relay && state.live.list(Some(event)).iter().any(|i| i.set_id == set && !i.ended)
-    })
+    on.is_some_and(|(event, set)| state.cfg.live_relay && state.live.get(event, set).is_some_and(|l| l.playing()))
 }
 
 /// The on-air ladder set between its games (`director.json`'s `game_live` false, a counted game
@@ -273,6 +272,8 @@ async fn between_json(state: &AppState, conn: &mut SqliteConnection, on: Option<
             .fetch_optional(&mut *conn)
             .await?;
     let Some((a, b, best_of, wins_a, wins_b)) = row else { return Ok(None) };
+    // TODO(live_onair): the per-use `live_onair` setting (Highlights Task 13) replaces
+    // recaps_public here; both players must allow it.
     let private = crate::ladder::routes::recap_privacy(conn, set).await?.is_some_and(|p| p.2);
     let names = crate::recap::names(conn, &[a, b]).await?;
     let name = |id: i64| names.get(&id).cloned().unwrap_or_else(|| format!("player {id}"));
@@ -369,13 +370,19 @@ async fn pin(
 /// Pins `set` on air (404 unless it is on the relay now), or with `None` goes back to the
 /// automatic choice. Shared by the channel key's `POST onair` and the organiser page.
 pub(crate) fn pin_set(state: &AppState, set: Option<SetKey>) -> Result<(), ApiError> {
-    if let Some((event, id)) = set {
-        let live = state.cfg.live_relay && state.live.list(Some(event)).iter().any(|i| i.set_id == id);
-        if !live {
-            return Err(ApiError::new(StatusCode::NOT_FOUND, "this set is not live"));
-        }
+    if let Some(key) = set {
+        check_live(state, key)?;
     }
     state.channel.pin(set);
+    Ok(())
+}
+
+/// 404 unless `(event, set)` is on the relay now (what a pin needs).
+pub(crate) fn check_live(state: &AppState, (event, id): SetKey) -> Result<(), ApiError> {
+    let live = state.cfg.live_relay && state.live.list(Some(event)).iter().any(|i| i.set_id == id);
+    if !live {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "this set is not live"));
+    }
     Ok(())
 }
 
