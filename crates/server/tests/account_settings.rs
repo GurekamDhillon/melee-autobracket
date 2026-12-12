@@ -1,5 +1,5 @@
 //! Account privacy settings (`/account/api/settings`): one setting per use of a player's games,
-//! all On by default, each saved alone.
+//! all On by default except `skin_public` (Off), each saved alone.
 
 use autobracket_server::ladder::LadderConfig;
 use autobracket_server::testkit::{TestApp, TestWeb};
@@ -31,7 +31,9 @@ async fn every_setting_defaults_on() {
     for k in KEYS {
         assert_eq!(v[k], true, "{k}: {v}");
     }
-    assert_eq!(v.as_object().unwrap().len(), KEYS.len(), "{v}");
+    // "Show my skin publicly" is the one setting that starts Off.
+    assert_eq!(v["skin_public"], false, "{v}");
+    assert_eq!(v.as_object().unwrap().len(), KEYS.len() + 1, "{v}");
 }
 
 #[tokio::test]

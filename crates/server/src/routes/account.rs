@@ -39,7 +39,10 @@ async fn page(State(state): State<AppState>) -> Result<Response, ApiError> {
 /// - `card_in_packs`: the account's cards (and cards that show it, such as a moment) may go into
 ///   other accounts' packs (`crate::packs::may_pack`).
 /// - `live_onair`: the account's sets may go on the stream.
-pub const SETTINGS: [&str; 8] = [
+/// - `skin_public` ("Show my skin publicly"): the account's own skin may show on public surfaces
+///   (the site, the stream, clips, Highlights; `crate::skins::rules`). Its own setting, **Off by
+///   default** (every other key is On), and it does not change what an opponent sees in game.
+pub const SETTINGS: [&str; 9] = [
     "recaps_public",
     "card_in_packs",
     "hl_list",
@@ -48,6 +51,7 @@ pub const SETTINGS: [&str; 8] = [
     "hl_twitch",
     "hl_opp_clip",
     "live_onair",
+    "skin_public",
 ];
 
 /// `GET /account/api/settings` → every [`SETTINGS`] key as a boolean.

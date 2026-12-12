@@ -175,3 +175,37 @@ async fn map_needs_a_game() {
     let r = reqwest::get(format!("{}/ladder/api/skins/map?game_id=999", app.url)).await.unwrap();
     assert_eq!(r.status(), 404);
 }
+
+#[tokio::test]
+async fn skin_public_roundtrip() {
+    use autobracket_server::testkit::TestWeb;
+    let app = app().await;
+    let me = app.web(&TestWeb::player("a"));
+    let get = || async { me.get("/account/api/settings").await.json::<Value>().await.unwrap() };
+    assert_eq!(get().await["skin_public"], false, "Off until the player turns it on");
+    assert_eq!(me.post_json("/account/api/settings", &json!({"skin_public": true})).await.status(), 204);
+    let v = get().await;
+    assert_eq!(v["skin_public"], true);
+    assert_eq!(v["recaps_public"], true, "no other setting moved");
+    // It is its own setting: turning another one off leaves it alone.
+    assert_eq!(me.post_json("/account/api/settings", &json!({"recaps_public": false})).await.status(), 204);
+    assert_eq!(get().await["skin_public"], true);
+    assert_eq!(me.post_json("/account/api/settings", &json!({"skin_public": false})).await.status(), 204);
+    assert_eq!(get().await["skin_public"], false);
+    assert_eq!(get().await["recaps_public"], false);
+}
+
+#[tokio::test]
+async fn skin_public_setting_gates_the_map_end_to_end() {
+    use autobracket_server::testkit::TestWeb;
+    let app = app().await;
+    let (set, _a, _b, _game) = played(&app).await;
+    approve(&app, SHA).await;
+    assert_eq!(map(&app, set, 1).await["ports"], json!([]));
+    // sub-1 is account a; turning the setting on through the API shows the skin.
+    let me = app.web(&TestWeb::player("sub-1"));
+    assert_eq!(me.post_json("/account/api/settings", &json!({"skin_public": true})).await.status(), 204);
+    assert_eq!(map(&app, set, 1).await["ports"][0]["why"], "player");
+    assert_eq!(me.post_json("/account/api/settings", &json!({"skin_public": false})).await.status(), 204);
+    assert_eq!(map(&app, set, 1).await["ports"], json!([]), "nothing cached per game");
+}

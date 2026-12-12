@@ -858,6 +858,7 @@ async fn account_page_has_the_recap_switch() {
         ("hl_feature", "Featured on site"),
         ("hl_twitch", "On Twitch"),
         ("hl_opp_clip", "Clips by opponents"),
+        ("skin_public", "Show my skin publicly"),
     ] {
         let b = page.split("<button").find(|b| b.contains(&format!(r#"data-key="{key}""#))).expect(key);
         let named = b.split("aria-labelledby=\"").nth(1).unwrap().split('"').next().unwrap();
