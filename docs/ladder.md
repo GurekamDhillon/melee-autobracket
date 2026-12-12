@@ -442,6 +442,8 @@ Sign-up and check-in stay on the website.
 | GET | `/overlay/{key}/scorebug`, `/overlay/{key}/swing`, `/overlay/{key}/recap`, `/ladder/api/overlay/{key}`, `/ladder/api/overlay/{key}/recap` | anyone with the key | stream overlays (see [Stream overlays](#stream-overlays)) |
 | GET | `/ladder/api/overlay-key` | signed in | `{"key"}`: the caller's own overlay key (made on first use) |
 | POST | `/ladder/api/overlay-key/rotate` | signed in | `{"key"}`: a new key; the old one is 404 at once |
+| GET | `/overlay/channel/{key}/evalbar`, `/overlay/channel/{key}/scorebug`, `/overlay/channel/{key}/swing`, `/overlay/channel/{key}/recap`, `/overlay/channel/{key}/onair.json`, `/overlay/channel/{key}/recap.json` | anyone with the channel key | channel overlays (see [Channel overlays](#channel-overlays)) |
+| POST | `/overlay/channel/{key}/onair` | anyone with the channel key | pin the on-air set, or back to automatic |
 | GET | `/ladder/api/admin/reports` | organiser | the open game reports |
 | POST | `/ladder/api/admin/sets/{id}/resolve` `{"outcome": "a"\|"b"\|"void"}` | organiser | 204 |
 | POST | `/ladder/api/admin/seasons` `{"name"}` | organiser | `{"id"}` |
@@ -662,6 +664,53 @@ Routes:
 - **Never in an overlay:** connect codes, recap `share_id`.
 - **Anonymised opponent:** `player {id}`.
 - **Release 2:** live win% during a game.
+
+## Channel overlays
+
+OBS browser sources for the channel stream (Twitch `meleerust`, produced by OBS on the GPU box),
+as opposed to a player's own overlays above. They show the **on-air set**, not one player's.
+Code: `crates/server/src/channel.rs` (key, on-air state), `crates/server/src/routes/channel.rs`
+(routes), `assets/pages/overlay-channel-*.{html,js}`, `overlay.js`/`overlay.css` (shared).
+Tests: `crates/server/tests/channel_overlays.rs`.
+
+- **Config:** `[stream] channel_overlay_key_file = "/etc/autobracket/channel-overlay-key"`: a
+  root-only file holding one random token (at least 32 of `A-Z a-z 0-9 - _`; e.g.
+  `openssl rand -hex 32`), read at start-up; an unreadable or short file stops start-up. Unset:
+  every channel route is 404. Any other key: 404. Changing the key: edit the file, restart.
+- **Pages** (`{key}`: the channel key; 1920×1080, transparent, `?scale=` as above):
+  - `/overlay/channel/{key}/evalbar`: live win% bar, bottom centre. Lower port left, in the
+    accent; the other side neutral. Glides between the 1 s samples. Dimmed at 50% while the
+    server has no win% for the game.
+  - `/overlay/channel/{key}/scorebug`: the player scorebug's look, neutral: names, ratings, set
+    score, `Game N · BoN · season`. Lower port left.
+  - `/overlay/channel/{key}/swing`: each live swing of 15% or more (from the relay's stats, not
+    the after-game analysis) for 6 s, queued one at a time; swings already there when a game is
+    first seen do not show.
+  - `/overlay/channel/{key}/recap`: the recap overlay, for the last on-air set that finished.
+  - The evalbar and scorebug are hidden while nothing is on air; the swing and recap only show
+    when they have something.
+- **`?delay_ms=N`** (default 0, at most 60000): every channel page shows its data N ms late
+  (the samples are buffered), to line the overlay up with the spectator render, which runs
+  behind the relay.
+- **On air** (`/overlay/channel/{key}/onair.json`, every page polls it every 1 s, then
+  `/v1/live/{event}/{set}/stats` for the on-air set):
+  - automatic: the ladder set on the relay (event 0) created most recently; none without one.
+    Bracket sets and the staging demo's replays (event -1) are never automatic.
+  - `POST /overlay/channel/{key}/onair` with `{"event": 0, "set": 12}` pins a set on the relay
+    (404 when it is not on it, 400 for any other body); `{"auto": true}` goes back to automatic.
+    A pin ends when its set leaves the relay (decided). In memory: a restart is automatic again.
+  - Answer (`no-store`): `mode` (`auto`, `pinned`); `set`: `event`, `set`, `game_no`, `ended`,
+    `replay`, `state`, `best_of`, `season`, `players` (two: `name`, `rating`, `wins`, `port`,
+    `main` `[character, costume]`; lower port first once the live game is read, else side a
+    first; names and ratings for ladder sets only), or `null`; `recap`: `id`, `set_id`,
+    `version` of the last on-air set that left the relay, when it has a recap the public may
+    see, else `null`.
+  - Example: `curl -X POST -H 'content-type: application/json' -d '{"event":0,"set":12}'
+    https://melee.rs/overlay/channel/$(sudo cat /etc/autobracket/channel-overlay-key)/onair`
+- **`/overlay/channel/{key}/recap.json`:** as `/ladder/api/overlay/{key}/recap` (the winner's
+  recap of that set); 404 without one, or when a player turned public recaps off.
+- **Never in a channel overlay:** connect codes, account ids in `onair.json`, recap `share_id`.
+- **Open:** bracket sets pinned on air show ports (`P1`, `P2`) for names and no score.
 
 ## Card pages and clips
 
