@@ -52,6 +52,7 @@ pub mod review;
 pub mod routes;
 pub mod rules;
 pub mod series;
+pub mod skins;
 pub mod state;
 #[cfg(feature = "testkit")]
 pub mod testkit;

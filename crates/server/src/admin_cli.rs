@@ -68,6 +68,19 @@ enum AdminCmd {
     /// Clips of moment cards: render workers' keys and the backfill.
     #[command(subcommand)]
     Clips(ClipsCmd),
+    /// Nucleus skins: the seed list.
+    #[command(subcommand)]
+    Skins(SkinsCmd),
+}
+
+#[derive(Subcommand)]
+enum SkinsCmd {
+    /// Approve the skins of a seed file (a JSON array of rows, as `melee skins info` prints them);
+    /// re-running it changes nothing. Prints `{inserted, updated, unchanged}`.
+    Seed {
+        /// The seed file.
+        file: PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -523,6 +536,11 @@ fn request(cmd: AdminCmd) -> anyhow::Result<Request> {
         AdminCmd::Clips(ClipsCmd::Backfill) => {
             simple(Method::POST, "/v1/admin/clips/backfill".into(), Vec::new())
         }
+        AdminCmd::Skins(SkinsCmd::Seed { file }) => simple(
+            Method::POST,
+            "/v1/admin/skins/seed".into(),
+            std::fs::read(&file).with_context(|| format!("reading {}", file.display()))?,
+        ),
         AdminCmd::Clips(ClipsCmd::Workers) => {
             simple(Method::GET, "/v1/admin/clips/workers".into(), Vec::new())
         }
