@@ -123,3 +123,16 @@ Only an uploaded game can be clipped: the page sends `(identity key, from, to, k
 5. Corpus cap on the VPS: is 40 GB acceptable before R2?
 6. Display names of the moment types on pages (labels only, but which words).
 7. Should the win% weights already shipped in Moonwalk v2 also be used for comeback ranking in the browser, or only the server table?
+
+
+## Owner answers (Dec 12, all approved)
+
+1. Settings row: "Save my replays" (on/off), with the line "Saved replays improve rankings and highlights. Names and connect codes are removed first."
+2. Off covers every source: Moonwalk uploads and ladder/bracket replays used to improve rankings (one use, one switch).
+3. A signed-in player who has switched it off starts Moonwalk with "Analyse only, don't upload" ticked.
+4. Public clips only from signed-in players, under their existing highlight settings; signed-out visitors' moments stay private to them.
+5. 40 GB collection cap on the VPS before R2; intake stops below 20 GB free.
+6. Type labels: Edgeguard, Zero to death, Spike, Signature kill, Read, Comeback, Clutch, Four stock, Survival, Recovery.
+7. No win% weights in the public page: Moonwalk ranks comebacks by stock deficit; the server's ranking is the exact one.
+
+Status: design approved by the owner, Dec 12. Build after 0.1.0.
