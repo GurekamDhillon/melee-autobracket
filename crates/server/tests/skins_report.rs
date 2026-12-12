@@ -163,3 +163,70 @@ async fn a_port_cannot_be_reported_by_both_accounts() {
     assert_eq!(report(&app, "sub-1", body(set, 1, 1, SHA3)).await.status(), 204);
     assert_eq!(count(&app, "SELECT COUNT(*) FROM skin_reports").await, 1);
 }
+
+#[tokio::test]
+async fn report_then_ingest_links_verified() {
+    let app = app().await;
+    let set = active_set(&app).await;
+    assert_eq!(report(&app, "sub-1", body(set.0, 1, 1, SHA)).await.status(), 204);
+    assert_eq!(report(&app, "sub-2", body(set.0, 1, 2, SHA2)).await.status(), 204);
+    let game = ingest_game(&app, 1).await;
+    let rows: Vec<(i64, Option<i64>, i64)> = sqlx::query_as("SELECT port, game_id, verified FROM skin_reports ORDER BY port")
+        .fetch_all(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(rows, vec![(1, Some(game), 1), (2, Some(game), 1)]);
+}
+
+#[tokio::test]
+async fn report_port_not_matching_code_is_dropped() {
+    let app = app().await;
+    let set = active_set(&app).await;
+    // sub-1 is TEST#001 on port 1 in the game; this report says port 2 (the opponent's).
+    assert_eq!(report(&app, "sub-1", body(set.0, 1, 2, SHA)).await.status(), 204);
+    // sub-2 reports their own port, correctly.
+    assert_eq!(report(&app, "sub-2", body(set.0, 2, 2, SHA2)).await.status(), 204);
+    ingest_game(&app, 1).await;
+    ingest_game(&app, 2).await;
+    let rows: Vec<(i64, i64, i64)> = sqlx::query_as("SELECT game_no, port, verified FROM skin_reports ORDER BY game_no")
+        .fetch_all(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(rows, vec![(2, 2, 1)], "the foreign-port report is gone, the honest one is linked");
+}
+
+#[tokio::test]
+async fn late_report_links_to_ingested_game() {
+    let app = app().await;
+    let set = active_set(&app).await;
+    let game = ingest_game(&app, 1).await;
+    assert_eq!(report(&app, "sub-2", body(set.0, 1, 2, SHA2)).await.status(), 204);
+    let (g, v): (Option<i64>, i64) =
+        sqlx::query_as("SELECT game_id, verified FROM skin_reports").fetch_one(&app.state.db).await.unwrap();
+    assert_eq!((g, v), (Some(game), 1));
+    // A late report for the wrong port is dropped at once.
+    assert_eq!(report(&app, "sub-1", body(set.0, 1, 2, SHA)).await.status(), 403, "port 2 already taken");
+}
+
+#[tokio::test]
+async fn late_report_for_a_foreign_port_is_dropped() {
+    let app = app().await;
+    let set = active_set(&app).await;
+    ingest_game(&app, 1).await;
+    assert_eq!(report(&app, "sub-1", body(set.0, 1, 2, SHA)).await.status(), 204);
+    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM skin_reports").fetch_one(&app.state.db).await.unwrap();
+    assert_eq!(n, 0);
+}
+
+#[tokio::test]
+async fn game_key_mismatch_never_links() {
+    let app = app().await;
+    let set = active_set(&app).await;
+    let mut b = body(set.0, 1, 1, SHA);
+    b["game_key"] = json!("m:mode.direct-7#9:00000009");
+    assert_eq!(report(&app, "sub-1", b).await.status(), 204);
+    ingest_game(&app, 1).await;
+    let (g, v): (Option<i64>, i64) =
+        sqlx::query_as("SELECT game_id, verified FROM skin_reports").fetch_one(&app.state.db).await.unwrap();
+    assert_eq!((g, v), (None, 0), "a report under another key stays live and unlinked");
+}

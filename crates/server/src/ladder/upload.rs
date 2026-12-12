@@ -685,6 +685,8 @@ async fn record(
     .bind(i64::from(sg.key_id == 0))
     .execute(&mut *tx)
     .await?;
+    // Skin reports of this game are linked (or dropped) by the port's proven connect code.
+    crate::skins::report::link_game(&mut tx, sg.set_id, game_id, &key, &codes).await?;
     if verify {
         sqlx::query("UPDATE ladder_games SET verify_wanted = 1 WHERE id = ?")
             .bind(game_id)
