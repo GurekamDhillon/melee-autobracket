@@ -6,7 +6,8 @@ use autobracket_server::testkit::{TestApp, TestWeb};
 use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
 
-const KEYS: [&str; 7] = ["recaps_public", "hl_list", "hl_share", "hl_feature", "hl_twitch", "hl_opp_clip", "live_onair"];
+const KEYS: [&str; 8] =
+    ["recaps_public", "card_in_packs", "hl_list", "hl_share", "hl_feature", "hl_twitch", "hl_opp_clip", "live_onair"];
 
 async fn app() -> TestApp {
     TestApp::spawn_identity(|cfg| {

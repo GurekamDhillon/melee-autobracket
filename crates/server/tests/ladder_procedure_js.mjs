@@ -67,4 +67,16 @@ check("offer list: open stages only", P.offerable({ stages: [{ id: 31, state: "s
   { id: 28, state: "banned", by: "opponent" }, { id: 3, state: "out_of_pool" }, { id: 32, state: "won_here" }, { id: 2, state: "open" }] }), [8, 2]);
 check("offer list: no state", P.offerable(null), []);
 check("clock", [P.clock(17.9), P.clock(60), P.clock(125), P.clock(-3)], ["0:17", "1:00", "2:05", "0:00"]);
+
+// A ladder set's stage rule: the picker's last win is crossed out like a struck stage, and
+// there is no coin line.
+const ladderPick = { ...base, game_no: 3, stage_rule: "random_then_loser_picks", first_mover: "me",
+  step: { ...base.step, kind: "pick", who: "me" } };
+const lastWin = { id: 32, state: "won_here" };
+check("ladder rule", [P.ladderRule(ladderPick), P.ladderRule(base), P.ladderRule(null)], [true, false, false]);
+check("ladder: last win crossed", [P.crossed(lastWin, ladderPick), P.crossed(lastWin, base)], [true, false]);
+check("ladder: last win looks struck", P.cellClass(lastWin, ladderPick), "sp-cell sp-struck");
+check("ladder: open stage clickable", P.cellClass({ id: 31, state: "open" }, ladderPick), "sp-cell sp-open sp-act");
+check("ladder: no coin line", P.notes({ ...ladderPick, game_no: 1 }, "Maple"), []);
+check("ladder: my pick", P.turnLine(ladderPick, "Maple"), "Your turn · Pick");
 console.log("set procedure js ok");

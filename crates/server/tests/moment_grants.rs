@@ -391,3 +391,132 @@ async fn opening_puts_the_moment_in_the_collection() {
     let m = cards.iter().find(|c| c["kind"] == "moment").unwrap();
     assert_eq!(m["face"], format!("/cards/moment/{}.png", f.moment));
 }
+
+// ---- cards in others' packs (`card_in_packs`, one setting per use, Dec 11) --------------------
+
+async fn set_in_packs(db: &SqlitePool, account: i64, on: bool) {
+    sqlx::query("UPDATE accounts SET card_in_packs = ? WHERE id = ?").bind(i64::from(on)).bind(account).execute(db).await.unwrap();
+}
+
+/// b keeps their cards out of others' packs: a's weekly pack (b's card and a's moment on b) is
+/// not made, while b's own pack (a's card) is; the moment waits, and goes once b allows it again.
+#[tokio::test]
+async fn an_opponent_who_says_no_keeps_their_card_and_the_moment_out() {
+    let art = tempfile::tempdir().unwrap();
+    let app = app(art.path()).await;
+    let db = &app.state.db;
+    let f = fixture(&app).await;
+    import_svg(&app, f.moment).await;
+    set_in_packs(db, f.b, false).await;
+
+    let week = packs::week_start(1);
+    assert_eq!(packs::grant_week(&app.state, week, 100).await.unwrap(), 1, "only b's pack");
+    let theirs = pack(db, f.b, "collection", week).await;
+    assert_eq!(theirs[0]["account"].as_i64(), Some(f.a), "a still allows: a's card is in b's pack");
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pack_grants WHERE account_id = ?").bind(f.a).fetch_one(db).await.unwrap();
+    assert_eq!(rows, 0, "a's pack would hold only b's card");
+    assert_eq!(granted_flag(db, f.moment).await, 0, "the moment shows b: it waits");
+
+    set_in_packs(db, f.b, true).await;
+    play_in_week(db, &f, week + WEEK).await;
+    assert_eq!(packs::grant_week(&app.state, week + WEEK, 100).await.unwrap(), 2);
+    let mine = pack(db, f.a, "collection", week + WEEK).await;
+    assert_eq!(moments_in(&mine).len(), 1, "{mine:?}");
+    assert!(mine.iter().any(|c| c["kind"] == "player" && c["account"].as_i64() == Some(f.b)));
+}
+
+/// A card that shows two players (a moment: its owner and the opponent) goes into a third
+/// account's pack only when both allow it; a one-player card needs its owner alone; a player's
+/// own pack needs nobody else's leave for their own card.
+#[tokio::test]
+async fn a_card_of_two_players_needs_both() {
+    let art = tempfile::tempdir().unwrap();
+    let app = app(art.path()).await;
+    let db = &app.state.db;
+    let f = fixture(&app).await;
+    let c = account(db, "c").await;
+    let moment = Slot { account: f.a, season: f.season, rarity: Rarity::Secret, foil: false, kind: packs::CardKind::Moment, card_ref: f.moment.to_string() };
+    let card_b = Slot::player(f.b, f.season, Rarity::Common, false);
+    let mut conn = db.acquire().await.unwrap();
+    assert_eq!(packs::shown(&mut conn, &moment).await.unwrap(), [f.a, f.b]);
+    assert!(packs::may_pack(&mut conn, c, &moment).await.unwrap(), "on by default");
+    for (a_on, b_on, ok) in [(false, true, false), (true, false, false), (false, false, false), (true, true, true)] {
+        set_in_packs(db, f.a, a_on).await;
+        set_in_packs(db, f.b, b_on).await;
+        assert_eq!(packs::may_pack(&mut conn, c, &moment).await.unwrap(), ok, "a {a_on}, b {b_on}");
+        assert_eq!(packs::may_pack(&mut conn, c, &card_b).await.unwrap(), b_on);
+        assert_eq!(packs::may_pack(&mut conn, f.a, &moment).await.unwrap(), b_on, "a's own pack: b's leave only");
+        assert!(packs::may_pack(&mut conn, f.b, &card_b).await.unwrap(), "b's own card in b's pack");
+    }
+}
+
+/// The setting is on for a new account, saves alone through the account API, and the API takes
+/// only known keys.
+#[tokio::test]
+async fn the_packs_setting_defaults_on_and_saves_alone() {
+    let art = tempfile::tempdir().unwrap();
+    let app = app(art.path()).await;
+    let db = &app.state.db;
+    let a = account(db, "a").await;
+    let me = app.web(&TestWeb::player("a"));
+    let v: Value = me.get("/account/api/settings").await.json().await.unwrap();
+    assert_eq!((v["recaps_public"].as_bool(), v["card_in_packs"].as_bool()), (Some(true), Some(true)));
+    let res = me.post_json("/account/api/settings", &serde_json::json!({"card_in_packs": false})).await;
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    let v: Value = me.get("/account/api/settings").await.json().await.unwrap();
+    assert_eq!((v["recaps_public"].as_bool(), v["card_in_packs"].as_bool()), (Some(true), Some(false)));
+    let mut conn = db.acquire().await.unwrap();
+    assert!(!packs::in_others_packs(&mut conn, a).await.unwrap());
+    drop(conn);
+    for bad in [serde_json::json!({}), serde_json::json!({"card_in_pack": true})] {
+        assert_eq!(me.post_json("/account/api/settings", &bad).await.status(), StatusCode::BAD_REQUEST, "{bad}");
+    }
+}
+
+/// b says no after a's pack (b's card, a's moment on b) is granted but before a opens it: the pack
+/// opens without b's card or the moment, neither reaches a's collection, and the moment waits.
+#[tokio::test]
+async fn a_no_after_the_grant_holds_when_the_pack_opens() {
+    let art = tempfile::tempdir().unwrap();
+    let app = app(art.path()).await;
+    let db = &app.state.db;
+    let f = fixture(&app).await;
+    import_svg(&app, f.moment).await;
+    let week = packs::week_start(1);
+    packs::grant_week(&app.state, week, 100).await.unwrap();
+    let before = pack(db, f.a, "collection", week).await;
+    assert!(before.iter().any(|c| c["kind"] == "player" && c["account"].as_i64() == Some(f.b)));
+    assert_eq!(moments_in(&before).len(), 1);
+    set_in_packs(db, f.b, false).await;
+
+    let id: i64 = sqlx::query_scalar("SELECT id FROM pack_grants WHERE account_id = ?").bind(f.a).fetch_one(db).await.unwrap();
+    let opened = packs::open(&app.state, f.a, id, 200).await.unwrap().unwrap();
+    assert!(opened.cards.iter().all(|c| c.account != f.b && c.kind != packs::CardKind::Moment), "{:?}", opened.cards);
+    let theirs: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM card_collection WHERE account_id = ? AND (card_account = ? OR card_kind = 'moment')",
+    )
+    .bind(f.a)
+    .bind(f.b)
+    .fetch_one(db)
+    .await
+    .unwrap();
+    assert_eq!(theirs, 0);
+    assert_eq!(granted_flag(db, f.moment).await, 0, "the moment waits");
+    let again = packs::open(&app.state, f.a, id, 300).await.unwrap().unwrap();
+    assert_eq!(again.cards.len(), opened.cards.len(), "a second open returns the stored, filtered pack");
+}
+
+/// An account whose recaps were private before the setting existed starts with its cards out of
+/// others' packs (0041); every other account starts with them in.
+#[tokio::test]
+async fn private_recaps_carry_over_to_the_packs_setting() {
+    let art = tempfile::tempdir().unwrap();
+    let app = app(art.path()).await;
+    let db = &app.state.db;
+    let (a, b) = (account(db, "a").await, account(db, "b").await);
+    sqlx::query("UPDATE accounts SET recaps_public = 0, card_in_packs = 1 WHERE id = ?").bind(a).execute(db).await.unwrap();
+    sqlx::query(include_str!("../migrations/0041_card_in_packs_carry.sql")).execute(db).await.unwrap();
+    let mut conn = db.acquire().await.unwrap();
+    assert!(!packs::in_others_packs(&mut conn, a).await.unwrap());
+    assert!(packs::in_others_packs(&mut conn, b).await.unwrap());
+}

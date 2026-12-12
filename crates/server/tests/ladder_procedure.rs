@@ -330,6 +330,9 @@ async fn both_players_first_read_shows_the_coin() {
     // The queue status names the procedure.
     let q: Value = call(&app, "sub-1", Method::GET, "/ladder/api/queue", None).await.json().await.unwrap();
     assert_eq!(q["procedure"], json!({"preset": "melee-standard", "version": 1}), "{q}");
+    // A bracket set keeps its own procedure: no ladder stage rule (ladder_stage_rule.rs).
+    assert_eq!(s1["stage_rule"], Value::Null);
+    assert!(q.get("stage_rule").is_none() && q.get("picker").is_none(), "{q}");
 }
 
 #[tokio::test]

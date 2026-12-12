@@ -356,9 +356,49 @@ fn art_has(state: &AppState) -> impl Fn(&str) -> bool {
     move |path: &str| root.as_ref().is_some_and(|r| r.join(path).is_file())
 }
 
+/// Whether `who` lets their cards go into other accounts' packs (`card_in_packs`, on by default;
+/// one setting for this use alone, apart from `recaps_public`). An unknown account: yes.
+pub async fn in_others_packs(conn: &mut SqliteConnection, who: i64) -> Result<bool, sqlx::Error> {
+    let on: Option<i64> = sqlx::query_scalar("SELECT card_in_packs FROM accounts WHERE id = ?")
+        .bind(who)
+        .fetch_optional(&mut *conn)
+        .await?;
+    Ok(on != Some(0))
+}
+
+/// The accounts `slot` shows: its owner, and for a moment the opponent it was landed on too.
+pub async fn shown(conn: &mut SqliteConnection, slot: &Slot) -> Result<Vec<i64>, sqlx::Error> {
+    let mut out = vec![slot.account];
+    if slot.kind == CardKind::Moment {
+        if let Ok(id) = slot.card_ref.parse::<i64>() {
+            let other: Option<i64> = sqlx::query_scalar(
+                "SELECT CASE m.side WHEN 0 THEN s.b ELSE s.a END
+                 FROM card_moments m JOIN ladder_games g ON g.id = m.game_id JOIN ladder_sets s ON s.id = g.set_id
+                 WHERE m.id = ?",
+            )
+            .bind(id)
+            .fetch_optional(&mut *conn)
+            .await?;
+            out.extend(other.filter(|o| !out.contains(o)));
+        }
+    }
+    Ok(out)
+}
+
+/// Whether `slot` may go into `account`'s pack: every player it shows, other than `account`,
+/// allows their cards in others' packs ([`in_others_packs`]); a card of two players needs both.
+pub async fn may_pack(conn: &mut SqliteConnection, account: i64, slot: &Slot) -> Result<bool, sqlx::Error> {
+    for who in shown(conn, slot).await? {
+        if who != account && !in_others_packs(conn, who).await? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// The pool of a pack for `account` holding `players`: the move and whiff cards of the players
 /// whose cards are in it and of `account` themself, of those cards' seasons. Anonymised accounts,
-/// and others' accounts whose recaps are private, add none.
+/// and other accounts that keep their cards out of others' packs, add none.
 async fn pack_pool(
     conn: &mut SqliteConnection,
     state: &AppState,
@@ -379,14 +419,8 @@ async fn pack_pool(
         if crate::anonymise::is_anonymised(conn, who).await? {
             continue;
         }
-        if who != account {
-            let public: Option<bool> = sqlx::query_scalar("SELECT recaps_public FROM accounts WHERE id = ?")
-                .bind(who)
-                .fetch_optional(&mut *conn)
-                .await?;
-            if public == Some(false) {
-                continue;
-            }
+        if who != account && !in_others_packs(conn, who).await? {
+            continue;
         }
         let all = crate::moves::season(conn, season).await?;
         let mine: Vec<_> = all.iter().filter(|m| m.account == who).cloned().collect();
@@ -398,11 +432,17 @@ async fn pack_pool(
 }
 
 /// `account`'s own oldest moment whose figure is in (`svg_ready`) and that no pack has taken yet,
-/// as its pack slot (secret, never foil). At most one goes into a pack.
+/// as its pack slot (secret, never foil). At most one goes into a pack. A moment shows its
+/// opponent too: one whose opponent keeps their cards out of others' packs is passed over (and
+/// waits, ungranted, should they allow it later).
 pub async fn moment_slot(conn: &mut SqliteConnection, account: i64) -> Result<Option<(i64, Slot)>, sqlx::Error> {
     let row: Option<(i64, i64, i64)> = sqlx::query_as(
-        "SELECT id, account_id, season_id FROM card_moments
-         WHERE account_id = ? AND svg_ready = 1 AND granted = 0 ORDER BY id LIMIT 1",
+        "SELECT m.id, m.account_id, m.season_id FROM card_moments m
+         JOIN ladder_games g ON g.id = m.game_id JOIN ladder_sets s ON s.id = g.set_id
+         LEFT JOIN accounts o ON o.id = CASE m.side WHEN 0 THEN s.b ELSE s.a END
+         WHERE m.account_id = ? AND m.svg_ready = 1 AND m.granted = 0
+           AND (o.id IS NULL OR o.id = m.account_id OR o.card_in_packs = 1)
+         ORDER BY m.id LIMIT 1",
     )
     .bind(account)
     .fetch_optional(&mut *conn)
@@ -427,10 +467,18 @@ pub async fn grant(
     cards: &[Slot],
     now: i64,
 ) -> Result<bool, ApiError> {
+    let mut tx = begin_write(&state.db).await?;
+    // Other players' cards only with their leave ([`may_pack`]).
+    let mut kept = Vec::with_capacity(cards.len());
+    for c in cards {
+        if may_pack(&mut tx, account, c).await? {
+            kept.push(c.clone());
+        }
+    }
+    let cards = kept.as_slice();
     if cards.is_empty() {
         return Ok(false);
     }
-    let mut tx = begin_write(&state.db).await?;
     let have: Option<i64> =
         sqlx::query_scalar("SELECT id FROM pack_grants WHERE account_id = ? AND kind = ? AND source_id = ?")
             .bind(account)
@@ -735,7 +783,9 @@ pub async fn get(conn: &mut SqliteConnection, account: i64, id: i64) -> Result<O
 }
 
 /// Opens `account`'s pack `id`: marks it opened and adds its cards to the collection, the first
-/// time only. Returns the pack (`None`: no such pack of theirs).
+/// time only. Returns the pack (`None`: no such pack of theirs). A card whose player has since
+/// kept their cards out of others' packs ([`may_pack`]) is taken out of the pack as it opens (an
+/// own moment so taken waits, ungranted, as in [`moment_slot`]).
 pub async fn open(state: &AppState, account: i64, id: i64, now: i64) -> Result<Option<Pack>, ApiError> {
     let mut tx = begin_write(&state.db).await?;
     let done = sqlx::query("UPDATE pack_grants SET opened_at = ? WHERE id = ? AND account_id = ? AND opened_at IS NULL")
@@ -744,8 +794,21 @@ pub async fn open(state: &AppState, account: i64, id: i64, now: i64) -> Result<O
         .bind(account)
         .execute(&mut *tx)
         .await?;
-    let Some(pack) = get(&mut tx, account, id).await? else { return Ok(None) };
+    let Some(mut pack) = get(&mut tx, account, id).await? else { return Ok(None) };
     if done.rows_affected() == 1 {
+        let mut kept = Vec::with_capacity(pack.cards.len());
+        for c in std::mem::take(&mut pack.cards) {
+            if may_pack(&mut tx, account, &c).await? {
+                kept.push(c);
+            } else if c.kind == CardKind::Moment && c.account == account {
+                if let Ok(moment) = c.card_ref.parse::<i64>() {
+                    sqlx::query("UPDATE card_moments SET granted = 0 WHERE id = ?").bind(moment).execute(&mut *tx).await?;
+                }
+            }
+        }
+        pack.cards = kept;
+        let json = serde_json::to_string(&pack.cards).map_err(ApiError::internal)?;
+        sqlx::query("UPDATE pack_grants SET contents_json = ? WHERE id = ?").bind(json).bind(id).execute(&mut *tx).await?;
         for c in &pack.cards {
             let rarity = serde_json::to_value(c.rarity).map_err(ApiError::internal)?;
             sqlx::query(

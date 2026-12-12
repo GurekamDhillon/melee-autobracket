@@ -24,6 +24,9 @@
 //! - `/demo/finish-set`: (matching first if needed) the set is played out with synthetic replays
 //!   through the ladder's broadcast ingest, both players' streams, so the set is counted, rated
 //!   and its recaps built; then the win% worker runs with a synthetic model.
+//! - `/demo/pick` (run with `DEMO_STAGE_RULE=1`): (matching first if needed) the ladder's stage
+//!   rule at game 3, the signed-in player to pick with their last win (FD) excluded; opens the
+//!   set page.
 
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
@@ -262,6 +265,22 @@ async fn active_set(state: &AppState, account: i64) -> Option<i64> {
     .expect("active set")
 }
 
+/// The queue as of `now`: every queued player's client and both players of each new pairing are
+/// seen (queue liveness and the ready check, queue.rs), so the demo pairs at any time it likes
+/// and a pairing becomes an active set at once.
+async fn ready(state: &AppState, now: i64) {
+    let rows: Vec<i64> = sqlx::query_scalar(
+        "SELECT account_id FROM ladder_queue UNION SELECT a FROM ladder_sets WHERE state = 'pending'
+         UNION SELECT b FROM ladder_sets WHERE state = 'pending'",
+    )
+    .fetch_all(&state.db)
+    .await
+    .expect("queued players");
+    for account in rows {
+        ladder::queue::touch(state, account, now, false).await.expect("touch");
+    }
+}
+
 /// `account`'s active set, pairing it first with another test account when `account` is in the
 /// queue: that account joins the queue (the queue's own join) and the queue's pairing runs.
 async fn match_for(state: &AppState, account: i64) -> Result<i64, &'static str> {
@@ -290,7 +309,9 @@ async fn match_for(state: &AppState, account: i64) -> Result<i64, &'static str> 
     // The pairing (the ladder's tick may already have done it), then once more as if the two
     // had waited long enough for the rating window to cover any gap.
     for at in [now, now + 3600] {
+        ready(state, at).await;
         ladder::queue::pair(state, at).await.expect("pairing");
+        ready(state, at).await;
         if let Some(set) = active_set(state, account).await {
             return Ok(set);
         }
@@ -509,6 +530,61 @@ async fn finish_set(State(demo): State<Demo>, headers: HeaderMap) -> Response {
     if let Err(label) = play_out(&demo.state, set, me).await {
         return label_page(StatusCode::UNPROCESSABLE_ENTITY, label);
     }
+    Redirect::to(&format!("/ladder/sets/{set}")).into_response()
+}
+
+/// `/demo/pick`: (matching first if needed) the ladder's stage rule at game 3: the signed-in
+/// player won game 1 on FD and lost game 2 on PS, so they pick game 3's stage with FD excluded
+/// (ladder/procedure.rs `random_then_loser_picks`). Opens the set page.
+async fn loser_pick(State(demo): State<Demo>, headers: HeaderMap) -> Response {
+    let Some(me) = who(&headers) else { return Redirect::to("/demo").into_response() };
+    let _busy = demo.busy.lock().await;
+    let state = &demo.state;
+    let set = match match_for(state, me).await {
+        Ok(set) => set,
+        Err(label) => return label_page(StatusCode::CONFLICT, label),
+    };
+    let cfg = state.cfg.ladder.clone().expect("ladder on");
+    let now = now_unix();
+    let mut tx = autobracket_server::db::begin_write(&state.db).await.expect("write");
+    ladder::procedure::start_new(&mut tx, &cfg, now).await.expect("start");
+    let (a,): (i64,) = sqlx::query_as("SELECT a FROM ladder_sets WHERE id = ?")
+        .bind(set)
+        .fetch_one(&mut *tx)
+        .await
+        .expect("set");
+    let mine = i64::from(a != me);
+    let have: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ladder_games WHERE set_id = ?")
+        .bind(set)
+        .fetch_one(&mut *tx)
+        .await
+        .expect("games");
+    if have == 0 {
+        for (n, stage, winner) in [(1i64, 32i64, mine), (2, 3, 1 - mine)] {
+            sqlx::query(
+                "INSERT INTO ladder_games (set_id, game_key, game_no, state, first_seen_at, stage, char_a, char_b,
+                     winner_side, last_frame, client, replay_sha256)
+                 VALUES (?, ?, ?, 'counted', ?, ?, 20, 2, ?, 4000, 'demo', '')",
+            )
+            .bind(set)
+            .bind(format!("demo-pick-{set}-{n}"))
+            .bind(n)
+            .bind(now - 600 + n * 200)
+            .bind(stage)
+            .bind(winner)
+            .execute(&mut *tx)
+            .await
+            .expect("game");
+        }
+        sqlx::query("UPDATE ladder_sets SET wins_a = 1, wins_b = 1, last_activity_at = ? WHERE id = ?")
+            .bind(now)
+            .bind(set)
+            .execute(&mut *tx)
+            .await
+            .expect("score");
+        ladder::procedure::advance(&mut tx, set, 2, now).await.expect("advance");
+    }
+    tx.commit().await.expect("commit");
     Redirect::to(&format!("/ladder/sets/{set}")).into_response()
 }
 
@@ -975,8 +1051,14 @@ async fn seed(state: &AppState) -> i64 {
             for id in [hi, lo] {
                 ladder::queue::join(state, id, now).await.expect("join").expect("joined");
             }
-            // Late enough that the rating window covers any gap between the two.
+            // Alive in the queue past the pairing below (queue liveness), which is late enough
+            // that the rating window covers any gap between the two (the background tick may pair
+            // them first); then both clients are seen, so the pairing starts (the ready check).
+            exec(state, &format!("UPDATE ladder_queue SET client_until = {} WHERE account_id IN ({hi}, {lo})", now + 100_000)).await;
             ladder::queue::pair(state, now + 3600).await.expect("pair");
+            for id in [hi, lo] {
+                ladder::queue::touch(state, id, now, false).await.expect("seen");
+            }
             let seed = active_set(state, hi).await.expect("seed set");
             play_out(state, seed, winner).await.expect("seed set played");
         }
@@ -1062,6 +1144,46 @@ async fn seed_admin(state: &AppState) {
         "INSERT INTO queue (event_id, set_id, game_id, reason, state, created_at, detail) VALUES (3, 1, NULL, 'no-show', 'open', {}, NULL)",
         now - 600
     )).await;
+
+    // Live sets: an active ladder set 1–0 in game 2, on the relay and pinned on the channel; an
+    // active one idle for a while with one side unseen; a pending pairing.
+    let season: i64 = sqlx::query_scalar("SELECT MAX(id) FROM ladder_seasons").fetch_one(&state.db).await.expect("season");
+    let live_set = |a: i64, b: i64, st: &str, ago: i64, alive: (i64, i64), wins: (i64, i64)| {
+        let db = state.db.clone();
+        let st = st.to_owned();
+        async move {
+            sqlx::query_scalar::<_, i64>(
+                "INSERT INTO ladder_sets (season_id, a, b, code_a, code_b, best_of, state, wins_a, wins_b, created_at,
+                     last_activity_at, ready_by, seen_a, seen_b, alive_a, alive_b)
+                 VALUES (?1, ?2, ?3, (SELECT code FROM ladder_links WHERE account_id = ?2),
+                         (SELECT code FROM ladder_links WHERE account_id = ?3), 3, ?4, ?5, ?6, ?7, ?7,
+                         CASE WHEN ?4 = 'pending' THEN ?7 + 180 END, 1, 0, ?8, ?9) RETURNING id",
+            )
+            .bind(season)
+            .bind(a)
+            .bind(b)
+            .bind(&st)
+            .bind(wins.0)
+            .bind(wins.1)
+            .bind(now - ago)
+            .bind(alive.0)
+            .bind(alive.1)
+            .fetch_one(&db)
+            .await
+            .expect("live set")
+        }
+    };
+    let on = live_set(4, 5, "active", 420, (now - 3, now - 2), (1, 0)).await;
+    exec(state, &format!(
+        "INSERT INTO ladder_games (set_id, game_key, game_no, state, first_seen_at, stage, char_a, char_b, winner_side,
+             stocks_a, stocks_b, last_frame, client, replay_sha256, uploaded_a, uploaded_b, end_kind)
+         VALUES ({on}, 'live-1', 1, 'counted', {}, 31, 2, 20, 0, 2, 0, 9000, 'gd-rust', '', 1, 0, 'game')",
+        now - 200
+    )).await;
+    state.live.set(ladder::relay::LADDER_EVENT, on).connect(2, now);
+    state.channel.pin(Some((ladder::relay::LADDER_EVENT, on)));
+    let _idle = live_set(9, 10, "active", 900, (now - 840, now - 20), (0, 0)).await;
+    let _pending = live_set(11, 12, "pending", 30, (0, 0), (0, 0)).await;
 }
 
 /// One card pack of each kind for every test account, to open on `/packs`: the grant jobs'
@@ -1144,11 +1266,23 @@ async fn main() {
                 // Nobody is timed out of a set while clicking around.
                 no_show_secs: 7 * 86_400,
                 idle_secs: 7 * 86_400,
+                abandoned_set_secs: 0,
+                left_set_secs: 0,
                 // The seeded players are established after a few sets, so the board orders
                 // them by rating.
                 provisional_sets: 3,
+                // The ladder's stage rule (`/demo/pick`), with `DEMO_STAGE_RULE=1` only: the
+                // synthetic set of `/demo/finish-set` is not played on the drawn stages. A
+                // made-up key for this demo.
+                procedure_secret: std::env::var_os("DEMO_STAGE_RULE").map(|_| {
+                    ladder::config::ProcedureSecret("flow-demo-procedure-key-not-a-secret-0123".into())
+                }),
                 ..LadderConfig::default()
             });
+            // A channel key, so the organiser page's Live sets shows the stream actions.
+            let key = std::env::temp_dir().join(format!("flow-demo-channel-{port}"));
+            std::fs::write(&key, "flowdemoc0ffee00flowdemoc0ffee00flowdemo").expect("channel key file");
+            cfg.stream.channel_overlay_key_file = Some(key);
             cfg.art = std::env::var_os("ART_DIR")
                 .map(|dir| autobracket_server::art::ArtConfig { dir: dir.into() });
         },
@@ -1168,6 +1302,7 @@ async fn main() {
                 .route("/demo/reset", get(|| async { Redirect::to("/demo") }).post(reset))
                 .route("/demo/match", get(opponent_joins).post(opponent_joins))
                 .route("/demo/finish-set", get(finish_set).post(finish_set))
+                .route("/demo/pick", get(loser_pick).post(loser_pick))
                 .with_state(demo.clone());
             routes.merge(router).layer(middleware::from_fn_with_state(demo, sign_in_layer))
         },

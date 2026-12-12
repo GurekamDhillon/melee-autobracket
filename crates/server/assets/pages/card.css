@@ -6,6 +6,12 @@
 .cv-card.cv-3d { cursor: grab; }
 .cv-card canvas { position: absolute; inset: 0; }
 .cv-img { display: block; height: 86%; width: auto; max-width: 92%; aspect-ratio: 400 / 560; object-fit: contain; border-radius: 12px; box-shadow: 0 18px 40px rgba(0, 0, 0, 0.55); }
+/* no face (no art pack, or it did not load): the card's label in a card-shaped box, its rarity's edge */
+.cv-noface { display: grid; place-items: center; padding: 24px; text-align: center; background: #12161b; border: 7px solid #9aa3ad; box-sizing: border-box; }
+.cv-noface b { font: 700 clamp(20px, 3vw, 34px)/1.05 var(--f-display); text-transform: uppercase; overflow-wrap: break-word; max-width: 100%; }
+.cv-noface.pk-r-rare { border-color: #4ea3ff; }
+.cv-noface.pk-r-ultra { border-color: #e0b65a; }
+.cv-noface.pk-r-secret { border-color: #ff5a36; }
 .cv-side { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
 .cv-facts { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 16px; margin: 0; padding: 18px 20px; background: var(--color-surface-raised); border: 1px solid var(--color-rule); border-radius: 14px; }
 .cv-fact { min-width: 0; }

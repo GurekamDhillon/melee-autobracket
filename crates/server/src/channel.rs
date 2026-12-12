@@ -16,12 +16,17 @@ use crate::config::Config;
 /// The shortest accepted channel key.
 pub const MIN_KEY_CHARS: usize = 32;
 
+/// How long `director.json`'s `game_live` stays true after the on-air game ended.
+pub const GAME_DEBOUNCE: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// A relay set: `(event, set)`.
 pub type SetKey = (i64, i64);
 
 pub struct Channel {
     key: Option<String>,
     air: Mutex<Air>,
+    /// The on-air set whose game was last seen live on the relay, and when ([`Channel::game_live`]).
+    game_seen: Mutex<Option<(SetKey, std::time::Instant)>>,
     /// Seconds the stream stays up after the last on-air set left (`[stream] channel_idle_secs`).
     idle_secs: u64,
 }
@@ -55,7 +60,7 @@ pub fn is_key(key: &str) -> bool {
 impl Channel {
     /// A channel with `key` (none: every channel route is 404).
     pub fn new(key: Option<String>) -> Channel {
-        Channel { key, air: Mutex::default(), idle_secs: 1200 }
+        Channel { key, air: Mutex::default(), game_seen: Mutex::default(), idle_secs: 1200 }
     }
 
     /// The channel of `cfg`: reads `[stream] channel_overlay_key_file` now. A configured file
@@ -104,6 +109,27 @@ impl Channel {
         let air = self.lock();
         let live = air.on_air || air.idle_since.is_some_and(|t| now.saturating_sub(t) < self.idle_secs as i64);
         (live, air.idle_since, self.idle_secs)
+    }
+
+    /// Whether a channel key is configured (the channel overlays exist).
+    pub fn has_key(&self) -> bool {
+        self.key.is_some()
+    }
+
+    /// `director.json`'s `game_live` for on-air set `on` whose current game is `playing` on the
+    /// relay now (started, not ended): true while it plays and for [`GAME_DEBOUNCE`] after it
+    /// ended (the stream box does not cut away on the last hit); false with no set on air.
+    pub fn game_live(&self, on: Option<SetKey>, playing: bool) -> bool {
+        let mut seen = self.game_seen.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(set) = on else {
+            *seen = None;
+            return false;
+        };
+        if playing {
+            *seen = Some((set, std::time::Instant::now()));
+            return true;
+        }
+        seen.is_some_and(|(s, at)| s == set && at.elapsed() < GAME_DEBOUNCE)
     }
 
     /// Whether `given` is the channel key (compared in constant time).

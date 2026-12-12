@@ -84,6 +84,49 @@
     return li;
   }
 
+  // A wrapper's name at its kind's size when it fits; else smaller, so its longest word fits the
+  // wrapper's width (never broken inside a word) and its lines fit between the kind and the foot
+  // (never cut off by the wrapper's edge). Measured in the loaded fonts, again on a resize.
+  let measure = null;
+  function fitNames() {
+    measure = measure || document.createElement("canvas").getContext("2d");
+    for (const n of document.querySelectorAll(".pk-w-name")) {
+      n.style.fontSize = "";
+      const a = n.parentElement;
+      const cs = getComputedStyle(n);
+      const base = parseFloat(cs.fontSize);
+      const width = n.clientWidth;
+      if (!width || !base) continue;
+      measure.font = cs.fontStyle + " " + cs.fontWeight + " " + base + "px " + cs.fontFamily;
+      const words = n.textContent.toUpperCase().split(/\s+/).filter(Boolean);
+      const widest = Math.max(0, ...words.map((w) => measure.measureText(w).width));
+      let size = widest > width ? Math.max(12, Math.floor((base * width) / widest)) : base;
+      const ac = getComputedStyle(a);
+      const gap = parseFloat(ac.rowGap) || 0;
+      const room = a.clientHeight - parseFloat(ac.paddingTop) - parseFloat(ac.paddingBottom) -
+        a.firstElementChild.offsetHeight - a.lastElementChild.offsetHeight - 2 * gap;
+      if (size !== base) n.style.fontSize = size + "px";
+      while (size > 12 && room > 0 && n.offsetHeight > room) {
+        size -= 2;
+        n.style.fontSize = size + "px";
+      }
+    }
+  }
+  let fitting = null;
+  function fitNamesSoon() {
+    if (fitting) return;
+    fitting = requestAnimationFrame(() => { fitting = null; fitNames(); });
+  }
+
+  // Fits the names now, once the fonts are in, and on every resize of the list.
+  let watching = false;
+  function watchNames() {
+    fitNames();
+    (document.fonts ? document.fonts.ready : Promise.resolve()).then(fitNamesSoon);
+    if (!watching) new ResizeObserver(fitNamesSoon).observe($("pk-list"));
+    watching = true;
+  }
+
   async function showList() {
     let data;
     try {
@@ -96,6 +139,7 @@
     $("pk-stats").replaceChildren(stat("Packs", String(packs.length)));
     if (packs.length) {
       $("pk-list").replaceChildren(...packs.map(wrapper));
+      watchNames();
     } else {
       // None to open: a way to the cards they have (the binder opens on its own collection).
       const a = el("a", "btn btn-accent", "No packs to open ▸ Your cards");
@@ -154,6 +198,55 @@
     }
   }
 
+  // A card whose face does not load (no art pack on the server, a face it cannot draw): a plain
+  // stand-in drawn here with the card's own label and its rarity's colour, so the reveal never
+  // shows the opener's unrelated procedural cards. Labels only.
+  const RARITY_EDGE = { common: "#9aa3ad", rare: "#4ea3ff", ultra: "#e0b65a", secret: "#ff5a36" };
+  function standIn(c, label) {
+    const cv = document.createElement("canvas");
+    cv.width = 400;
+    cv.height = 560;
+    const g = cv.getContext("2d");
+    g.fillStyle = "#12161b";
+    g.fillRect(0, 0, 400, 560);
+    g.lineWidth = 14;
+    g.strokeStyle = RARITY_EDGE[c.rarity] || RARITY_EDGE.common;
+    g.strokeRect(7, 7, 386, 546);
+    g.fillStyle = "#e9edf5";
+    g.textAlign = "center";
+    g.textBaseline = "middle";
+    const family = getComputedStyle(document.body).getPropertyValue("--f-display") || "sans-serif";
+    // the label's words, at most 40 px, on as few lines as fit 340 px
+    let size = 40;
+    let lines = [];
+    const words = label.toUpperCase().split(/\s+/).filter(Boolean);
+    for (; size >= 14; size -= 2) {
+      g.font = "700 " + size + "px " + family;
+      lines = [];
+      let line = "";
+      for (const w of words) {
+        const next = line ? line + " " + w : w;
+        if (line && g.measureText(next).width > 340) { lines.push(line); line = w; } else line = next;
+      }
+      if (line) lines.push(line);
+      if (lines.every((l) => g.measureText(l).width <= 340) && lines.length * size * 1.1 <= 420) break;
+    }
+    lines.forEach((l, i) => g.fillText(l, 200, 280 + (i - (lines.length - 1) / 2) * size * 1.1));
+    return cv;
+  }
+  async function faceOf(c) {
+    const label = c.kind && c.kind !== "player" && c.title ? c.name + " · " + c.title : c.name;
+    if (c.face) {
+      try {
+        const img = new Image();
+        img.src = c.face;
+        await img.decode();
+        return img;
+      } catch (e) { /* the stand-in below */ }
+    }
+    return standIn(c, String(label || ""));
+  }
+
   async function openOne(id) {
     let pack;
     try {
@@ -176,7 +269,8 @@
     setNotice("status", "");
     try {
       const [mod, styles] = await Promise.all([import("/pack/b/open-pack.js"), import("/pack/shared/styles.js")]);
-      const cards = pack.cards.map((c) => ({ face: c.face, rarity: c.rarity, foil: c.foil }));
+      const faces = await Promise.all(pack.cards.map(faceOf));
+      const cards = pack.cards.map((c, i) => ({ face: faces[i], rarity: c.rarity, foil: c.foil }));
       handle = await mod.openPack($("pk-stage"), cards, {
         seed: pack.id >>> 0, packStyle: styleFor(styles.STYLES, pack), keys: false,
         onDone: () => finish(pack),

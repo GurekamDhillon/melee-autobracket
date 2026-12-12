@@ -144,6 +144,8 @@ pub const LABELS: &[&str] = &[
     // the footer's legal links (owner OK 2026-12-08)
     "Privacy",
     "Terms",
+    // admin live sets (Dec 11)
+    "Put on stream",
     // names
     "Mr. Game & Watch",
     "Fountain of Dreams",
@@ -156,7 +158,10 @@ pub const LABELS: &[&str] = &[
 
 /// Placeholder strings awaiting the owner's OK: (string, where it appears). Accepted like
 /// [`LABELS`] until then.
-pub const PENDING: &[(&str, &str)] = &[];
+pub const PENDING: &[(&str, &str)] = &[
+    // DRAFT label: the account page's packs setting (coordinator, Dec 11; owner's OK pending)
+    ("Cards in others' packs", "account page: the card_in_packs switch"),
+];
 
 /// The words of `s`: whitespace-separated tokens that start with a letter and hold only
 /// letters, an apostrophe or an inner hyphen (`Sign-ups`), once quotes and brackets around them

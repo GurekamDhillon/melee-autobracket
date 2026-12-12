@@ -235,11 +235,14 @@ async fn onair_follows_the_newest_ladder_set_and_a_pin_ends_with_its_set() {
 
     // Nothing on the relay: nothing on air.
     let v = onair(&app).await;
-    assert_eq!(v, json!({"mode": "auto", "set": null, "recap": null}));
+    assert_eq!(v, json!({"mode": "auto", "set": null, "recap": null, "between": null}));
 
     // Two ladder sets live: the one created last is on air.
     let s1 = set(db, a, b, 5, (1, 0)).await;
     game(db, s1, 1, 0).await;
+    // The ladder's tick may have re-totalled the score between the two inserts; with the counted
+    // game in, it agrees with 1-0 from now on.
+    sqlx::query("UPDATE ladder_sets SET wins_a = 1, wins_b = 0 WHERE id = ?").bind(s1).execute(db).await.unwrap();
     let s2 = set(db, c, b, 10, (0, 0)).await;
     go_live(&app, 0, s1, 2);
     go_live(&app, 0, s2, 1);
@@ -411,7 +414,7 @@ async fn director_goes_live_with_a_set_and_idles_out() {
 
     // Start-up: nothing on air, never was: not live.
     let (v, _) = director(&app).await;
-    assert_eq!(v, json!({"live": false, "set": null, "title": null, "idle_since": null, "idle_secs": 2}));
+    assert_eq!(v, json!({"live": false, "game_live": false, "set": null, "title": null, "idle_since": null, "idle_secs": 2}));
 
     // A ladder set goes live: live, titled, no idle.
     let s = set(db, a, b, 5, (0, 0)).await;
@@ -421,7 +424,8 @@ async fn director_goes_live_with_a_set_and_idles_out() {
     assert_eq!(v["set"], json!({"event": 0, "set": s}));
     assert_eq!(v["title"], "melee.rs ladder: Player One vs Player Two");
     assert!(v["idle_since"].is_null());
-    assert_eq!(v.as_object().unwrap().len(), 5);
+    assert_eq!(v["game_live"], true);
+    assert_eq!(v.as_object().unwrap().len(), 6);
     // Never a connect code, an account id key, a share id.
     for secret in ["TEST#00", "share", "code", "account"] {
         assert!(!text.contains(secret), "{secret} in {text}");

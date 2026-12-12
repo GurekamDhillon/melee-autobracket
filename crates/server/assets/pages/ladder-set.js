@@ -199,9 +199,10 @@
     if (s.upload) uploads(s.id);
     creditIfArt($("main"));
     $("main").removeAttribute("aria-busy");
-    // A bracket set the viewer plays: its procedure panel (ladder-procedure.js), with the
-    // opponent's code from the queue status.
-    if (mine && s.event && !done) {
+    // A set the viewer plays: its procedure panel (ladder-procedure.js; a bracket set's
+    // procedure, or a ladder set's stage pick), with the opponent's code from the queue status.
+    // A set without one answers 404 and the panel stays hidden.
+    if (mine && !done) {
       getJson("/ladder/api/queue")
         .catch(() => null)
         .then((q) => SetProcedure.mount(s.id, them.name, q && q.set_id === s.id ? q.opponent_code : null));

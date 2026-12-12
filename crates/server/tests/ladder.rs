@@ -978,6 +978,8 @@ async fn pairing_waits_for_the_window_to_cover_the_gap() {
             window_base: 100.0,
             window_per_sec: 10.0,
             window_max: 1000.0,
+            // The rating window alone (not the only-two-waiters rule).
+            solo_pair_secs: 0,
             ..base_ladder()
         })
     })

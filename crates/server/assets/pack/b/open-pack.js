@@ -21,7 +21,7 @@
 // options.debug: true shows the debug panel (D toggles it, L copies the last 5 s, [ ] rigidity,
 // P auto-peel, R replay). options.keys: false leaves the keyboard alone (embedding).
 import * as defaultGlue from './pkg/pack_bridge.js';
-import { packArt, cardAtlas } from '../shared/art.js';
+import { packArt, cardAtlas, packFontsReady } from '../shared/art.js';
 import { resolveStyle } from '../shared/styles.js';
 import { runLoop } from '../shared/page.js';
 import { createRenderer } from './renderer.js';
@@ -89,6 +89,7 @@ export async function openPack(container, cards = [], options = {}) {
   const [{ glue, wasm }, faces] = await Promise.all([
     loadWasm(opts.wasmUrl),
     Promise.all(deck.map(async (c, i) => ({ face: await loadDrawable(c.face, `card ${i} face`), mask: await loadDrawable(c.foilMask, `card ${i} foil mask`) }))),
+    packFontsReady(),   // the wrapper's words are measured and drawn once, in the loaded fonts
   ]);
   let bridge, canvas, r, ro, stop, input, debug, onKey;
   try {

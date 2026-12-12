@@ -130,6 +130,21 @@ impl Followers {
     pub fn following(&self, set: i64) -> bool {
         self.lock().contains_key(&set)
     }
+    /// The account whose own client pushes `set`'s game now, if one does.
+    pub fn pusher(&self, set: i64) -> Option<i64> {
+        match self.lock().get(&set) {
+            Some(Feeder::Push { account, .. }) => Some(*account),
+            _ => None,
+        }
+    }
+    /// Who feeds `set` now: `"viewer"` (a broadcast tailed by the ladder viewer), `"push"` (a
+    /// player's own client) or `None`.
+    pub fn feeder(&self, set: i64) -> Option<&'static str> {
+        self.lock().get(&set).map(|f| match f {
+            Feeder::Viewer => "viewer",
+            Feeder::Push { .. } => "push",
+        })
+    }
 }
 
 pub fn router() -> Router<AppState> {
