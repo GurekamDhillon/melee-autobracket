@@ -579,7 +579,7 @@ provisional_sets = 10
 period_days = 7.0
 members_only = true                      # needs [identity] and [ladder.discord]
 webhook_url_file = "/etc/autobracket/ladder-webhook-url"
-clip_max_bytes = 25165824                # largest moment clip a worker may upload: 1 MiB to 64 MiB (default 24 MiB)
+clip_max_bytes = 50331648                # largest clip a worker may upload: 1 MiB to 64 MiB (default 48 MiB; a 1080p highlight is about 35 MB)
 
 [ladder.viewer]
 source = "slippi-viewer"                 # default; "launcher" = Spectate Remote Control
@@ -907,6 +907,13 @@ accepted on worker routes, and a worker key is never accepted on organiser route
   `POST /v1/clips/heartbeat` every 30 s (`HEARTBEAT_SECS`) with the jobs it is rendering; it gets
   back `held` (renewed) and `lost` (a lease that ran out or that another worker took: never
   revived), and stops the lost renders. A silent or crashed worker loses its jobs after 120 s.
+- **Jobs by id.** Workers with the `highlight` cap use the routes under `/v1/clips/jobs/{job}`
+  (replay, upload, poster, fail), and get highlight jobs as well as card jobs, by priority:
+  player clips, then automatic highlights, then cards. A worker without that cap gets card jobs
+  only, in the old shape, and uses the routes by moment below; those stay as aliases until every
+  machine's worker is updated. Heartbeats take `jobs` (moments) and `job_ids`. A poster frame
+  (`PUT /v1/clips/jobs/{job}/poster`, JPEG, at most 512 KiB) is stored beside the clip as
+  `<job>-<sha12>.jpg`. `docs/api.md` section 9 has the details.
 - **Replay.** `GET /v1/clips/{moment}/replay`: the `.slp`, only to the lease holder (else 404).
 - **Upload** (`PUT /v1/clips/{moment}`, the mp4, header `X-Clip-Sha256`). Idempotent: when the
   job is already `ready`, any upload (from anyone with a live worker key, even one whose lease

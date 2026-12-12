@@ -123,8 +123,8 @@ pub struct LadderConfig {
     /// replay accepted.
     #[serde(default = "default_upload_max_bytes")]
     pub upload_max_bytes: usize,
-    /// The largest moment clip a clip worker may upload (`PUT /v1/clips/{moment}`, clips.rs):
-    /// 1 MiB to 64 MiB.
+    /// The largest clip a clip worker may upload (`PUT /v1/clips/jobs/{job}`, `PUT /v1/clips/{moment}`,
+    /// clips.rs): 1 MiB to 64 MiB, default 48 MiB (a 1080p highlight is about 35 MB).
     #[serde(default = "default_clip_max_bytes")]
     pub clip_max_bytes: usize,
     /// How far (seconds) an upload's signed time may be from ours, either way.
@@ -251,7 +251,7 @@ fn default_upload_max_bytes() -> usize {
     16 << 20
 }
 fn default_clip_max_bytes() -> usize {
-    24 << 20
+    48 << 20
 }
 fn default_upload_skew() -> i64 {
     300

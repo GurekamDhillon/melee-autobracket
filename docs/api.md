@@ -1564,7 +1564,11 @@ alone is 401). Refusals with a `code` answer `{"error", "code"}`.
 | `GET /cards/api/view/{kind}/{account}/{season}`, `GET /cards/api/view/{kind}/{account}/{season}/{card_ref}` | public (signed in: `owned`) | none | 200 the card (below) | 404 not canonical, no such card, anonymised player |
 | `GET /cards/clip/{moment}.mp4` | public, recap rule | none; `Range` (one range), `If-Range` | 200 or 206 `video/mp4` | 404 not `ready`, hidden, unknown, malformed; 416 range past the end |
 | `POST /v1/clips/claim` | clip worker | `{engine, slots, caps}` | 200 `{jobs: [...]}` | 400 `bad_request` |
-| `POST /v1/clips/heartbeat` | clip worker | `{jobs: [moment...], engine, slots, caps}` | 200 `{held, lost}` | 400 `bad_request` (also more than 32 jobs) |
+| `POST /v1/clips/heartbeat` | clip worker | `{jobs: [moment...], job_ids: [job...], engine, slots, caps}` (both lists optional) | 200 `{held, lost}`, and `{held_jobs, lost_jobs}` when `job_ids` was sent | 400 `bad_request` (also more than 32 ids in all) |
+| `GET /v1/clips/jobs/{job}/replay` | clip worker, lease holder | none | 200 the `.slp` bytes, `application/octet-stream` | 404 no live lease, replay missing, not a job id |
+| `PUT /v1/clips/jobs/{job}` | clip worker, lease holder | the mp4; header `X-Clip-Sha256` | 200 `{job, state: "ready", duplicate}` | 409 `lease`, 413 `too_large`, 400 `not_mp4`, 400 `sha` (in that order) |
+| `PUT /v1/clips/jobs/{job}/poster` | clip worker, lease holder or the worker that rendered a `ready` job | a JPEG; header `X-Clip-Sha256` | 200 `{job, poster}` | 409 `lease`, 413 `too_large` (over 512 KiB), 400 `not_jpeg`, 400 `sha` (in that order) |
+| `POST /v1/clips/jobs/{job}/fail` | clip worker, lease holder | `{reason}`, as below | 200 `{job, state, reason, attempts}` | 400 `bad_request`, 409 `lease` |
 | `GET /v1/clips/{moment}/replay` | clip worker, lease holder | none | 200 the `.slp` bytes, `application/octet-stream` | 404 no live lease, replay missing |
 | `PUT /v1/clips/{moment}` | clip worker, lease holder | the mp4; header `X-Clip-Sha256` | 200 `{moment, state: "ready", duplicate}` | 409 `lease`, 413 `too_large`, 400 `not_mp4`, 400 `sha` (in that order) |
 | `POST /v1/clips/{moment}/fail` | clip worker, lease holder | `{reason}`: `not_exact`, `encoder`, `paused` or `error` | 200 `{moment, state, reason, attempts}` | 400 `bad_request`, 409 `lease` |
@@ -1621,22 +1625,36 @@ an `If-Range` that is not that tag gets the whole file. Always `Accept-Ranges: b
 `X-Content-Type-Options: nosniff`, `Cross-Origin-Resource-Policy: same-origin`, `Vary: Cookie`.
 `Cache-Control: public, max-age=300` while neither player opted out, else `private, no-store`.
 
+**Jobs by id.** The routes under `/v1/clips/jobs/{job}` work on any job by its `clip_jobs` id;
+the routes by moment (`/v1/clips/{moment}/...`) work on that moment's card job and answer as
+before. The routes by moment are aliases, kept until the worker on every machine uses job ids.
+
 **Claim.** `engine` 12–64 hex digits (lowercased), `slots` 0–8, `caps` at most 16 names of
-`a-z 0-9 _ -` (repeats dropped). Each job:
+`a-z 0-9 _ -` (repeats dropped). A worker whose `caps` hold `gpu`, `nvenc` and `highlight` gets
+card and highlight jobs, each
+`{job, job_kind: "card"|"highlight", moment (a card's moment, else null), game_id, port, from, to, kind: "moment", replay: "/v1/clips/jobs/{job}/replay", lease_secs: 120, heartbeat_secs: 30}`.
+Any other worker gets card jobs only, in the shape it knows:
 `{moment, game_id, port, from, to, kind: "moment", replay: "/v1/clips/{moment}/replay", lease_secs: 120, heartbeat_secs: 30}`.
 At most `slots` minus the key's live leases are handed out, none without both `gpu` and `nvenc`
 in `caps`. Eligible: `queued` with a window; `rendering` whose lease ran out (taking it over
 counts an attempt; at 3 the job becomes `none`/`failed` and is skipped); `none`/`not_exact` with
-a window and never failed `not_exact` by this `engine`. Order: newest season first, then moment
-id. A claim (and a heartbeat) stores `engine`, `slots`, `caps` and the time on the key.
+a window and never failed `not_exact` by this `engine`. Order: `prio` (0 a player's clip, 1 an
+automatic highlight, 2 a card), then the newest season first, then cards by moment id and
+highlights newest first. A claim (and a heartbeat) stores `engine`, `slots`, `caps` and the time on the key.
 
 **Heartbeat.** Every 30 s; a lease lasts 120 s from the claim or the last heartbeat. Each listed
-job the key still holds live is renewed (`held`); every other listed id is `lost` and is never
-revived.
+job the key still holds live is renewed (`held`, or `held_jobs` for `job_ids`); every other
+listed id is `lost` (`lost_jobs`) and is never revived. `jobs` lists card jobs by moment,
+`job_ids` any job by id.
+
+**Poster.** A JPEG frame of the clip (SOI at the start), at most 512 KiB, stored as
+`<replay_dir>/ladder-clips/<job>-<sha[..12]>.jpg` and named in the job's `poster`; it may come
+while the lease is held or after the job is `ready` (from the worker that rendered it). Any older
+poster of the job is deleted.
 
 **Upload.** A job already `ready` drops any upload: 200 `duplicate: true`, nothing written or
 changed. Otherwise the checks run in the order of the table; the size limit is the server's
-`[ladder] clip_max_bytes` (default 24 MiB, 1 to 64 MiB; the route reads at most 64 MiB: a body
+`[ladder] clip_max_bytes` (default 48 MiB, since a 1080p highlight is about 35 MB; 1 to 64 MiB; the route reads at most 64 MiB: a body
 over 64 MiB is refused with 413 by the body limit before any check). The mp4
 check is an `ftyp` box at offset 4 that fits the body. A good upload becomes `ready`
 (`duplicate: false`), is stored as `<replay_dir>/ladder-clips/<job>-<sha[..12]>.mp4`, and any
@@ -1649,8 +1667,9 @@ kept `id = moment id`, so their files kept their names.
 `none`/`failed` at 3.
 
 **Workers.** `{workers: [{id, name, caps, slots, engine, last_heartbeat_at, online, jobs,
-jobs_per_min, done_total, revoked}]}`, every key by id: `name` is the key's label, `online` a
-heartbeat within 60 s, `jobs` the moments it holds a live lease on, `jobs_per_min` its `ready`
+job_ids, jobs_per_min, done_total, revoked}]}`, every key by id: `name` is the key's label, `online` a
+heartbeat within 60 s, `jobs` the moments of the card jobs it holds a live lease on, `job_ids`
+every job it holds a live lease on, `jobs_per_min` its `ready`
 jobs updated in the last 600 s over 10.
 
 **The leaderboard** (`GET /ladder/api/leaderboard`, `docs/ladder.md` "Routes") also carries

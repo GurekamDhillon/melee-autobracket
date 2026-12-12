@@ -475,6 +475,14 @@ pub const HEARTBEAT_SECS: i64 = 30;
 pub const MAX_ATTEMPTS: i64 = 3;
 /// What a worker must advertise (`caps`) to be given a moment job: GPU rendering and NVENC.
 pub const MOMENT_NEEDS: [&str; 2] = ["gpu", "nvenc"];
+/// What a worker must advertise to be given a highlight job: [`MOMENT_NEEDS`] and `highlight`
+/// (it knows the job routes, 1080p renders and posters). A worker without it is given card jobs
+/// only, in the shape it knows (by moment).
+pub const HIGHLIGHT_NEEDS: [&str; 3] = ["gpu", "nvenc", "highlight"];
+/// Largest poster frame a worker may upload, in bytes.
+pub const POSTER_MAX_BYTES: usize = 512 << 10;
+/// Largest body the poster route reads; [`POSTER_MAX_BYTES`] is checked inside.
+const POSTER_BODY_CAP: usize = POSTER_MAX_BYTES + (64 << 10);
 /// Most render slots a worker may advertise.
 pub const MAX_SLOTS: i64 = 8;
 /// Largest body the upload route reads; the configured `clip_max_bytes` is checked inside.
@@ -550,6 +558,11 @@ fn moment_of(path: Result<Path<i64>, PathRejection>) -> Result<i64, ApiError> {
     path.map(|Path(m)| m).map_err(|_| no_job())
 }
 
+/// A job id from the path (the job routes); anything else is no such job (404).
+fn job_of(path: Result<Path<i64>, PathRejection>) -> Result<i64, ApiError> {
+    path.map(|Path(j)| j).map_err(|_| no_job())
+}
+
 fn no_job() -> ApiError {
     ApiError::new(StatusCode::NOT_FOUND, "no such clip job")
 }
@@ -589,13 +602,18 @@ async fn holds(conn: &mut SqliteConnection, key: i64, job: i64, now: i64) -> Res
     Ok(held.is_some())
 }
 
-/// `POST /v1/clips/claim {"engine", "slots", "caps"}` (clip worker) →
-/// `{"jobs": [{"moment", "game_id", "port", "from", "to", "kind", "replay", "lease_secs",
-/// "heartbeat_secs"}]}`. The advert is stored first (a claim is a heartbeat, `slots: 0` too).
+/// `POST /v1/clips/claim {"engine", "slots", "caps"}` (clip worker) → `{"jobs": [...]}`. A worker
+/// with every one of [`HIGHLIGHT_NEEDS`] gets card and highlight jobs as `{"job", "job_kind",
+/// "moment" (a card's moment, else null), "game_id", "port", "from", "to", "kind", "replay"
+/// (`/v1/clips/jobs/{job}/replay`), "lease_secs", "heartbeat_secs"}`; any other worker gets card
+/// jobs only, as `{"moment", "game_id", "port", "from", "to", "kind", "replay"
+/// (`/v1/clips/{moment}/replay`), "lease_secs", "heartbeat_secs"}`. The advert is stored first (a
+/// claim is a heartbeat, `slots: 0` too).
 /// Hands out at most `slots` minus the leases this key holds, none to a worker lacking any of
 /// [`MOMENT_NEEDS`]. A job is one that is `queued` with its window, `rendering` with a lease
 /// older than [`LEASE_SECS`], or `none`/`not_exact` with its window and never found not exact on
-/// this engine (`clip_job_engines`); the newest season first, then by moment.
+/// this engine (`clip_job_engines`). Order: `prio` (player clips, then automatic highlights, then
+/// cards), the newest season first, then cards by moment and highlights newest first.
 /// Each is taken in the one write transaction with an `UPDATE` conditional on the state and claim
 /// it was seen with. Taking over a lease that ran out counts an attempt; at [`MAX_ATTEMPTS`] the
 /// job becomes `none`/`failed` instead and the claim goes on to the next one.
@@ -609,6 +627,7 @@ pub async fn claim_route(
     let mut tx = begin_write(&state.db).await?;
     advertise(&mut tx, worker.key_id, &ad, now).await?;
     let able = MOMENT_NEEDS.iter().all(|n| ad.caps.iter().any(|c| c == n));
+    let new = HIGHLIGHT_NEEDS.iter().all(|n| ad.caps.iter().any(|c| c == n));
     let held: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM clip_jobs WHERE state = 'rendering' AND claimed_by = ? AND claimed_at >= ?",
     )
@@ -619,25 +638,28 @@ pub async fn claim_route(
     let mut jobs = Vec::new();
     let mut want = if able { (ad.slots - held).max(0) } else { 0 };
     while want > 0 {
-        type Seen = (i64, i64, String, Option<i64>, i64, i64, i64, i64, i64, Option<i64>, Option<i64>);
+        type Seen = (i64, String, i64, String, Option<i64>, i64, i64, i64, i64, i64, Option<i64>, Option<i64>);
         let seen: Option<Seen> = sqlx::query_as(
-            "SELECT j.id, j.ref_id, j.state, j.claimed_at, j.attempts, j.game_id, j.side, j.from_frame, j.to_frame,
-                 g.port_a, g.port_b
+            "SELECT j.id, j.job_kind, j.ref_id, j.state, j.claimed_at, j.attempts, j.game_id, j.side, j.from_frame,
+                 j.to_frame, g.port_a, g.port_b
              FROM clip_jobs j JOIN ladder_games g ON g.id = j.game_id
-             WHERE j.job_kind = 'card'
+             WHERE (j.job_kind = 'card' OR ?)
                AND ((j.state = 'queued' AND j.from_frame IS NOT NULL AND j.to_frame IS NOT NULL)
                 OR (j.state = 'rendering' AND j.claimed_at < ?)
                 OR (j.state = 'none' AND j.reason = 'not_exact'
                     AND NOT EXISTS (SELECT 1 FROM clip_job_engines e WHERE e.job_id = j.id AND e.engine = ?)
                     AND j.from_frame IS NOT NULL AND j.to_frame IS NOT NULL))
-             ORDER BY j.season_id DESC, j.ref_id
+             ORDER BY j.prio, j.season_id DESC, CASE j.job_kind WHEN 'card' THEN j.ref_id ELSE -j.id END
              LIMIT 1",
         )
+        .bind(new)
         .bind(now - LEASE_SECS)
         .bind(&ad.engine)
         .fetch_optional(&mut *tx)
         .await?;
-        let Some((job, moment, was, was_at, attempts, game, side, from, to, port_a, port_b)) = seen else { break };
+        let Some((job, kind, ref_id, was, was_at, attempts, game, side, from, to, port_a, port_b)) = seen else {
+            break;
+        };
         // A lease that ran out is an attempt that did not finish.
         let attempts = if was == "rendering" { attempts + 1 } else { attempts };
         if attempts >= MAX_ATTEMPTS {
@@ -680,37 +702,73 @@ pub async fn claim_route(
             break;
         }
         let port = if side == 0 { port_a } else { port_b };
-        jobs.push(json!({
-            "moment": moment,
-            "game_id": game,
-            "port": port,
-            "from": from,
-            "to": to,
-            "kind": KIND_MOMENT,
-            "replay": format!("/v1/clips/{moment}/replay"),
-            "lease_secs": LEASE_SECS,
-            "heartbeat_secs": HEARTBEAT_SECS,
-        }));
+        let card = kind == JobKind::Card.as_str();
+        jobs.push(if new {
+            json!({
+                "job": job,
+                "job_kind": kind,
+                "moment": if card { Some(ref_id) } else { None },
+                "game_id": game,
+                "port": port,
+                "from": from,
+                "to": to,
+                "kind": KIND_MOMENT,
+                "replay": format!("/v1/clips/jobs/{job}/replay"),
+                "lease_secs": LEASE_SECS,
+                "heartbeat_secs": HEARTBEAT_SECS,
+            })
+        } else {
+            json!({
+                "moment": ref_id,
+                "game_id": game,
+                "port": port,
+                "from": from,
+                "to": to,
+                "kind": KIND_MOMENT,
+                "replay": format!("/v1/clips/{ref_id}/replay"),
+                "lease_secs": LEASE_SECS,
+                "heartbeat_secs": HEARTBEAT_SECS,
+            })
+        });
         want -= 1;
     }
     tx.commit().await?;
     for j in &jobs {
-        tracing::info!(key_id = worker.key_id, moment = %j["moment"], "clip job claimed");
+        tracing::info!(key_id = worker.key_id, job = %j["job"], moment = %j["moment"], "clip job claimed");
     }
     Ok(Json(json!({ "jobs": jobs })))
 }
 
 #[derive(Deserialize)]
 struct HeartbeatReq {
+    /// Card jobs by moment (workers without the job routes).
+    #[serde(default)]
     jobs: Vec<i64>,
+    /// Any jobs by job id.
+    #[serde(default)]
+    job_ids: Option<Vec<i64>>,
     #[serde(flatten)]
     advert: Advert,
 }
 
-/// `POST /v1/clips/heartbeat {"jobs": [moment…], "engine", "slots", "caps"}` (clip worker) →
-/// `{"held": [...], "lost": [...]}`. Renews the lease (`claimed_at = now`) of each listed moment's
-/// card job this key still holds live; every other listed id is `lost` (a lease that ran out, or
-/// one another worker took, is never revived), and the worker stops those renders. Stores the advert.
+/// `ids` without repeats, in the order sent.
+fn unique(ids: Vec<i64>) -> Vec<i64> {
+    let mut out: Vec<i64> = Vec::with_capacity(ids.len());
+    for id in ids {
+        if !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    out
+}
+
+/// `POST /v1/clips/heartbeat {"jobs": [moment…], "job_ids": [job…], "engine", "slots", "caps"}`
+/// (clip worker; both lists optional, at most [`MAX_HEARTBEAT_JOBS`] ids in all) →
+/// `{"held": [...], "lost": [...]}` for `jobs` (each moment's card job), and, when `job_ids` was
+/// sent, `{"held_jobs": [...], "lost_jobs": [...]}` for it. Renews the lease (`claimed_at = now`)
+/// of each listed job this key still holds live; every other listed id is lost (a lease that ran
+/// out, or one another worker took, is never revived), and the worker stops those renders.
+/// Stores the advert.
 pub async fn heartbeat_route(
     State(state): State<AppState>,
     worker: ClipWorker,
@@ -718,15 +776,10 @@ pub async fn heartbeat_route(
 ) -> Result<Json<Value>, ApiError> {
     let req: HeartbeatReq = parse(&body)?;
     let ad = req.advert.check()?;
-    if req.jobs.len() > MAX_HEARTBEAT_JOBS {
+    if req.jobs.len() + req.job_ids.as_ref().map_or(0, Vec::len) > MAX_HEARTBEAT_JOBS {
         return Err(bad_request("jobs: at most 32"));
     }
-    let mut ids: Vec<i64> = Vec::with_capacity(req.jobs.len());
-    for id in req.jobs {
-        if !ids.contains(&id) {
-            ids.push(id);
-        }
-    }
+    let ids = unique(req.jobs);
     let now = now_unix();
     let mut tx = begin_write(&state.db).await?;
     advertise(&mut tx, worker.key_id, &ad, now).await?;
@@ -748,11 +801,39 @@ pub async fn heartbeat_route(
             lost.push(id);
         }
     }
-    tx.commit().await?;
-    if !lost.is_empty() {
-        tracing::info!(key_id = worker.key_id, lost = ?lost, "clip worker lost leases");
+    let mut by_job = None;
+    if let Some(job_ids) = req.job_ids {
+        let (mut held, mut lost) = (Vec::new(), Vec::new());
+        for id in unique(job_ids) {
+            let renewed = sqlx::query(
+                "UPDATE clip_jobs SET claimed_at = ?
+                 WHERE id = ? AND state = 'rendering' AND claimed_by = ? AND claimed_at >= ?",
+            )
+            .bind(now)
+            .bind(id)
+            .bind(worker.key_id)
+            .bind(now - LEASE_SECS)
+            .execute(&mut *tx)
+            .await?;
+            if renewed.rows_affected() == 1 {
+                held.push(id);
+            } else {
+                lost.push(id);
+            }
+        }
+        by_job = Some((held, lost));
     }
-    Ok(Json(json!({ "held": held, "lost": lost })))
+    tx.commit().await?;
+    if !lost.is_empty() || by_job.as_ref().is_some_and(|(_, l)| !l.is_empty()) {
+        let lost_jobs = by_job.as_ref().map(|(_, l)| l.clone()).unwrap_or_default();
+        tracing::info!(key_id = worker.key_id, lost = ?lost, lost_jobs = ?lost_jobs, "clip worker lost leases");
+    }
+    let mut out = json!({ "held": held, "lost": lost });
+    if let Some((held_jobs, lost_jobs)) = by_job {
+        out["held_jobs"] = json!(held_jobs);
+        out["lost_jobs"] = json!(lost_jobs);
+    }
+    Ok(Json(out))
 }
 
 /// `GET /v1/clips/{moment}/replay` (clip worker): the moment's card job's `.slp`,
@@ -765,6 +846,16 @@ pub async fn replay_route(
 ) -> Result<Response, ApiError> {
     let moment = moment_of(path)?;
     let job = card_job_of(&state, moment).await?.ok_or_else(no_job)?;
+    replay_of(&state, worker.key_id, job).await
+}
+
+/// `GET /v1/clips/jobs/{job}/replay` (clip worker): the job's `.slp`, as [`replay_route`].
+pub async fn job_replay_route(
+    State(state): State<AppState>,
+    worker: ClipWorker,
+    path: Result<Path<i64>, PathRejection>,
+) -> Result<Response, ApiError> {
+    let job = job_of(path)?;
     replay_of(&state, worker.key_id, job).await
 }
 
@@ -804,6 +895,11 @@ pub fn clip_name(job: i64, sha: &str) -> String {
     format!("{job}-{}.mp4", &sha[..12])
 }
 
+/// The poster frame of job `job` with content `sha`: `<job>-<sha[..12]>.jpg`.
+pub fn poster_name(job: i64, sha: &str) -> String {
+    format!("{job}-{}.jpg", &sha[..12])
+}
+
 /// `PUT /v1/clips/{moment}` (clip worker): the upload of the moment's card job ([`upload_job`]) →
 /// `{"moment", "state": "ready", "duplicate"}`.
 pub async fn upload_route(
@@ -818,6 +914,119 @@ pub async fn upload_route(
     let job = card_job_of(&state, moment).await?.ok_or_else(lease_lost)?;
     let duplicate = upload_job(&state, worker.key_id, job, &headers, &body).await?;
     Ok(Json(json!({ "moment": moment, "state": "ready", "duplicate": duplicate })))
+}
+
+/// `PUT /v1/clips/jobs/{job}` (clip worker): the job's clip ([`upload_job`]) →
+/// `{"job", "state": "ready", "duplicate"}`.
+pub async fn job_upload_route(
+    State(state): State<AppState>,
+    worker: ClipWorker,
+    path: Result<Path<i64>, PathRejection>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<Value>, ApiError> {
+    let job = job_of(path)?;
+    let duplicate = upload_job(&state, worker.key_id, job, &headers, &body).await?;
+    Ok(Json(json!({ "job": job, "state": "ready", "duplicate": duplicate })))
+}
+
+/// Whether `body` starts as a JPEG (an SOI marker, then a marker).
+fn is_jpeg(body: &[u8]) -> bool {
+    body.len() >= 4 && body[..3] == [0xFF, 0xD8, 0xFF]
+}
+
+/// Whether worker `key` may send job `job`'s poster: it holds the live lease, or it rendered the
+/// job and the job is `ready`.
+async fn may_post(conn: &mut SqliteConnection, key: i64, job: i64, now: i64) -> Result<bool, sqlx::Error> {
+    let ok: Option<i64> = sqlx::query_scalar(
+        "SELECT id FROM clip_jobs WHERE id = ? AND claimed_by = ?
+           AND ((state = 'rendering' AND claimed_at >= ?) OR state = 'ready')",
+    )
+    .bind(job)
+    .bind(key)
+    .bind(now - LEASE_SECS)
+    .fetch_optional(conn)
+    .await?;
+    Ok(ok.is_some())
+}
+
+/// `PUT /v1/clips/jobs/{job}/poster` (clip worker), the body a JPEG, header `X-Clip-Sha256` →
+/// `{"job", "poster"}`. Allowed while this key holds the live lease, or once the job it rendered
+/// is `ready`, else 409 `lease`; 413 `too_large` over [`POSTER_MAX_BYTES`]; 400 `not_jpeg`;
+/// 400 `sha`. Written as `<replay_dir>/ladder-clips/<job>-<sha[..12]>.jpg` (a temporary file
+/// renamed while the write transaction checks again), named in the job's `poster`; any older
+/// poster of the job is removed.
+pub async fn poster_route(
+    State(state): State<AppState>,
+    worker: ClipWorker,
+    path: Result<Path<i64>, PathRejection>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<Value>, ApiError> {
+    let job = job_of(path)?;
+    let now = now_unix();
+    let mut conn = state.db.acquire().await?;
+    if !may_post(&mut conn, worker.key_id, job, now).await? {
+        return Err(lease_lost());
+    }
+    drop(conn);
+    if body.len() > POSTER_MAX_BYTES {
+        return Err(ApiError::coded(StatusCode::PAYLOAD_TOO_LARGE, "too_large", "poster too large"));
+    }
+    if !is_jpeg(&body) {
+        return Err(ApiError::coded(StatusCode::BAD_REQUEST, "not_jpeg", "not a jpeg"));
+    }
+    let sha = hex::encode(Sha256::digest(&body));
+    let claimed = headers.get("x-clip-sha256").and_then(|v| v.to_str().ok()).map(str::to_ascii_lowercase);
+    if claimed.as_deref() != Some(sha.as_str()) {
+        return Err(ApiError::coded(StatusCode::BAD_REQUEST, "sha", "X-Clip-Sha256 is not the body's SHA-256"));
+    }
+    let dir = state.cfg.replay_dir.join(CLIP_DIR);
+    tokio::fs::create_dir_all(&dir).await.map_err(ApiError::internal)?;
+    let name = poster_name(job, &sha);
+    let tmp = temp_path(&dir, job);
+    if let Err(e) = tokio::fs::write(&tmp, &body).await {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(ApiError::internal(e));
+    }
+    let dest = dir.join(&name);
+    let stored = async {
+        let mut tx = begin_write(&state.db).await?;
+        if !may_post(&mut tx, worker.key_id, job, now).await? {
+            return Ok::<bool, ApiError>(false);
+        }
+        tokio::fs::rename(&tmp, &dest).await.map_err(ApiError::internal)?;
+        let marked = async {
+            sqlx::query("UPDATE clip_jobs SET poster = ?, updated_at = ? WHERE id = ?")
+                .bind(&name)
+                .bind(now)
+                .bind(job)
+                .execute(&mut *tx)
+                .await?;
+            remove_older(&dir, job, &name, ".jpg").await;
+            tx.commit().await
+        }
+        .await;
+        if let Err(e) = marked {
+            let _ = tokio::fs::remove_file(&dest).await;
+            return Err(e.into());
+        }
+        Ok(true)
+    }
+    .await;
+    match stored {
+        Ok(true) => {}
+        Ok(false) => {
+            let _ = tokio::fs::remove_file(&tmp).await;
+            return Err(lease_lost());
+        }
+        Err(e) => {
+            let _ = tokio::fs::remove_file(&tmp).await;
+            return Err(e);
+        }
+    }
+    tracing::info!(key_id = worker.key_id, job, bytes = body.len(), "clip poster uploaded");
+    Ok(Json(json!({ "job": job, "poster": name })))
 }
 
 /// The body of job `job`'s clip upload, header `X-Clip-Sha256` → whether it was a duplicate.
@@ -996,6 +1205,21 @@ pub async fn fail_route(
     Ok(Json(json!({ "moment": moment, "state": st, "reason": reason, "attempts": attempts })))
 }
 
+/// `POST /v1/clips/jobs/{job}/fail {"reason"}` (clip worker): [`fail_job`] →
+/// `{"job", "state", "reason", "attempts"}`.
+pub async fn job_fail_route(
+    State(state): State<AppState>,
+    worker: ClipWorker,
+    path: Result<Path<i64>, PathRejection>,
+    body: Bytes,
+) -> Result<Json<Value>, ApiError> {
+    let job = job_of(path)?;
+    let req: FailReq = parse(&body)?;
+    check_reason(&req.reason)?;
+    let (st, reason, attempts) = fail_job(&state, worker.key_id, job, &req.reason).await?;
+    Ok(Json(json!({ "job": job, "state": st, "reason": reason, "attempts": attempts })))
+}
+
 fn check_reason(reason: &str) -> Result<(), ApiError> {
     if matches!(reason, "not_exact" | "encoder" | "paused" | "error") {
         Ok(())
@@ -1062,8 +1286,9 @@ async fn fail_job(
 /// `GET /v1/admin/clips/workers` (organiser; `autobracket admin clips workers`) →
 /// `{"workers": [{"id", "name", "caps", "slots", "engine", "last_heartbeat_at", "online", "jobs",
 /// "jobs_per_min", "done_total", "revoked"}]}`, every key by id. `online`: a heartbeat within
-/// 2 × [`HEARTBEAT_SECS`]. `jobs`: the moments it holds a live lease on. `jobs_per_min`: its
-/// `ready` jobs updated in the last 600 s, over 10.
+/// 2 × [`HEARTBEAT_SECS`]. `jobs`: the moments of the card jobs it holds a live lease on;
+/// `job_ids`: every job it holds a live lease on. `jobs_per_min`: its `ready` jobs updated in the
+/// last 600 s, over 10.
 pub async fn workers_route(
     State(state): State<AppState>,
     _on: LadderOn,
@@ -1077,10 +1302,10 @@ pub async fn workers_route(
     )
     .fetch_all(&state.db)
     .await?;
-    let held: Vec<(i64, i64)> = sqlx::query_as(
-        "SELECT claimed_by, ref_id FROM clip_jobs
-         WHERE job_kind = 'card' AND state = 'rendering' AND claimed_by IS NOT NULL AND claimed_at >= ?
-         ORDER BY ref_id",
+    let held: Vec<(i64, i64, String, i64)> = sqlx::query_as(
+        "SELECT claimed_by, id, job_kind, ref_id FROM clip_jobs
+         WHERE state = 'rendering' AND claimed_by IS NOT NULL AND claimed_at >= ?
+         ORDER BY ref_id, id",
     )
     .bind(now - LEASE_SECS)
     .fetch_all(&state.db)
@@ -1096,7 +1321,10 @@ pub async fn workers_route(
         .into_iter()
         .map(|(id, label, caps, slots, engine, beat, done_total, revoked)| {
             let caps: Value = serde_json::from_str(&caps).unwrap_or_else(|_| json!([]));
-            let jobs: Vec<i64> = held.iter().filter(|(k, _)| *k == id).map(|(_, m)| *m).collect();
+            let mine = || held.iter().filter(|(k, ..)| *k == id);
+            let jobs: Vec<i64> = mine().filter(|(_, _, kind, _)| kind == "card").map(|(.., m)| *m).collect();
+            let mut job_ids: Vec<i64> = mine().map(|(_, j, ..)| *j).collect();
+            job_ids.sort_unstable();
             let ready = recent.iter().find(|(k, _)| *k == id).map_or(0, |(_, n)| *n);
             json!({
                 "id": id,
@@ -1107,6 +1335,7 @@ pub async fn workers_route(
                 "last_heartbeat_at": beat,
                 "online": beat.is_some_and(|b| b >= now - 2 * HEARTBEAT_SECS),
                 "jobs": jobs,
+                "job_ids": job_ids,
                 "jobs_per_min": ready as f64 / 10.0,
                 "done_total": done_total,
                 "revoked": revoked.is_some(),
@@ -1350,7 +1579,8 @@ pub(crate) async fn serve_file(
     Ok(res)
 }
 
-/// The clip worker routes (`/v1/clips/*`) and clip serving (`/cards/clip/*`); every one answers
+/// The clip worker routes (`/v1/clips/*`: by job id under `/v1/clips/jobs/`, and the card routes by
+/// moment, kept for workers not yet updated) and clip serving (`/cards/clip/*`); every one answers
 /// 404 without `[ladder]`.
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -1359,6 +1589,10 @@ pub fn router() -> Router<AppState> {
         .route("/v1/clips/{moment}/replay", get(replay_route))
         .route("/v1/clips/{moment}", put(upload_route).layer(DefaultBodyLimit::max(UPLOAD_BODY_CAP)))
         .route("/v1/clips/{moment}/fail", post(fail_route))
+        .route("/v1/clips/jobs/{job}/replay", get(job_replay_route))
+        .route("/v1/clips/jobs/{job}", put(job_upload_route).layer(DefaultBodyLimit::max(UPLOAD_BODY_CAP)))
+        .route("/v1/clips/jobs/{job}/poster", put(poster_route).layer(DefaultBodyLimit::max(POSTER_BODY_CAP)))
+        .route("/v1/clips/jobs/{job}/fail", post(job_fail_route))
         .route("/cards/clip/{file}", get(clip_route))
 }
 
@@ -1405,6 +1639,21 @@ mod tests {
     }
 
     #[test]
+    fn job_kinds_round_trip() {
+        for k in [JobKind::Card, JobKind::Highlight] {
+            assert_eq!(JobKind::parse(k.as_str()), Some(k));
+        }
+        assert_eq!(JobKind::parse("moment"), None);
+    }
+
+    #[test]
+    fn a_jpeg_starts_with_soi() {
+        assert!(is_jpeg(&[0xFF, 0xD8, 0xFF, 0xE0]));
+        assert!(!is_jpeg(&[0xFF, 0xD8, 0xFF]));
+        assert!(!is_jpeg(b"GIF89a"));
+    }
+
+    #[test]
     fn clip_states_round_trip() {
         for s in [ClipState::Queued, ClipState::Rendering, ClipState::Ready, ClipState::None] {
             assert_eq!(ClipState::parse(s.as_str()), Some(s));
@@ -1427,6 +1676,7 @@ mod tests {
     #[test]
     fn clip_names_hold_the_job_and_the_sha() {
         assert_eq!(clip_name(17, &"ab".repeat(32)), "17-abababababab.mp4");
+        assert_eq!(poster_name(17, &"ab".repeat(32)), "17-abababababab.jpg");
     }
 
     #[test]
@@ -1436,7 +1686,7 @@ mod tests {
             cfg.validate().err().is_some_and(|e| e.to_string().contains("clip_max_bytes"))
         };
         let mut cfg = crate::ladder::LadderConfig::default();
-        assert_eq!(cfg.clip_max_bytes, 24 << 20);
+        assert_eq!(cfg.clip_max_bytes, 48 << 20, "a 1080p highlight is about 35 MB");
         assert!(!refused(&cfg));
         cfg.clip_max_bytes = (1 << 20) - 1;
         assert!(refused(&cfg));
