@@ -283,7 +283,8 @@ in another game); its answer is the queue status. The older bearer `GET` presenc
   report for the exact change).
 - A matched queue status carries `ruleset {best_of, stocks, timer_secs, legal_stages}`: the game sets up Slippi
   Direct with the opponent's code by itself and limits the stage pick to these stages. A ladder set's matched status
-  also carries the stage rule (`stage_rule`, `chosen_stage`, `picker`, `pick_deadline`, `excluded_stages`; see
+  also carries the stage rule (`stage_rule`, `stage_rev`, `stage_game`, `chosen_stage`, `picker`, `pick_deadline`,
+  `excluded_stages`, `last_auto`; see
   [The ladder's stage rule](#the-ladders-stage-rule-ladderprocedurers-random_then_loser_picks)).
 - `examples/ladder_game_demo.rs`: this API plus a fake identity provider on 127.0.0.1, for the game's local
   end-to-end run.
@@ -416,8 +417,8 @@ strikes, no bans, no winner ban, no character declarations. Bracket sets keep th
 - It runs on the bracket procedure engine (same move log, revision, long-poll, timers, HMAC draws, pause and
   return-window bookkeeping) with a fixed definition (`procedure::ladder_def`): `game1: [random_stage over all]`,
   `later: [pick by prev_loser over all, clause last_won]`, `first_mover: slot0` (no coin), pick timer
-  `[ladder] pick_secs` (default 30). The definition is stored on the set (`ladder_sets.proc_def`) when the set's
-  procedure starts, so a ruleset change mid-set does not move it.
+  `[ladder] pick_secs` (default 30). The definition is stored on the set (`ladder_sets.proc_def`) when the set
+  becomes active, so a ruleset change mid-set does not move it.
 - It needs `[ladder] procedure_secret`. Without it ladder sets carry none of the fields below and play as before
   (the client's own random stage every game). The rule is given to a set as it becomes active (the ready
   check stores `proc_def`); a set already active when the rule came in (the site updated, or the secret first
@@ -426,10 +427,20 @@ strikes, no bans, no winner ban, no character declarations. Bracket sets keep th
   the site draws game 1's stage uniformly from `legal_stages` (HMAC of the secret, recorded as a `random_stage`
   move) and that is `chosen_stage`. A set whose game is already live on the relay is not started until it is
   not. Until it starts, the set's procedure answers 404 (the set page asks again a few times).
+- **Pending:** between the ready check and the start (a tick away, or longer while the set's game is live on the
+  relay) the set is under the rule but its procedure has not started. The queue status still carries the rule then,
+  so a client never reads a rule-era set as one without it: `stage_rule` set, `stage_game` 1, `chosen_stage`,
+  `picker`, `pick_deadline` and `last_auto` null, `excluded_stages` empty. A client about to build a game waits for
+  `chosen_stage` (the start bumps `stage_rev`); a game already under way (the reason a set is held back while live)
+  is not stopped or blocked for it. A set with a game recorded before its procedure started never starts: it
+  finishes as before, and its status then carries none of the fields. Without `procedure_secret` nothing is pending.
 - **Later games:** once a game counts and the set is not over, the next game begins and its loser gets the
   `pick` step, timed from that moment. A pick of the excluded stage is refused with 409 `dsr`; a stage outside the
-  list with 409 `not_in_pool`; the winner's pick with 409 `not_your_turn`. Past `pick_deadline` the site picks at
-  random among the stages still open (never the excluded one), a timeout move (`last_auto {kind: "pick"}`).
+  list with 409 `not_in_pool`; the winner's pick with 409 `not_your_turn`; a pick sent with an older `rev` (another
+  move, the site's random pick or a new game came first) with 409 `stale`. Every refusal carries the fresh state;
+  the client picks again from it. Past `pick_deadline` the site picks at random among the stages still open (never
+  the excluded one), a timeout move: `last_auto` is then `{"kind": "pick", "who": <the picker>}`, in the status and
+  in the procedure state alike.
 - **Who sets the stage up:** whichever client builds the game uses `chosen_stage`. Our client reads it from the
   queue status (or the procedure state) and limits its stage select to it; it picks in the game when `picker` is
   `me` by `POST /ladder/api/sets/{id}/procedure/moves` `{rev, game_no, kind: "pick", value: <stage>}` (rev and
@@ -456,7 +467,24 @@ polling player's side; absent for a bracket set and without the rule):
 | `chosen_stage` | integer or null | the stage this game is played on (external stage id); null while the loser picks |
 | `picker` | `"me"`, `"opponent"` or null | who picks now; null for game 1 and once the stage is chosen |
 | `pick_deadline` | integer or null | unix seconds when the site picks at random; null without a pick |
-| `excluded_stages` | array of integers | stages the picker may not pick (their last win); empty without a pick |
+| `excluded_stages` | array of integers | stages the picker may not pick (the picker's last win in the set); empty without a pick. Sent to both players alike: it is the picker's exclusion, also when `picker` is `opponent` |
+| `last_auto` | object or null | `{"kind": "pick", "who": "me" \| "opponent"}` when `chosen_stage` is the site's random pick for a pick that timed out (`who`: whose pick it was), as the procedure state's `last_auto`; null when the picker picked it, for game 1's random stage, while picking and while pending. It stays until another move in this game (an organiser's: undo, `set_stage`, `restart_game`, `extend`) or the next game begins |
+
+Pending (the rule given, the procedure not started yet):
+
+```json
+{"state": "matched", "set_id": 43, "...": "...", "stage_rule": "random_then_loser_picks", "stage_rev": 0,
+ "stage_game": 1, "chosen_stage": null, "picker": null, "pick_deadline": null, "excluded_stages": [],
+ "last_auto": null}
+```
+
+Game 3 after the picker's timer ran out (the picker's status; the opponent's reads `"who": "opponent"`):
+
+```json
+{"state": "matched", "set_id": 43, "...": "...", "stage_rule": "random_then_loser_picks", "stage_rev": 4,
+ "stage_game": 3, "chosen_stage": 3, "picker": null, "pick_deadline": null, "excluded_stages": [],
+ "last_auto": {"kind": "pick", "who": "me"}}
+```
 
 `GET /ladder/api/sets/{id}/procedure` (the `ProcedureState` of [set-procedure.md](set-procedure.md)) answers for
 ladder sets too, with `stage_rule` (null for a bracket set), `excluded_stages`, and the excluded stage's card in

@@ -1041,6 +1041,19 @@ async fn seed(state: &AppState) -> i64 {
     }
     // A season of earlier sets through the same queue and ingest (STRENGTH), so the leaderboard,
     // the recent sets and the players' cards have rows before the tester's own.
+    //
+    // They are a season from before the ladder's stage rule (`DEMO_STAGE_RULE=1`): each becomes
+    // active through a state whose config has no `procedure_secret`, so the ready check gives it
+    // no `proc_def` (procedure.rs `assign_ladder_def`, the rule's cut-off) and the queue's tick
+    // never starts a procedure on it, however its timing falls against the seeding. Their
+    // synthetic games are on Battlefield; under the rule each would be a wrong stage and the set
+    // would never end.
+    let mut pre_rule = (*state.cfg).clone();
+    if let Some(l) = pre_rule.ladder.as_mut() {
+        l.procedure_secret = None;
+    }
+    let mut pre_rule_state = state.clone();
+    pre_rule_state.cfg = Arc::new(pre_rule);
     let now = now_unix();
     let mut k = 0;
     for gap in 1..=4 {
@@ -1049,15 +1062,16 @@ async fn seed(state: &AppState) -> i64 {
             k += 1;
             let winner = if k % 4 == 0 { lo } else { hi };
             for id in [hi, lo] {
-                ladder::queue::join(state, id, now).await.expect("join").expect("joined");
+                ladder::queue::join(&pre_rule_state, id, now).await.expect("join").expect("joined");
             }
             // Alive in the queue past the pairing below (queue liveness), which is late enough
             // that the rating window covers any gap between the two (the background tick may pair
-            // them first); then both clients are seen, so the pairing starts (the ready check).
+            // them first); then both clients are seen, so the pairing starts (the ready check,
+            // through `pre_rule_state`: no stage rule).
             exec(state, &format!("UPDATE ladder_queue SET client_until = {} WHERE account_id IN ({hi}, {lo})", now + 100_000)).await;
-            ladder::queue::pair(state, now + 3600).await.expect("pair");
+            ladder::queue::pair(&pre_rule_state, now + 3600).await.expect("pair");
             for id in [hi, lo] {
-                ladder::queue::touch(state, id, now, false).await.expect("seen");
+                ladder::queue::touch(&pre_rule_state, id, now, false).await.expect("seen");
             }
             let seed = active_set(state, hi).await.expect("seed set");
             play_out(state, seed, winner).await.expect("seed set played");

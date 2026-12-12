@@ -77,7 +77,7 @@ impl Followers {
     fn lock(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<i64, Feeder>> {
         self.sets.lock().unwrap_or_else(|e| e.into_inner())
     }
-    fn claim(&self, set: i64) -> bool {
+    pub(crate) fn claim(&self, set: i64) -> bool {
         let mut sets = self.lock();
         if sets.contains_key(&set) {
             return false;
@@ -85,7 +85,7 @@ impl Followers {
         sets.insert(set, Feeder::Viewer);
         true
     }
-    fn release(&self, set: i64) {
+    pub(crate) fn release(&self, set: i64) {
         let mut sets = self.lock();
         if sets.get(&set) == Some(&Feeder::Viewer) {
             sets.remove(&set);

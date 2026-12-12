@@ -119,6 +119,29 @@ async fn pick(app: &TestApp, sub: &str, id: i64, stage: i64) -> (u16, Value) {
     (r.status().as_u16(), r.json().await.unwrap_or(Value::Null))
 }
 
+/// sub-1 (side a) and sub-2 (side b) paired into an active ladder set, its rule given as it
+/// became active, its procedure not started yet: its game is live on the relay from before it
+/// became active, so the queue's background tick holds it back
+/// (`app.relay_following(id, false)` lets it start). Returns the set id.
+async fn unstarted_set(app: &TestApp) -> i64 {
+    for (sub, code) in [("sub-1", "TEST#001"), ("sub-2", "TEST#002")] {
+        let r = call(app, sub, Method::POST, "/ladder/api/link", Some(json!({"code": code}))).await;
+        assert_eq!(r.status(), 204);
+        let r = call(app, sub, Method::POST, "/ladder/api/queue", None).await;
+        assert_eq!(r.status(), 204);
+    }
+    ladder::queue::pair(&app.state, now_unix()).await.unwrap();
+    let (id, a, b): (i64, i64, i64) = sqlx::query_as("SELECT id, a, b FROM ladder_sets WHERE state = 'pending'")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    app.relay_following(id, true);
+    for acc in [a, b] {
+        ladder::queue::touch(&app.state, acc, now_unix(), false).await.unwrap();
+    }
+    id
+}
+
 /// Game 1's stage is the site's random draw among the legal stages, made when the set starts, and
 /// the queue status carries it with no picker.
 #[tokio::test]
@@ -345,24 +368,7 @@ async fn a_set_active_before_the_rule_plays_as_before() {
 #[tokio::test]
 async fn a_live_set_is_not_started() {
     let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(ladder_cfg())).await;
-    // Paired and active, its rule given, not started yet.
-    let id = {
-        for (sub, code) in [("sub-1", "TEST#001"), ("sub-2", "TEST#002")] {
-            let r = call(&app, sub, Method::POST, "/ladder/api/link", Some(json!({"code": code}))).await;
-            assert_eq!(r.status(), 204);
-            let r = call(&app, sub, Method::POST, "/ladder/api/queue", None).await;
-            assert_eq!(r.status(), 204);
-        }
-        ladder::queue::pair(&app.state, now_unix()).await.unwrap();
-        let (id, a, b): (i64, i64, i64) = sqlx::query_as("SELECT id, a, b FROM ladder_sets WHERE state = 'pending'")
-            .fetch_one(&app.state.db)
-            .await
-            .unwrap();
-        for acc in [a, b] {
-            ladder::queue::touch(&app.state, acc, now_unix(), false).await.unwrap();
-        }
-        id
-    };
+    let id = unstarted_set(&app).await;
     let def: Option<String> = sqlx::query_scalar("SELECT proc_def FROM ladder_sets WHERE id = ?")
         .bind(id)
         .fetch_one(&app.state.db)
@@ -418,4 +424,102 @@ async fn a_void_wakes_the_set_page() {
     let after = proc_state(&app, "sub-1", id).await;
     assert!(after["rev"].as_i64().unwrap() > rev, "{after}");
     assert_eq!(after["phase"], "done");
+}
+
+/// The pending window: a ladder set under the rule whose procedure has not started yet (held back
+/// while its game is live on the relay, or before the tick reaches it) still carries the rule in
+/// both players' status, from `GET /ladder/api/queue` and the presence POST alike: game 1, nothing
+/// chosen, no picker. Once it starts, game 1's random stage, at a later revision. A set with a
+/// game in before its procedure started never starts: it plays as before, with no stage fields.
+#[tokio::test]
+async fn a_pending_rule_is_in_the_status() {
+    let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(ladder_cfg())).await;
+    let id = unstarted_set(&app).await;
+    // Its game live on the relay: the queue's tick holds it back.
+    ladder::queue::tick(&app.state, now_unix()).await.unwrap();
+    assert!(procedure::load(&mut app.state.db.acquire().await.unwrap(), id).await.unwrap().is_none());
+    let mut rev = None;
+    for sub in ["sub-1", "sub-2"] {
+        let r = call(&app, sub, Method::POST, "/ladder/api/presence", None).await;
+        assert_eq!(r.status(), 200);
+        let posted: Value = r.json().await.unwrap();
+        for q in [queue(&app, sub).await, posted] {
+            assert_eq!(q["state"], "matched", "{q}");
+            assert_eq!(q["set_id"], id, "{q}");
+            assert_eq!(q["stage_rule"], LADDER_PRESET, "{q}");
+            assert_eq!(q["stage_game"], 1, "{q}");
+            for f in ["chosen_stage", "picker", "pick_deadline", "last_auto"] {
+                assert!(q.get(f).is_some_and(Value::is_null), "{f}: {q}");
+            }
+            assert_eq!(q["excluded_stages"], json!([]), "{q}");
+            assert!(q["stage_rev"].is_i64(), "{q}");
+            rev = q["stage_rev"].as_i64();
+        }
+    }
+    let r = call(&app, "sub-1", Method::GET, &format!("/ladder/api/sets/{id}/procedure?wait=0"), None).await;
+    assert_eq!(r.status(), 404, "no procedure to read yet");
+    // Without the secret nothing would start it: no pending rule.
+    let off = LadderConfig { procedure_secret: None, ..ladder_cfg() };
+    let mut conn = app.state.db.acquire().await.unwrap();
+    assert!(procedure::ladder_stage(&mut conn, &ladder_cfg(), id, 0, now_unix()).await.unwrap().is_some());
+    assert_eq!(procedure::ladder_stage(&mut conn, &off, id, 0, now_unix()).await.unwrap(), None);
+    drop(conn);
+
+    // The game over on the relay: the tick starts it, game 1's random stage at a later revision.
+    app.relay_following(id, false);
+    ladder::queue::tick(&app.state, now_unix()).await.unwrap();
+    let q = queue(&app, "sub-1").await;
+    assert_eq!(q["stage_rule"], LADDER_PRESET, "{q}");
+    assert!(q["chosen_stage"].is_u64(), "{q}");
+    assert!(q["picker"].is_null() && q["last_auto"].is_null(), "{q}");
+    assert!(q["stage_rev"].as_i64() > rev, "{q}");
+
+    // A game in before the procedure started: the set never starts and plays as before.
+    let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(ladder_cfg())).await;
+    let id = unstarted_set(&app).await;
+    won(&app, id, 1, BF, 0).await;
+    app.relay_following(id, false);
+    ladder::queue::tick(&app.state, now_unix()).await.unwrap();
+    let q = queue(&app, "sub-1").await;
+    assert_eq!(q["state"], "matched", "{q}");
+    assert!(q.get("stage_rule").is_none() && q.get("chosen_stage").is_none(), "{q}");
+}
+
+/// `last_auto` in the queue status, as the procedure's: null for game 1's random stage, while
+/// picking, and for a stage the picker picked; `{"kind": "pick", "who": ...}` from each player's
+/// side once a pick timed out and the site picked at random.
+#[tokio::test]
+async fn the_status_marks_a_timed_out_pick_as_last_auto() {
+    let app = TestApp::spawn_identity(|cfg| cfg.ladder = Some(ladder_cfg())).await;
+    let id = ladder_set(&app).await;
+    let q = queue(&app, "sub-1").await;
+    assert!(q["chosen_stage"].is_u64() && q["last_auto"].is_null(), "game 1's random stage: {q}");
+
+    // sub-1 (side a) wins game 1: sub-2 picks game 2, and lets the timer run out.
+    won(&app, id, 1, FD, 0).await;
+    let q = queue(&app, "sub-2").await;
+    assert_eq!(q["picker"], "me", "{q}");
+    assert!(q["chosen_stage"].is_null() && q["last_auto"].is_null(), "{q}");
+    let mut tx = begin_write(&app.state.db).await.unwrap();
+    assert_eq!(procedure::run_due(&mut tx, SECRET.as_bytes(), id, now_unix() + 120).await.unwrap(), 1);
+    tx.commit().await.unwrap();
+    let (me, opp) = (queue(&app, "sub-2").await, queue(&app, "sub-1").await);
+    assert_eq!(me["last_auto"], json!({"kind": "pick", "who": "me"}), "{me}");
+    assert_eq!(opp["last_auto"], json!({"kind": "pick", "who": "opponent"}), "{opp}");
+    assert!(me["chosen_stage"].is_u64() && me["chosen_stage"] == opp["chosen_stage"], "{me} {opp}");
+    assert!(me["picker"].is_null(), "{me}");
+    assert_eq!(proc_state(&app, "sub-2", id).await["last_auto"], me["last_auto"]);
+
+    // sub-2 wins game 2: sub-1 picks game 3 in time; no longer the site's pick.
+    won(&app, id, 2, me["chosen_stage"].as_i64().unwrap(), 1).await;
+    let q = queue(&app, "sub-1").await;
+    assert_eq!(q["picker"], "me", "{q}");
+    assert!(q["last_auto"].is_null(), "a new game's pick: {q}");
+    let (code, s) = pick(&app, "sub-1", id, PS).await;
+    assert_eq!(code, 200, "{s}");
+    for sub in ["sub-1", "sub-2"] {
+        let q = queue(&app, sub).await;
+        assert_eq!(q["chosen_stage"], PS, "{q}");
+        assert!(q["last_auto"].is_null(), "{q}");
+    }
 }
