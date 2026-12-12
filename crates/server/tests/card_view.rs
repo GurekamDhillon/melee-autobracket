@@ -89,9 +89,10 @@ async fn seed(db: &SqlitePool) {
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO card_clips (moment_id, card_account, season_id, game_id, side, event_frame, from_frame,
-             to_frame, state, created_at, updated_at) VALUES (?, 1, 1, 2, 0, 5, 0, 100, 'queued', 1, 1)",
+        "INSERT INTO clip_jobs (id, job_kind, ref_id, prio, card_account, season_id, game_id, side, event_frame, from_frame,
+             to_frame, state, created_at, updated_at) VALUES (?, 'card', ?, 2, 1, 1, 2, 0, 5, 0, 100, 'queued', 1, 1)",
     )
+    .bind(MOMENT)
     .bind(MOMENT)
     .execute(db)
     .await
@@ -276,7 +277,7 @@ async fn each_kind_reports_its_fields() {
     assert_eq!(src["recap"], Value::Null, "no recap built");
 
     // A rendering job is still just queued to a viewer; a built recap is linked.
-    sqlx::query("UPDATE card_clips SET state = 'rendering', claimed_at = 1").execute(db).await.unwrap();
+    sqlx::query("UPDATE clip_jobs SET state = 'rendering', claimed_at = 1").execute(db).await.unwrap();
     sqlx::query(
         "INSERT INTO recaps (share_id, scope, subject_id, account_id, version, cards_json, created_at, updated_at)
          VALUES ('r1', 'set', 1, 1, 1, '[]', 1, 1)",
@@ -287,13 +288,13 @@ async fn each_kind_reports_its_fields() {
     let mo = view(&app, &format!("/cards/api/view/moment/1/1/{MOMENT}")).await;
     assert_eq!(mo["clip"], json!({"state": "queued", "url": null}));
     assert_eq!(mo["source"]["recap"], "/ladder/sets/1/recap");
-    sqlx::query("UPDATE card_clips SET state = 'ready', file = '17-x.mp4', sha256 = 'x'").execute(db).await.unwrap();
+    sqlx::query("UPDATE clip_jobs SET state = 'ready', file = '17-x.mp4', sha256 = 'x'").execute(db).await.unwrap();
     let mo = view(&app, &format!("/cards/api/view/moment/1/1/{MOMENT}")).await;
     assert_eq!(mo["clip"], json!({"state": "ready", "url": format!("/cards/clip/{MOMENT}.mp4")}));
-    sqlx::query("UPDATE card_clips SET state = 'none', file = NULL, reason = 'not_exact'").execute(db).await.unwrap();
+    sqlx::query("UPDATE clip_jobs SET state = 'none', file = NULL, reason = 'not_exact'").execute(db).await.unwrap();
     let mo = view(&app, &format!("/cards/api/view/moment/1/1/{MOMENT}")).await;
     assert_eq!(mo["clip"], json!({"state": "none", "url": null}));
-    sqlx::query("DELETE FROM card_clips").execute(db).await.unwrap();
+    sqlx::query("DELETE FROM clip_jobs").execute(db).await.unwrap();
     let mo = view(&app, &format!("/cards/api/view/moment/1/1/{MOMENT}")).await;
     assert_eq!(mo["clip"], json!({"state": "none", "url": null}), "no job yet");
 
@@ -340,7 +341,7 @@ async fn an_opt_out_hides_source_and_clip_from_outsiders() {
     let app = app().await;
     let db = &app.state.db;
     seed(db).await;
-    sqlx::query("UPDATE card_clips SET state = 'ready', file = '17-x.mp4', sha256 = 'x'").execute(db).await.unwrap();
+    sqlx::query("UPDATE clip_jobs SET state = 'ready', file = '17-x.mp4', sha256 = 'x'").execute(db).await.unwrap();
     let path = format!("/cards/api/view/moment/1/1/{MOMENT}");
     let ready = json!({"state": "ready", "url": format!("/cards/clip/{MOMENT}.mp4")});
     let (a, b, c) = (app.web(&TestWeb::player("s1")), app.web(&TestWeb::player("s2")), app.web(&TestWeb::player("s3")));
@@ -579,7 +580,7 @@ async fn a_ready_clip_of_a_changed_moment_is_not_shown() {
     let dir = app.state.cfg.replay_dir.join("ladder-clips");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join(format!("{MOMENT}-x.mp4")), b"a clip").unwrap();
-    sqlx::query("UPDATE card_clips SET state = 'ready', file = ?, sha256 = 'x'")
+    sqlx::query("UPDATE clip_jobs SET state = 'ready', file = ?, sha256 = 'x'")
         .bind(format!("{MOMENT}-x.mp4"))
         .execute(db)
         .await

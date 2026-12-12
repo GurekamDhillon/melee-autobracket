@@ -468,3 +468,64 @@ async fn migration_0026_keeps_the_collection_as_player_cards() {
     pool.close().await;
     db::open(&path).await.unwrap();
 }
+
+/// A database at the 0031 schema with a ready card clip (and a not-exact engine) of moment 17,
+/// then opened by the current server: 0034 moves it into `clip_jobs` as a `card` job whose id is
+/// the moment id (so its file name is already `<job>-<sha12>.mp4`), and drops the old tables.
+#[tokio::test]
+async fn migration_0034_moves_card_clips_into_clip_jobs() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("old.sqlite");
+    let mut old = sqlx::migrate!("./migrations");
+    let at = old.migrations.iter().position(|m| m.version > 31).expect("a migration after 0031");
+    old.migrations = Cow::Owned(old.migrations[..at].to_vec());
+    assert_eq!(old.migrations.last().unwrap().version, 31);
+    let opts = SqliteConnectOptions::new().filename(&path).create_if_missing(true);
+    let pool = SqlitePoolOptions::new().connect_with(opts).await.unwrap();
+    old.run(&pool).await.unwrap();
+    for sql in [
+        "INSERT INTO accounts (id, sub, created_at, last_seen_at) VALUES (1, 's1', 1, 1), (2, 's2', 1, 1)",
+        "INSERT INTO ladder_seasons (id, name, started_at) VALUES (1, 'Season 1', 1)",
+        "INSERT INTO ladder_sets (id, season_id, a, b, code_a, code_b, best_of, state, wins_a, wins_b, winner,
+             created_at, last_activity_at, ended_at) VALUES (1, 1, 1, 2, 'A#1', 'B#2', 3, 'done', 2, 0, 1, 1, 1, 1)",
+        "INSERT INTO ladder_games (id, set_id, game_key, game_no, state, first_seen_at, stage, char_a, char_b,
+             last_frame, client, replay_sha256) VALUES (2, 1, 'g2', 1, 'counted', 1, 31, 0, 2, 3600, 'test', 'x')",
+        "INSERT INTO card_moments (id, game_id, side, account_id, season_id, frame, move, value, kill, created_at)
+             VALUES (17, 2, 0, 1, 1, 5, 'knee', 120, 1, 1)",
+        "INSERT INTO card_clips (moment_id, card_account, season_id, game_id, side, event_frame, from_frame, to_frame,
+             state, attempts, engine, file, sha256, bytes, created_at, updated_at)
+             VALUES (17, 1, 1, 2, 0, 5, 0, 100, 'ready', 1, 'e1', '17-abababababab.mp4', 'ab', 10, 1, 2)",
+        "INSERT INTO card_clip_engines (moment_id, engine, created_at) VALUES (17, 'e0', 1)",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    pool.close().await;
+
+    let pool = db::open(&path).await.unwrap();
+    let (id, kind, r, prio, file): (i64, String, i64, i64, String) =
+        sqlx::query_as("SELECT id, job_kind, ref_id, prio, file FROM clip_jobs").fetch_one(&pool).await.unwrap();
+    assert_eq!((id, kind.as_str(), r, prio, file.as_str()), (17, "card", 17, 2, "17-abababababab.mp4"));
+    let rest: (i64, i64, i64, i64, i64, String, i64, String, Option<String>) = sqlx::query_as(
+        "SELECT card_account, season_id, game_id, side, event_frame, state, attempts, engine, poster FROM clip_jobs",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rest, (1, 1, 2, 0, 5, "ready".to_owned(), 1, "e1".to_owned(), None));
+    let e: Vec<(i64, String)> =
+        sqlx::query_as("SELECT job_id, engine FROM clip_job_engines").fetch_all(&pool).await.unwrap();
+    assert_eq!(e, vec![(17, "e0".to_owned())]);
+    let gone: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master WHERE name IN ('card_clips','card_clip_engines')")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(gone, 0);
+    sqlx::query("DELETE FROM card_moments WHERE id = 17").execute(&pool).await.unwrap();
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM clip_jobs").fetch_one(&pool).await.unwrap(), 0);
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM clip_job_engines").fetch_one(&pool).await.unwrap(), 0);
+
+    // Opening again is a no-op.
+    pool.close().await;
+    db::open(&path).await.unwrap();
+}

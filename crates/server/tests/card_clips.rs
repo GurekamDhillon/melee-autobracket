@@ -1,4 +1,4 @@
-//! Clip jobs of moment cards (`card_clips`): which moments get one, the frame window read from
+//! Clip jobs of moment cards (`clip_jobs` of kind `card`): which moments get one, the frame window read from
 //! the replay, a missing replay, a changed moment, and a pack's moment slot. Synthetic replays
 //! (fixtures copied from `tests/moments.rs`), never real games.
 
@@ -155,8 +155,8 @@ type ClipRow = (i64, i64, String, Option<String>, Option<i64>, Option<i64>, i64)
 
 async fn clip(db: &SqlitePool, moment: i64) -> Option<ClipRow> {
     sqlx::query_as(
-        "SELECT card_account, season_id, state, reason, from_frame, to_frame, attempts FROM card_clips
-         WHERE moment_id = ?",
+        "SELECT card_account, season_id, state, reason, from_frame, to_frame, attempts FROM clip_jobs
+         WHERE job_kind = 'card' AND ref_id = ?",
     )
     .bind(moment)
     .fetch_optional(db)
@@ -180,7 +180,7 @@ async fn a_held_moment_is_queued_once_with_its_window() {
     assert_eq!(clip(db, f.moment).await, Some((f.a, f.s, "queued".to_owned(), None, Some(-55), Some(98), 0)));
     let (game_side_frame, created): ((i64, i64, i64), i64) = {
         let r: (i64, i64, i64, i64) =
-            sqlx::query_as("SELECT game_id, side, event_frame, created_at FROM card_clips WHERE moment_id = ?")
+            sqlx::query_as("SELECT game_id, side, event_frame, created_at FROM clip_jobs WHERE job_kind = 'card' AND ref_id = ?")
                 .bind(f.moment)
                 .fetch_one(db)
                 .await
@@ -252,8 +252,8 @@ async fn a_changed_moment_is_queued_again() {
     hold(db, &f).await;
     clips::sweep(&app.state, 100).await.unwrap();
     sqlx::query(
-        "UPDATE card_clips SET state = 'ready', attempts = 2, engine = 'e1', claimed_by = 1, claimed_at = 100,
-             file = 'x.mp4', sha256 = 'ab', bytes = 10 WHERE moment_id = ?",
+        "UPDATE clip_jobs SET state = 'ready', attempts = 2, engine = 'e1', claimed_by = 1, claimed_at = 100,
+             file = 'x.mp4', sha256 = 'ab', bytes = 10 WHERE job_kind = 'card' AND ref_id = ?",
     )
     .bind(f.moment)
     .execute(db)
@@ -270,8 +270,8 @@ async fn a_changed_moment_is_queued_again() {
     assert_eq!(clip(db, f.moment).await, Some((f.a, f.s, "queued".to_owned(), None, None, None, 0)));
     type Rest = (i64, Option<String>, Option<i64>, Option<i64>, Option<String>, Option<String>, Option<i64>, i64);
     let rest: Rest = sqlx::query_as(
-        "SELECT event_frame, engine, claimed_by, claimed_at, file, sha256, bytes, updated_at FROM card_clips
-         WHERE moment_id = ?",
+        "SELECT event_frame, engine, claimed_by, claimed_at, file, sha256, bytes, updated_at FROM clip_jobs
+         WHERE job_kind = 'card' AND ref_id = ?",
     )
     .bind(f.moment)
     .fetch_one(db)
@@ -293,7 +293,7 @@ async fn queueing_an_unknown_moment_does_nothing() {
     let app = app(art.path()).await;
     let mut conn = app.state.db.acquire().await.unwrap();
     assert!(!clips::queue(&mut conn, 999, 1).await.unwrap());
-    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM card_clips").fetch_one(&mut *conn).await.unwrap();
+    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM clip_jobs").fetch_one(&mut *conn).await.unwrap();
     assert_eq!(n, 0);
 }
 
@@ -309,7 +309,7 @@ async fn a_pack_with_a_moment_slot_queues_its_clip() {
     assert!(packs::grant(&app.state, f.a, Kind::Collection, 1, &cards, 500).await.unwrap());
     // grant's moment slot ([`packs::moment_slot`]) is in the pack, and its clip is queued with it.
     let row: (String, Option<i64>, i64) =
-        sqlx::query_as("SELECT state, from_frame, created_at FROM card_clips WHERE moment_id = ?")
+        sqlx::query_as("SELECT state, from_frame, created_at FROM clip_jobs WHERE job_kind = 'card' AND ref_id = ?")
             .bind(f.moment)
             .fetch_one(db)
             .await
@@ -332,8 +332,8 @@ async fn the_sweep_leaves_not_exact_and_failed_jobs_alone() {
 
     for (n, reason) in ["not_exact", "failed"].into_iter().enumerate() {
         sqlx::query(
-            "UPDATE card_clips SET state = 'none', reason = ?, from_frame = NULL, to_frame = NULL, attempts = 3
-             WHERE moment_id = ?",
+            "UPDATE clip_jobs SET state = 'none', reason = ?, from_frame = NULL, to_frame = NULL, attempts = 3
+             WHERE job_kind = 'card' AND ref_id = ?",
         )
         .bind(reason)
         .bind(f.moment)
@@ -594,7 +594,7 @@ async fn job(app: &TestApp, season: i64, set: i64, a: i64, no: i64) -> i64 {
     .unwrap();
     let mut conn = db.acquire().await.unwrap();
     assert!(clips::queue(&mut conn, m, 10).await.unwrap());
-    sqlx::query("UPDATE card_clips SET from_frame = 0, to_frame = 100 WHERE moment_id = ?")
+    sqlx::query("UPDATE clip_jobs SET from_frame = 0, to_frame = 100 WHERE job_kind = 'card' AND ref_id = ?")
         .bind(m)
         .execute(&mut *conn)
         .await
@@ -661,7 +661,7 @@ async fn fail(app: &TestApp, key: &str, moment: i64, reason: &str) -> reqwest::R
 }
 
 async fn age_claim(db: &SqlitePool, moment: i64, secs: i64) {
-    sqlx::query("UPDATE card_clips SET claimed_at = claimed_at - ? WHERE moment_id = ?")
+    sqlx::query("UPDATE clip_jobs SET claimed_at = claimed_at - ? WHERE job_kind = 'card' AND ref_id = ?")
         .bind(secs)
         .bind(moment)
         .execute(db)
@@ -671,7 +671,7 @@ async fn age_claim(db: &SqlitePool, moment: i64, secs: i64) {
 
 /// `(state, reason, attempts, engine)` of `moment`'s job.
 async fn job_state(db: &SqlitePool, moment: i64) -> (String, Option<String>, i64, Option<String>) {
-    sqlx::query_as("SELECT state, reason, attempts, engine FROM card_clips WHERE moment_id = ?")
+    sqlx::query_as("SELECT state, reason, attempts, engine FROM clip_jobs WHERE job_kind = 'card' AND ref_id = ?")
         .bind(moment)
         .fetch_one(db)
         .await
@@ -707,7 +707,7 @@ async fn claims_respect_slots_caps_and_order() {
         "replay": format!("/v1/clips/{m2}/replay"), "lease_secs": 120, "heartbeat_secs": 30,
     }]));
     let row: (String, Option<i64>, Option<String>) =
-        sqlx::query_as("SELECT state, claimed_by, engine FROM card_clips WHERE moment_id = ?")
+        sqlx::query_as("SELECT state, claimed_by, engine FROM clip_jobs WHERE job_kind = 'card' AND ref_id = ?")
             .bind(m2)
             .fetch_one(db)
             .await
@@ -802,7 +802,7 @@ async fn a_silent_worker_loses_its_lease_to_another() {
     assert_eq!(gpu_claim(&app, &kb, 1).await, vec![m]);
     assert_eq!(heartbeat(&app, &ka, &[m]).await, json!({ "held": [], "lost": [m] }));
     let claimed_by: Option<i64> =
-        sqlx::query_scalar("SELECT claimed_by FROM card_clips WHERE moment_id = ?").bind(m).fetch_one(db).await.unwrap();
+        sqlx::query_scalar("SELECT claimed_by FROM clip_jobs WHERE job_kind = 'card' AND ref_id = ?").bind(m).fetch_one(db).await.unwrap();
     assert_eq!(claimed_by, Some(kb_id), "A's heartbeat does not take the lease back");
 
     let res = upload(&app, &ka, m, mp4(b"from a")).await;
@@ -878,7 +878,7 @@ async fn a_second_upload_for_a_finished_job_is_dropped() {
     assert_eq!(res.json::<Value>().await.unwrap(), json!({ "moment": m, "state": "ready", "duplicate": true }));
 
     let (file, sha): (String, String) =
-        sqlx::query_as("SELECT file, sha256 FROM card_clips WHERE moment_id = ?").bind(m).fetch_one(db).await.unwrap();
+        sqlx::query_as("SELECT file, sha256 FROM clip_jobs WHERE job_kind = 'card' AND ref_id = ?").bind(m).fetch_one(db).await.unwrap();
     assert_eq!(sha, sha_hex(&x));
     let dir = app.state.cfg.replay_dir.join("ladder-clips");
     assert_eq!(std::fs::read(dir.join(&file)).unwrap(), x);
@@ -912,7 +912,7 @@ async fn a_requeued_clip_is_rendered_again_and_replaces_its_old_file() {
     sqlx::query("UPDATE card_moments SET frame = frame + 1 WHERE id = ?").bind(m).execute(db).await.unwrap();
     let mut conn = db.acquire().await.unwrap();
     assert!(clips::queue(&mut conn, m, 20).await.unwrap());
-    sqlx::query("UPDATE card_clips SET from_frame = 1, to_frame = 101 WHERE moment_id = ?")
+    sqlx::query("UPDATE clip_jobs SET from_frame = 1, to_frame = 101 WHERE job_kind = 'card' AND ref_id = ?")
         .bind(m)
         .execute(&mut *conn)
         .await
@@ -923,7 +923,7 @@ async fn a_requeued_clip_is_rendered_again_and_replaces_its_old_file() {
     let res = upload(&app, &ka, m, new.clone()).await;
     assert_eq!(res.json::<Value>().await.unwrap(), json!({ "moment": m, "state": "ready", "duplicate": false }));
     let new_name = format!("{m}-{}.mp4", &sha_hex(&new)[..12]);
-    let file: String = sqlx::query_scalar("SELECT file FROM card_clips WHERE moment_id = ?").bind(m).fetch_one(db).await.unwrap();
+    let file: String = sqlx::query_scalar("SELECT file FROM clip_jobs WHERE job_kind = 'card' AND ref_id = ?").bind(m).fetch_one(db).await.unwrap();
     assert_eq!(file, new_name);
     assert_eq!(std::fs::read(dir.join(&new_name)).unwrap(), new);
     assert!(!old_file.exists(), "the old render is gone");
@@ -952,12 +952,15 @@ async fn not_exact_is_retried_once_per_new_engine() {
     assert_eq!(claim(&app, &key, e2, 1, &caps).await, Vec::<i64>::new());
 }
 
-/// `card_clip_engines` of `moment`, by engine.
+/// `clip_job_engines` of `moment`'s card job, by engine.
 async fn not_exact_engines(db: &SqlitePool, moment: i64) -> Vec<String> {
-    sqlx::query_scalar("SELECT engine FROM card_clip_engines WHERE moment_id = ? ORDER BY engine")
-        .bind(moment)
-        .fetch_all(db)
-        .await
+    sqlx::query_scalar(
+        "SELECT e.engine FROM clip_job_engines e JOIN clip_jobs j ON j.id = e.job_id
+         WHERE j.job_kind = 'card' AND j.ref_id = ? ORDER BY e.engine",
+    )
+    .bind(moment)
+    .fetch_all(db)
+    .await
         .unwrap()
 }
 
@@ -1009,7 +1012,7 @@ async fn a_changed_moment_forgets_its_not_exact_engines() {
     assert!(clips::queue(&mut conn, m, 20).await.unwrap());
     drop(conn);
     assert_eq!(not_exact_engines(db, m).await, Vec::<String>::new());
-    sqlx::query("UPDATE card_clips SET from_frame = 1, to_frame = 101 WHERE moment_id = ?")
+    sqlx::query("UPDATE clip_jobs SET from_frame = 1, to_frame = 101 WHERE job_kind = 'card' AND ref_id = ?")
         .bind(m)
         .execute(db)
         .await
@@ -1043,7 +1046,7 @@ async fn leases_that_run_out_count_as_attempts() {
     assert_eq!(gpu_claim(&app, &key, 1).await, vec![m2]);
     assert_eq!(job_state(db, m).await, ("none".to_owned(), Some("failed".to_owned()), 3, Some(ENGINE.to_owned())));
     let claimed: (Option<i64>, Option<i64>) =
-        sqlx::query_as("SELECT claimed_by, claimed_at FROM card_clips WHERE moment_id = ?")
+        sqlx::query_as("SELECT claimed_by, claimed_at FROM clip_jobs WHERE job_kind = 'card' AND ref_id = ?")
             .bind(m)
             .fetch_one(db)
             .await
@@ -1153,7 +1156,7 @@ async fn uploads_are_checked() {
     let res = put_clip(&app, &key, m, body.clone(), &sha.to_uppercase()).await;
     assert_eq!(res.status(), 200);
     let row: (String, Option<String>, Option<String>, Option<i64>, Option<String>) =
-        sqlx::query_as("SELECT state, file, sha256, bytes, reason FROM card_clips WHERE moment_id = ?")
+        sqlx::query_as("SELECT state, file, sha256, bytes, reason FROM clip_jobs WHERE job_kind = 'card' AND ref_id = ?")
             .bind(m)
             .fetch_one(db)
             .await
@@ -1285,7 +1288,7 @@ async fn ready_clip(app: &TestApp, moment: i64, body: &[u8]) {
     let dir = app.state.cfg.replay_dir.join("ladder-clips");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join(&name), body).unwrap();
-    sqlx::query("UPDATE card_clips SET state = 'ready', file = ?, sha256 = ?, bytes = ? WHERE moment_id = ?")
+    sqlx::query("UPDATE clip_jobs SET state = 'ready', file = ?, sha256 = ?, bytes = ? WHERE job_kind = 'card' AND ref_id = ?")
         .bind(&name)
         .bind(&sha)
         .bind(body.len() as i64)
@@ -1460,7 +1463,7 @@ async fn queued_or_unknown_clips_are_404() {
     let (s1, set1, _, _, a) = two_seasons(&app).await;
     let queued = job(&app, s1, set1, a, 1).await;
     let none = job(&app, s1, set1, a, 2).await;
-    sqlx::query("UPDATE card_clips SET state = 'none', reason = 'not_exact' WHERE moment_id = ?")
+    sqlx::query("UPDATE clip_jobs SET state = 'none', reason = 'not_exact' WHERE job_kind = 'card' AND ref_id = ?")
         .bind(none)
         .execute(db)
         .await
@@ -1473,7 +1476,7 @@ async fn queued_or_unknown_clips_are_404() {
     // A ready row whose file is gone.
     let gone = job(&app, s1, set1, a, 4).await;
     ready_clip(&app, gone, &mp4(b"gone")).await;
-    let name: String = sqlx::query_scalar("SELECT file FROM card_clips WHERE moment_id = ?").bind(gone).fetch_one(db).await.unwrap();
+    let name: String = sqlx::query_scalar("SELECT file FROM clip_jobs WHERE job_kind = 'card' AND ref_id = ?").bind(gone).fetch_one(db).await.unwrap();
     std::fs::remove_file(dir.join(name)).unwrap();
 
     assert_eq!(get_clip(&app, &format!("/cards/clip/{ready}.mp4"), None).await.status(), 200);

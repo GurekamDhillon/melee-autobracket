@@ -119,7 +119,7 @@ async fn clip_json(conn: &mut SqliteConnection, moment: i64, visible: bool) -> R
                      WHEN j.state = 'ready' AND NOT (j.game_id = m.game_id AND j.side = m.side
                           AND j.event_frame = m.frame) THEN 'queued'
                      ELSE j.state END
-         FROM card_clips j JOIN card_moments m ON m.id = j.moment_id WHERE j.moment_id = ?",
+         FROM clip_jobs j JOIN card_moments m ON m.id = j.ref_id WHERE j.job_kind = 'card' AND j.ref_id = ?",
     )
     .bind(moment)
     .fetch_optional(&mut *conn)

@@ -789,8 +789,8 @@ Spec: `docs/superpowers/specs/2026-12-07-card-inspect-page-design.md` (its last 
 made after the builder check", wins over the rest). Code: `crates/server/src/card_view.rs` (the
 page and its JSON), `crates/server/src/clips.rs` (clip jobs, the worker API, serving),
 `crates/server/assets/pages/card.{html,js,css}`, `crates/server/assets/pack/b/card-view.js` and
-`crates/server/assets/pack/b/card-pose.js` (the pack opener's renderer showing one card). Tables: `card_clips`, `clip_worker_keys` (migration 0028),
-`card_clip_engines` (0029). Every route here is 404 without `[ladder]`.
+`crates/server/assets/pack/b/card-pose.js` (the pack opener's renderer showing one card). Tables: `clip_jobs` and `clip_job_engines` (migration 0034, which
+replaced 0028's `card_clips` and 0029's `card_clip_engines`), `clip_worker_keys` (0028). Every route here is 404 without `[ladder]`.
 
 Worker: pending (desktop, Tasks 10-11 of `docs/superpowers/plans/2026-12-07-card-inspect-page.md`).
 The server side below is built and tested; nothing renders clips until a worker runs, so every
@@ -850,13 +850,16 @@ late opt-out is never answered from a cache). Both carry `Vary: Cookie`.
 ### Clip jobs
 
 Clips are for moment cards only: a moment card is one exact moment (game, side, frame, move).
-Move and whiff cards get no clip. One `card_clips` row per moment, keyed by the moment id:
+Move and whiff cards get no clip. One `clip_jobs` row per moment, `job_kind = 'card'` and `ref_id`
+the moment id (the other kind, `highlight`, is a ladder highlight's render). The card jobs that
+migration 0034 moved from `card_clips` kept `id = moment id`, so their files kept their names;
+new jobs get ids above every migrated one, and an id is never reused (`AUTOINCREMENT`).
 
 - **Queued** when a pack grants the moment (`packs::grant`, in the grant's transaction) and by
   the sweep that runs after every move-stats tick (`moments::after_tick` → `clips::sweep`): every
   moment with `granted = 1` or a `card_collection` row gets a job. Idempotent: an existing job is
   left alone, unless the moment's `(game_id, side, frame)` changed, when it is reset to `queued`
-  with no window, no attempts, no claim, no file and no `card_clip_engines` rows.
+  with no window, no attempts, no claim, no file and no `clip_job_engines` rows.
 - **Window.** The sweep reads the replay (`<replay_dir>/ladder/<set>/<sha>.slp`) for the hit of
   the moment's move and stores Slippi frames `from_frame ..= to_frame`:
   `from = max(start - 60, -123)`, `to = min(hit + 90, from + 480, last_frame)`. That is about 1 s
@@ -876,7 +879,7 @@ Move and whiff cards get no clip. One `card_clips` row per moment, keyed by the 
   later full-game kind sorts after every moment job.
 - **Not exact.** A worker that finds the game does not play back exactly fails the job
   `not_exact`: it becomes `none`/`not_exact`, and its engine build is recorded in
-  `card_clip_engines`. A `none`/`not_exact` job is claimed again only by an engine build not yet
+  `clip_job_engines`. A `none`/`not_exact` job is claimed again only by an engine build not yet
   listed for that moment: one retry per new build, never a loop on the same one.
 - **Attempts.** `encoder` and `error` failures count an attempt; so does a lease that ran out and
   is taken over by another claim. At `MAX_ATTEMPTS` (3) the job becomes `none`/`failed` (a
@@ -911,9 +914,9 @@ accepted on worker routes, and a worker key is never accepted on organiser route
   order: 409 `lease` (this key does not hold the live lease), 413 `too_large` (over
   `clip_max_bytes`), 400 `not_mp4` (no `ftyp` box at offset 4), 400 `sha` (the header is not the
   body's SHA-256). A good upload is written to a temporary file and renamed to
-  `<replay_dir>/ladder-clips/<moment>-<sha[..12]>.mp4` inside the write transaction that checks
+  `<replay_dir>/ladder-clips/<job>-<sha[..12]>.mp4` (the job id) inside the write transaction that checks
   the lease again; the row stores the bare file name, the sha and the size, the key's
-  `done_total` goes up, and every older `<moment>-*.mp4` of that moment (a render from before a
+  `done_total` goes up, and every older `<job>-*.mp4` of that job (a render from before a
   re-queue) is deleted.
 - **Fail** (`POST /v1/clips/{moment}/fail`, `{reason}`, lease required): `not_exact`, `encoder`,
   `paused` or `error`, as under Clip jobs.
@@ -929,13 +932,13 @@ owner plays, upload or fail) is pending: Tasks 10-11, on the desktop.
 ### Storage
 
 Clips live in `<replay_dir>/ladder-clips/` (created on the first upload), beside the replays,
-and are kept as long as the replays are. A `card_clips` row is deleted with its moment
-(`ON DELETE CASCADE`), but its file is not: there is no clip cleanup yet, so files whose row is
+and are kept as long as the replays are. A card job is deleted with its moment (trigger
+`clip_jobs_card_gone`), but its file is not: there is no clip cleanup yet, so files whose row is
 gone (and the file of a re-queued job until its next upload replaces it) are swept by hand.
 
 `docs/backup.md`: the nightly backup covers the SQLite database and, when configured, Zitadel; it
 does not cover `replay_dir`. Uploaded replays are not backed up, and neither are the clips in `ladder-clips/` (they can be rendered again from the replays).
-The `card_clips` rows are in the database, so a restored database may name clip files that a
+The `clip_jobs` rows are in the database, so a restored database may name clip files that a
 lost disk no longer has; those clips answer 404 until their rows are reset to `queued` by hand.
 
 ### Worker keys
