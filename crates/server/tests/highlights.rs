@@ -938,8 +938,8 @@ async fn only_the_embed_may_be_framed_by_x() {
     for p in [&embed, &page, &grid] {
         assert!(p.contains("media-src 'self'"), "{p}");
     }
-    let ladder = csp(&get(&app, "/ladder").await);
-    assert!(!ladder.contains("twitter.com") && !ladder.contains("media-src"), "{ladder}");
+    let players = csp(&get(&app, "/players").await);
+    assert!(!players.contains("twitter.com") && !players.contains("media-src"), "{players}");
 }
 
 // --- Admin Highlights section (Task 10) ---
@@ -1046,4 +1046,80 @@ async fn admin_highlight_routes_need_an_admin() {
     assert_eq!(anon.status(), 401);
     let hidden: Option<i64> = sqlx::query_scalar("SELECT hidden_at FROM highlights WHERE id = ?").bind(id).fetch_one(&app.state.db).await.unwrap();
     assert!(hidden.is_none());
+}
+
+// --- Featured strips (Task 11) ---
+
+async fn featured(app: &TestApp, query: &str) -> Vec<String> {
+    let res = get(app, &format!("/v1/highlights/featured{query}")).await;
+    assert_eq!(res.status(), 200);
+    let v: Value = res.json().await.unwrap();
+    v["clips"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            assert!(c["media"].as_str().unwrap().starts_with("/highlights/media/"), "{c}");
+            c["share_id"].as_str().unwrap().to_owned()
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn featured_strip_order_and_rules() {
+    let app = app().await;
+    let db = &app.state.db;
+    let w1 = ready(&app).await.0;
+    // A second set between c and d, rendered too: one of its clips stays unfeatured.
+    let w2 = world_of(&app, "c", "d").await;
+    assert_eq!(pick::pick_sets(&app.state, 200).await.unwrap(), 1);
+    let key = worker_key(&app).await;
+    assert_eq!(render_all(&app, &key).await.len(), 3);
+    let one = |set: i64| async move {
+        sqlx::query_as::<_, (i64, String)>("SELECT id, share_id FROM highlights WHERE set_id = ? ORDER BY id LIMIT 1")
+            .bind(set)
+            .fetch_one(db)
+            .await
+            .unwrap()
+    };
+    let (a1, s1) = one(w1.set).await;
+    let (c1, s2) = one(w2.set).await;
+    let (a2, s3): (i64, String) = sqlx::query_as("SELECT id, share_id FROM highlights WHERE set_id = ? ORDER BY id LIMIT 1 OFFSET 1")
+        .bind(w1.set)
+        .fetch_one(db)
+        .await
+        .unwrap();
+    for (id, rank) in [(a1, 2), (c1, 1), (a2, 3)] {
+        sqlx::query("UPDATE highlights SET featured_at = 1, feature_rank = ? WHERE id = ?").bind(rank).bind(id).execute(db).await.unwrap();
+    }
+    assert_eq!(featured(&app, "").await, [s2.clone(), s1.clone(), s3.clone()]);
+    // d says no to featuring: c and d's clip drops.
+    sqlx::query("UPDATE accounts SET hl_feature = 0 WHERE id = ?").bind(w2.b).execute(db).await.unwrap();
+    assert_eq!(featured(&app, "").await, [s1.clone(), s3.clone()]);
+    // One player's strip: only their clips, and their list setting applies too.
+    assert_eq!(featured(&app, &format!("?player={}", w1.a)).await, [s1.clone(), s3.clone()]);
+    assert_eq!(featured(&app, &format!("?player={}", w2.a)).await, Vec::<String>::new());
+    sqlx::query("UPDATE accounts SET hl_list = 0 WHERE id = ?").bind(w1.a).execute(db).await.unwrap();
+    assert_eq!(featured(&app, &format!("?player={}", w1.a)).await, Vec::<String>::new());
+    assert_eq!(featured(&app, "").await, [s1.clone(), s3.clone()], "the site-wide strip does not need the list");
+    // A hidden featured clip drops.
+    assert!(hide(&app, a1, 5).await);
+    assert_eq!(featured(&app, "").await, [s3]);
+}
+
+#[tokio::test]
+async fn the_strip_pages_may_play_clips() {
+    let app = app().await;
+    for path in ["/", "/ladder", "/stream", "/highlights"] {
+        let res = get(&app, path).await;
+        assert_eq!(res.status(), 200, "{path}");
+        let csp = hdr(&res, "content-security-policy");
+        assert_eq!(csp.matches("media-src 'self'").count(), 1, "{path}: {csp}");
+        let html = res.text().await.unwrap();
+        if path != "/highlights" {
+            assert!(html.contains(r#"id="hl-strip""#), "{path}");
+        }
+    }
+    let html = get(&app, "/players").await.text().await.unwrap();
+    assert!(!html.contains(r#"id="hl-strip""#));
 }

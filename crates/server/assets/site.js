@@ -1188,7 +1188,52 @@ const AB = (function () {
       .catch(() => {});
   }
 
+  // A featured highlights strip into `host` (an empty element, hidden until there is a clip):
+  // /v1/highlights/featured with `query` (e.g. "?player=12"). Nothing at all, heading included,
+  // when there are no clips or the request fails. A clip is a muted preview that plays while
+  // the pointer or the focus is on it; a click plays it with its sound and controls.
+  function highlightStrip(host, query) {
+    if (!host) return;
+    getJson("/v1/highlights/featured" + (query || "")).then((d) => {
+      if (!d || !Array.isArray(d.clips) || !d.clips.length) return;
+      const head = el("div", "ld-panel-head hls-head");
+      const all = el("a", "t-label", "Highlights");
+      all.href = "/highlights";
+      head.append(all);
+      const row = el("div", "hls-row");
+      for (const c of d.clips) {
+        const v = el("video", "hls-clip");
+        v.muted = true;
+        v.loop = true;
+        v.playsInline = true;
+        v.preload = "metadata";
+        v.tabIndex = 0;
+        if (c.poster) v.poster = c.poster;
+        v.src = c.media;
+        v.setAttribute("aria-label", c.players.map((p) => p.name).join(" · "));
+        const play = () => { v.play().catch(() => {}); };
+        const stop = () => { if (!v.controls) v.pause(); };
+        v.addEventListener("pointerenter", play);
+        v.addEventListener("pointerleave", stop);
+        v.addEventListener("focus", play);
+        v.addEventListener("blur", stop);
+        v.addEventListener("click", () => {
+          if (v.controls) return;
+          v.controls = true;
+          v.muted = false;
+          v.loop = false;
+          v.currentTime = 0;
+          play();
+        });
+        row.append(v);
+      }
+      host.replaceChildren(head, row);
+      host.hidden = false;
+    }).catch(() => {});
+  }
+
   return {
+    highlightStrip,
     ladderRows, entrantLadder, packMessage, packOverlay, packPrompt,
     el, icon, getJson, setNotice,
     STATE_LABEL, ROUND_NAMES, roundName, ordinal,

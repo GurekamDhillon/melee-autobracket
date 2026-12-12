@@ -480,7 +480,10 @@ fn assemble(name: &str, title: &str, body: &str, script: &str) -> Page {
     } else {
         format!("{title} · melee.rs")
     };
-    let page = fill(SHELL, name, &tab, title, &style, body, &script);
+    let mut page = fill(SHELL, name, &tab, title, &style, body, &script);
+    if MEDIA_PAGES.contains(&name) {
+        page.csp.push_str("; media-src 'self'");
+    }
     if engine {
         Page { csp: wasm_csp(&page.csp), ..page }
     } else {
@@ -629,10 +632,16 @@ fn card_csp(base: &str) -> String {
     format!("{csp}; media-src 'self'")
 }
 
-/// The page `name` with `extra_head` before `</head>` (as [`page_with_head`]), under its policy
-/// plus `media-src 'self'`: the highlight pages play clips from this server.
+/// Pages that play highlight clips from this server: their policy gains `media-src 'self'`
+/// ([`assemble`]). The Highlights pages, the admin page's previews, and the four pages with a
+/// featured strip (`AB.highlightStrip`).
+const MEDIA_PAGES: &[&str] = &["highlights", "highlight", "admin", "home", "ladder", "ladder-player", "stream"];
+
+/// The page `name` with `extra_head` before `</head>` (as [`page_with_head`]); a name in
+/// [`MEDIA_PAGES`] plays clips under its own policy.
 pub(crate) fn media_page(name: &'static str, extra_head: &str) -> Response {
-    page_with(name, |p| format!("{}; media-src 'self'", p.csp), extra_head)
+    debug_assert!(MEDIA_PAGES.contains(&name));
+    page_with_head(name, extra_head)
 }
 
 /// The hosts that may frame a highlight's player ([`highlight_embed`]): X's, for

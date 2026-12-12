@@ -460,6 +460,32 @@ pub async fn list(
     Ok((out, if more { last } else { None }))
 }
 
+/// Clips on a featured strip.
+pub const FEATURED: i64 = 12;
+
+/// The featured strip: up to [`FEATURED`] clips visible for [`Use::Feature`], in rank order. With
+/// `player`, only that player's clips, and [`Use::List`] must allow them too (a player whose
+/// Highlights page setting is Off has no clips on the player pages).
+pub async fn featured(conn: &mut SqliteConnection, player: Option<i64>) -> Result<Vec<Value>, sqlx::Error> {
+    let sql = format!(
+        "SELECT h.share_id FROM {FROM_SQL}
+         WHERE {BASE_SQL} AND {feature}
+           AND (?1 IS NULL OR ((s.a = ?1 OR s.b = ?1) AND {list}))
+         ORDER BY h.feature_rank, h.featured_at, h.id LIMIT ?2",
+        feature = use_sql(Use::Feature),
+        list = use_sql(Use::List),
+    );
+    let ids: Vec<String> =
+        sqlx::query_scalar(sqlx::AssertSqlSafe(sql)).bind(player).bind(FEATURED).fetch_all(&mut *conn).await?;
+    let mut out = Vec::new();
+    for s in ids {
+        if let Some(c) = load(conn, &s).await? {
+            out.push(clip_json(conn, &c, Media::List).await?);
+        }
+    }
+    Ok(out)
+}
+
 /// Which addresses a [`clip_json`] points at: the share link's (`/clips/...`) or the list's
 /// (`/highlights/media/...`, which follows the list and feature settings, not the share one).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

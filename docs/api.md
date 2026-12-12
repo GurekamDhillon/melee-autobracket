@@ -1713,6 +1713,7 @@ view is `docs/ladder.md`, "Highlights"). Every route answers 404 without `[ladde
 | GET, HEAD | `/clips/{share_id}.jpg` | as above | the poster, `image/jpeg` |
 | GET, HEAD | `/highlights/media/{share_id}.mp4`, `.jpg` | public | the clip and poster the Highlights page and the featured strips play |
 | GET | `/v1/highlights?player=&char=&before=` | public | `{"clips": [ClipJson], "next": <highlight id>\|null}`: 30 per page, newest first |
+| GET | `/v1/highlights/featured?player=` | public | `{"clips": [ClipJson]}`: the featured strip, up to 12 in rank order; with `player`, only that player's clips, and their Highlights page setting must allow them too |
 | GET | `/v1/highlights/{share_id}` | public (a session counts for the set's players) | one `ClipJson` |
 
 **Pages.** `GET /highlights`: the Highlights page (the list, with a player and a character
@@ -1754,6 +1755,7 @@ side), `char` an external character id (either side), `before` the `next` of the
 | `/clips/...`, `/v1/highlights/{share_id}` | Share links (`hl_share`); the set's two players see their own clips whatever the setting |
 | `/highlights/media/...` | Highlights page (`hl_list`) or Featured on site (`hl_feature`, a featured clip) |
 | `/v1/highlights` | Highlights page (`hl_list`) |
+| `/v1/highlights/featured` | Featured on site (`hl_feature`, a featured clip); with `player`, Highlights page (`hl_list`) too |
 
 Anything not shown is 404, the same as an unknown id.
 

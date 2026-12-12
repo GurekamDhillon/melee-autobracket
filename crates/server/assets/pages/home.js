@@ -500,4 +500,5 @@
   }
 
   AB.poll(refresh, POLL_MS);
+  AB.highlightStrip(document.getElementById("hl-strip"), "");
 })();

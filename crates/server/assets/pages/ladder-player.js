@@ -179,4 +179,6 @@
     creditIfArt($("main"));
     $("main").removeAttribute("aria-busy");
   }).catch((e) => setNotice("status", "Error " + (e.status || "–")));
+  // This player's featured clips (their Highlights page setting applies too).
+  if (/^\d+$/.test(id)) AB.highlightStrip(document.getElementById("hl-strip"), "?player=" + id);
 })();

@@ -153,6 +153,34 @@ async fn list_route(State(state): State<AppState>, q: Result<Query<ListQuery>, a
     res
 }
 
+#[derive(Deserialize)]
+struct FeaturedQuery {
+    player: Option<i64>,
+}
+
+/// `GET /v1/highlights/featured?player=` → `{"clips": [ClipJson]}`: the featured strip
+/// ([`super::featured`]), media from `/highlights/media/`.
+async fn featured_route(
+    State(state): State<AppState>,
+    q: Result<Query<FeaturedQuery>, axum::extract::rejection::QueryRejection>,
+) -> Response {
+    let r = async {
+        if state.cfg.ladder.is_none() {
+            return Err(none());
+        }
+        let Query(q) = q.map_err(|_| ApiError::coded(StatusCode::BAD_REQUEST, "bad_request", "bad query"))?;
+        let mut conn = state.db.acquire().await?;
+        let clips = super::featured(&mut conn, q.player).await?;
+        Ok(Json(json!({ "clips": clips })).into_response())
+    }
+    .await;
+    let mut res = finish(r);
+    if res.status() == StatusCode::OK {
+        res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    }
+    res
+}
+
 /// `GET /v1/highlights/{share}` → one ClipJson under [`Use::Share`] (the set's players pass the use
 /// check), its media the share link's.
 async fn one_route(
@@ -287,6 +315,7 @@ pub fn router() -> Router<AppState> {
         .route("/clips/{file}", get(share_file_route))
         .route("/highlights/media/{file}", get(media_route))
         .route("/v1/highlights", get(list_route))
+        .route("/v1/highlights/featured", get(featured_route))
         .route("/v1/highlights/{share}", get(one_route))
         .merge(super::player::router())
 }

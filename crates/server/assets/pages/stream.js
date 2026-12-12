@@ -604,4 +604,5 @@
 
   AB.poll(refreshEvents, EVENTS_MS);
   AB.poll(refreshLive, LIVE_MS);
+  AB.highlightStrip(document.getElementById("hl-strip"), "");
 })();
