@@ -29,6 +29,14 @@ pub const MAX_VIEWERS_PER_IP: usize = 4;
 /// Largest message a viewer may send (it sends nothing but close frames).
 pub const MAX_VIEWER_MESSAGE_BYTES: usize = 1024;
 
+/// Most event bytes one game may carry (as the ladder relay's largest followed file).
+pub const MAX_GAME_EVENT_BYTES: u64 = 64 * 1024 * 1024;
+/// Most stored messages one game may carry (an hour of frames, one message each, with room).
+pub const MAX_GAME_MESSAGES: u64 = 400_000;
+/// A game whose source sent nothing for this long may be taken over by another source
+/// ([`LiveSet::claim`]).
+pub const STALE_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Slippi's Frame Start event: the first event of every frame, so the end of a game's head.
 const FRAME_START: u8 = 0x3A;
 /// Slippi's Pre-Frame Update, for streams without Frame Start events.
@@ -57,8 +65,32 @@ struct SetInner {
     per_ip: HashMap<IpAddr, usize>,
 }
 
+/// Who feeds a set's game into the relay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// A bracket host's engine (`/v1/sets/{event}/{set}/games/{n}/live`), or the demo.
+    Host,
+    /// The ladder viewer tailing a broadcast's growing `.slp` ([`crate::ladder::relay`]).
+    Viewer,
+    /// A ladder player's own game client pushing its game (`/ladder/api/sets/{set}/games/{n}/live`),
+    /// by account id.
+    Push(i64),
+}
+
+/// Why [`LiveSet::claim`] refused a source.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Busy {
+    /// Another source already fed this game number.
+    SameGame,
+    /// Another source's game is still running (not ended, fed within [`STALE_AFTER`]).
+    Running,
+}
+
 struct Game {
     game_no: i64,
+    source: Source,
+    /// When the game last had a message stored (or was claimed).
+    touched: std::time::Instant,
     /// The next cursor the server needs (the one after the last message stored).
     next_cursor: u64,
     /// Messages up to the first frame, for viewers who join later.
@@ -173,10 +205,33 @@ impl LiveSet {
     /// message makes it stop). Returns the connection's generation.
     pub fn connect(&self, game_no: i64, now: i64) -> u64 {
         let mut inner = self.lock();
+        Self::take(&mut inner, game_no, Source::Host, now)
+    }
+
+    /// [`LiveSet::connect`] for a ladder source, first source wins: refused while another
+    /// source's game runs (not ended and fed within [`STALE_AFTER`]), and always for a game
+    /// number another source already fed, so one game is never fed twice. The same source
+    /// reconnecting to its game resumes it (the cursor dedups what it sends again).
+    pub fn claim(&self, game_no: i64, source: Source, now: i64) -> Result<u64, Busy> {
+        let mut inner = self.lock();
+        if let Some(g) = inner.game.as_ref().filter(|g| g.source != source) {
+            if g.game_no == game_no {
+                return Err(Busy::SameGame);
+            }
+            if !g.ended && g.touched.elapsed() < STALE_AFTER {
+                return Err(Busy::Running);
+            }
+        }
+        Ok(Self::take(&mut inner, game_no, source, now))
+    }
+
+    fn take(inner: &mut SetInner, game_no: i64, source: Source, now: i64) -> u64 {
         inner.generation += 1;
-        if inner.game.as_ref().is_none_or(|g| g.game_no != game_no) {
+        if inner.game.as_ref().is_none_or(|g| g.game_no != game_no || g.source != source) {
             inner.game = Some(Game {
                 game_no,
+                source,
+                touched: std::time::Instant::now(),
                 next_cursor: 0,
                 head: Vec::new(),
                 head_bytes: 0,
@@ -188,8 +243,15 @@ impl LiveSet {
                 messages: 0,
                 event_bytes: 0,
             });
+        } else if let Some(g) = inner.game.as_mut() {
+            g.touched = std::time::Instant::now();
         }
         inner.generation
+    }
+
+    /// The source feeding the current game, if there is one.
+    pub fn source(&self) -> Option<Source> {
+        self.lock().game.as_ref().map(|g| g.source)
     }
 
     /// Whether connection `generation` is still the current one.
@@ -225,6 +287,9 @@ impl LiveSet {
         if cursor < g.next_cursor {
             return Ingest::Ok; // resent after a reconnect: already stored
         }
+        if g.messages >= MAX_GAME_MESSAGES {
+            return Ingest::Close("game too long");
+        }
         if cursor > g.next_cursor {
             // The sender skipped ahead to stay current (section 5): accept, record, carry on.
             g.gaps.push((g.next_cursor, cursor));
@@ -237,6 +302,9 @@ impl LiveSet {
             let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(payload) else {
                 return Ingest::Close("payload is not base64");
             };
+            if g.event_bytes + bytes.len() as u64 > MAX_GAME_EVENT_BYTES {
+                return Ingest::Close("game too large");
+            }
             g.event_bytes += bytes.len() as u64;
             out["payload"] = Value::from(payload);
             let first = bytes.first().copied();
@@ -249,6 +317,7 @@ impl LiveSet {
         }
         g.next_cursor = cursor + 1;
         g.messages += 1;
+        g.touched = std::time::Instant::now();
         let msg: Arc<str> = out.to_string().into();
         if !g.head_done && g.head_bytes + msg.len() <= MAX_HEAD_BYTES {
             g.head_bytes += msg.len();
@@ -319,5 +388,61 @@ impl Drop for Viewer {
                 inner.per_ip.remove(&self.ip);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn msg(kind: &str, cursor: u64, payload: Option<&[u8]>) -> String {
+        let mut v = json!({ "type": kind, "cursor": cursor, "next_cursor": cursor + 1 });
+        if let Some(p) = payload {
+            v["payload"] = Value::from(base64::engine::general_purpose::STANDARD.encode(p));
+        }
+        v.to_string()
+    }
+
+    #[test]
+    fn claim_first_source_wins() {
+        let s = LiveSet { tx: broadcast::channel(4).0, inner: Mutex::default() };
+        let g = s.claim(1, Source::Push(7), 0).unwrap();
+        assert_eq!(s.ingest(g, &msg("start_game", 0, None)), Ingest::Ok);
+        // another source: the same game never, another game not while this one runs
+        assert_eq!(s.claim(1, Source::Viewer, 0), Err(Busy::SameGame));
+        assert_eq!(s.claim(2, Source::Viewer, 0), Err(Busy::Running));
+        assert_eq!(s.claim(1, Source::Push(8), 0), Err(Busy::SameGame));
+        // the same source resumes its game (its cursor kept)
+        let g2 = s.claim(1, Source::Push(7), 0).unwrap();
+        assert!(!s.current(g) && s.current(g2));
+        assert_eq!(s.ingest(g2, r#"{"type":"connect_request","cursor":0}"#), Ingest::Reply(1));
+        assert_eq!(s.ingest(g2, &msg("end_game", 1, None)), Ingest::Ok);
+        // ended: the next game is anyone's, game 1 stays the first source's
+        assert_eq!(s.claim(1, Source::Viewer, 0), Err(Busy::SameGame));
+        let g3 = s.claim(2, Source::Viewer, 0).unwrap();
+        assert_eq!(s.source(), Some(Source::Viewer));
+        assert_eq!(s.ingest(g3, r#"{"type":"connect_request","cursor":0}"#), Ingest::Reply(0));
+    }
+
+    #[test]
+    fn a_game_has_a_message_cap() {
+        let s = LiveSet { tx: broadcast::channel(4).0, inner: Mutex::default() };
+        let g = s.claim(1, Source::Push(1), 0).unwrap();
+        for c in 0..MAX_GAME_MESSAGES {
+            assert_eq!(s.ingest(g, &msg("game_event", c, Some(&[0x3A]))), Ingest::Ok);
+        }
+        assert_eq!(s.ingest(g, &msg("game_event", MAX_GAME_MESSAGES, Some(&[0x3A]))), Ingest::Close("game too long"));
+    }
+
+    #[test]
+    fn a_game_has_a_byte_cap() {
+        let s = LiveSet { tx: broadcast::channel(4).0, inner: Mutex::default() };
+        let g = s.claim(1, Source::Push(1), 0).unwrap();
+        let chunk = vec![0x3Au8; 40 * 1024];
+        let n = MAX_GAME_EVENT_BYTES / chunk.len() as u64;
+        for c in 0..n {
+            assert_eq!(s.ingest(g, &msg("game_event", c, Some(&chunk))), Ingest::Ok);
+        }
+        assert_eq!(s.ingest(g, &msg("game_event", n, Some(&chunk))), Ingest::Close("game too large"));
     }
 }

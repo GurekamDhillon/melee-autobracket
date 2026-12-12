@@ -504,6 +504,43 @@ link asks: `{event_id: 0, set_id, watch_url}` while the player is in an active s
 of, else 404. `watch_url` is `[ladder] site` with `https` -> `wss` (`http` -> `ws`) and
 `/v1/live/0/{set}`. Nothing here is read by ingest or ratings.
 
+### Our game client pushes its own game (`ladder/live_push.rs`)
+
+Our game does not broadcast through Slippi, so the viewer never sees its games. Instead, during a
+ladder game the client streams the game's `.slp` event bytes itself:
+
+    GET /ladder/api/sets/{set}/games/{n}/live    (WebSocket, Authorization: Bearer <game sign-in token>)
+
+The messages are the live relay's ingest messages (docs/design/live-relay.md section 3:
+`connect_request` / `connect_reply`, `start_game`, `game_event` with base64 `payload`, `end_game`,
+`keepalive`; cursors per game from 0) and go into the same stream as the viewer's (event `0`, the
+set's id), so viewers cannot tell the source. The shared fixture
+`crates/server/tests/fixtures/ladder_live_push.jsonl` (also in the game repo,
+`rust/melee/tests/fixtures/`) is the contract: an input of raw event bytes and the exact messages a
+client sends for it; both sides are tested against it.
+
+- **Auth and checks, before the upgrade:** a Bearer token is required (401 `bearer_required`; a
+  browser session cookie is not enough); the account plays the set (404 `no such set` otherwise,
+  the same answer for an unknown set); a ladder set (409 `bracket_set` for a bracket set's row),
+  in play (409 `not_active`); `1 <= n <= 2 * best_of + 4` (400 `bad_game`); at most 30 connection
+  attempts per set per minute (429).
+- **First source wins.** One feeder per set at a time: while the viewer follows a broadcast of the
+  set or the other player's client pushes, a push is refused (409 `fed_elsewhere`), and the
+  viewer does not follow a broadcast's game while a push holds the set. A game number another
+  source already fed is refused to everyone else (409 `fed_elsewhere`), and a game another source
+  is still feeding (not ended, a message within 10 s) blocks other sources' next game. The same
+  account's newer connection replaces its older one.
+- **Resume:** on every connection the client sends `connect_request`; the server answers
+  `connect_reply` with the next cursor it needs, and the client sends from there (it keeps the
+  whole game). Messages below the server's cursor are ignored, so a resend is harmless.
+- **Caps:** 64 KiB per message (larger ends the connection), 64 MiB of event bytes and 400 000
+  messages per game, 2000 messages a second per connection (more are read later, not refused),
+  30 s idle; a set leaving play ends the connection.
+- **Who pushes:** the game client pushes only for a ladder set (never a bracket set, Slippi ranked,
+  unranked or direct, or a replay), and only the player whose connect code sorts first (byte
+  order, normalised `TAG#123`) does, so two of our clients never both push; the server's first-source
+  rule is the backstop.
+
 ## Discord posts
 
 A finished set queues a one-line post in `ladder_posts`, for example

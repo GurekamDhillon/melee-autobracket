@@ -45,6 +45,10 @@ unless the key is a player of the set (the host, slot 0, in v1), 404 for an unkn
 protocols; the client logs it and retries with backoff (500 ms doubling to 8 s), so a 4xx that will
 not change should be rare (the client gives up only when its game is over, section 5).
 
+A ladder player's game client uses the same messages on `GET /ladder/api/sets/{set}/games/{n}/live`,
+authenticated with its ladder sign-in token instead of a signature (docs/ladder.md, "Our game client
+pushes its own game").
+
 ## 3. Messages
 
 Every message, both directions, is one **text frame** holding one JSON object. The engine-to-server

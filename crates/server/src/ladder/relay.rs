@@ -23,7 +23,8 @@ use base64::Engine as _;
 use ladder_viewer::Broadcast;
 use serde_json::{json, Value};
 
-use crate::live::{Ingest, LiveSet};
+use super::live_push::PUSH_CONNECTS_PER_MINUTE;
+use crate::live::{Ingest, LiveSet, Source};
 use crate::routes::ApiError;
 use crate::state::AppState;
 
@@ -53,26 +54,88 @@ const PRE_FRAME: u8 = 0x37;
 const GAME_END: u8 = 0x39;
 const FRAME_START: u8 = 0x3A;
 
-/// The sets with a follower running (one per set: a second broadcast of the same set is not
-/// fed in while the first one's game runs).
+/// Who feeds a set's game now: the viewer tailing a broadcast, or a player's own client pushing
+/// (one source per set at a time; the first one in keeps it until it lets go).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Feeder {
+    Viewer,
+    /// A push connection: the pushing account and the connection's number.
+    Push { account: i64, conn: u64 },
+}
+
+/// The sets with a feeder running (one per set: a second source for the same set is not fed in
+/// while the first one's game runs). See [`super::live_push`] for the rule.
 #[derive(Default)]
-pub struct Followers(std::sync::Mutex<std::collections::HashSet<i64>>);
+pub struct Followers {
+    sets: std::sync::Mutex<std::collections::HashMap<i64, Feeder>>,
+    next_conn: std::sync::atomic::AtomicU64,
+    /// Push connection attempts per set in the last minute (the connect rate cap).
+    attempts: std::sync::Mutex<std::collections::HashMap<i64, std::collections::VecDeque<std::time::Instant>>>,
+}
 
 impl Followers {
+    fn lock(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<i64, Feeder>> {
+        self.sets.lock().unwrap_or_else(|e| e.into_inner())
+    }
     fn claim(&self, set: i64) -> bool {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).insert(set)
+        let mut sets = self.lock();
+        if sets.contains_key(&set) {
+            return false;
+        }
+        sets.insert(set, Feeder::Viewer);
+        true
     }
     fn release(&self, set: i64) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(&set);
+        let mut sets = self.lock();
+        if sets.get(&set) == Some(&Feeder::Viewer) {
+            sets.remove(&set);
+        }
     }
-    /// Whether a game of `set` is being followed now (it is being played).
+    /// A push connection of `account` takes `set`: refused while the viewer or the other player
+    /// feeds it; the same account's newer connection replaces its older one (a reconnect).
+    /// Returns the connection's number.
+    pub(crate) fn claim_push(&self, set: i64, account: i64) -> Option<u64> {
+        let mut sets = self.lock();
+        match sets.get(&set) {
+            None => {}
+            Some(Feeder::Push { account: a, .. }) if *a == account => {}
+            Some(_) => return None,
+        }
+        let conn = self.next_conn.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        sets.insert(set, Feeder::Push { account, conn });
+        Some(conn)
+    }
+    pub(crate) fn release_push(&self, set: i64, conn: u64) {
+        let mut sets = self.lock();
+        if matches!(sets.get(&set), Some(Feeder::Push { conn: c, .. }) if *c == conn) {
+            sets.remove(&set);
+        }
+    }
+    /// One more push connection attempt on `set`: false past [`PUSH_CONNECTS_PER_MINUTE`].
+    pub(crate) fn attempt(&self, set: i64) -> bool {
+        let now = std::time::Instant::now();
+        let mut all = self.attempts.lock().unwrap_or_else(|e| e.into_inner());
+        all.retain(|_, q| q.back().is_some_and(|t| now.duration_since(*t) < Duration::from_secs(60)));
+        let q = all.entry(set).or_default();
+        while q.front().is_some_and(|t| now.duration_since(*t) >= Duration::from_secs(60)) {
+            q.pop_front();
+        }
+        if q.len() >= PUSH_CONNECTS_PER_MINUTE {
+            return false;
+        }
+        q.push_back(now);
+        true
+    }
+    /// Whether a game of `set` is being fed now (it is being played).
     pub fn following(&self, set: i64) -> bool {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).contains(&set)
+        self.lock().contains_key(&set)
     }
 }
 
 pub fn router() -> Router<AppState> {
-    Router::new().route("/ladder/api/spectate/{code}", get(lookup))
+    Router::new()
+        .route("/ladder/api/spectate/{code}", get(lookup))
+        .route("/ladder/api/sets/{set}/games/{n}/live", get(super::live_push::push))
 }
 
 /// The active set `broadcast` belongs to (its code is one of the set's two codes).
@@ -137,7 +200,9 @@ pub fn prune(state: &AppState, active: &[(i64, String, String)]) {
 /// `game_no`: `start_game`, one `game_event` per frame (whole events only), `end_game` after
 /// the Game End event (or once the file's raw length is final). Returns the messages sent.
 pub async fn follow(live: &LiveSet, game_no: i64, path: &Path, now: i64) -> Result<u64, String> {
-    let generation = live.connect(game_no, now);
+    let generation = live
+        .claim(game_no, Source::Viewer, now)
+        .map_err(|b| format!("another source feeds this set ({b:?})"))?;
     let mut cursor = 0u64;
     let mut send = |kind: &str, payload: Option<&[u8]>| -> Result<(), String> {
         let mut msg = json!({ "type": kind, "cursor": cursor, "next_cursor": cursor + 1 });
