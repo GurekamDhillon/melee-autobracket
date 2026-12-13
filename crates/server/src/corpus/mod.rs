@@ -220,6 +220,41 @@ pub async fn saves_replays(conn: &mut SqliteConnection, account: i64) -> Result<
     Ok(v.is_none_or(|v| v != 0))
 }
 
+/// Rated players a season needs before its bands are used (each band then holds a dozen or
+/// more): below it every upload is `unknown`, so a band cannot point at one player (review L2).
+pub const BAND_MIN_POPULATION: i64 = 50;
+
+/// The uploader's skill band in their latest rated season: its quartile by rating, named
+/// `low`, `mid`, `high` or `top`; `unknown` when unrated or the season has fewer than
+/// [`BAND_MIN_POPULATION`] rated players. No number is written (review L2).
+pub async fn skill_band(conn: &mut SqliteConnection, account: i64) -> Result<String, sqlx::Error> {
+    let mine: Option<(i64, f64)> = sqlx::query_as(
+        "SELECT season_id, rating FROM ladder_ratings WHERE account_id = ? ORDER BY season_id DESC LIMIT 1",
+    )
+    .bind(account)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some((season, rating)) = mine.filter(|m| m.1.is_finite()) else { return Ok("unknown".into()) };
+    let (all, below): (i64, i64) = sqlx::query_as(
+        "SELECT COUNT(*), COALESCE(SUM(rating < ?), 0) FROM ladder_ratings WHERE season_id = ?",
+    )
+    .bind(rating)
+    .bind(season)
+    .fetch_one(&mut *conn)
+    .await?;
+    if all < BAND_MIN_POPULATION {
+        return Ok("unknown".into());
+    }
+    let q = below as f64 / all as f64;
+    Ok(match q {
+        q if q < 0.25 => "low",
+        q if q < 0.5 => "mid",
+        q if q < 0.75 => "high",
+        _ => "top",
+    }
+    .into())
+}
+
 /// The players' connect codes in `f` (Game Start's, then the metadata's), normalised, deduped.
 pub fn game_codes(f: &replay::ReplayFacts) -> Vec<String> {
     let mut codes: Vec<String> = f
@@ -281,6 +316,31 @@ mod tests {
         cfg.key_secret = Some(Secret("x".repeat(MIN_SECRET_LEN)));
         assert!(Corpus::from_config(&cfg, db).is_some());
         assert!(!format!("{cfg:?}").contains("xxxx"));
+    }
+
+    #[tokio::test]
+    async fn skill_bands_need_a_population() {
+        let (_d, c) = corpus().await;
+        let db = c.store.db();
+        let rate = |id: i64, r: f64| {
+            sqlx::query("INSERT INTO ladder_ratings (account_id, season_id, rating, rd, vol, rated_at) VALUES (?, 1, ?, 50, 0.06, 1)")
+                .bind(id)
+                .bind(r)
+                .execute(db)
+        };
+        let mut conn = db.acquire().await.unwrap();
+        assert_eq!(skill_band(&mut conn, 1).await.unwrap(), "unknown", "unrated");
+        for id in 1..BAND_MIN_POPULATION {
+            rate(id, 1000.0 + id as f64).await.unwrap();
+        }
+        assert_eq!(skill_band(&mut conn, 49).await.unwrap(), "unknown", "49 players: too few");
+        for id in BAND_MIN_POPULATION..=100 {
+            rate(id, 1000.0 + id as f64).await.unwrap();
+        }
+        assert_eq!(skill_band(&mut conn, 1).await.unwrap(), "low");
+        assert_eq!(skill_band(&mut conn, 30).await.unwrap(), "mid");
+        assert_eq!(skill_band(&mut conn, 60).await.unwrap(), "high");
+        assert_eq!(skill_band(&mut conn, 100).await.unwrap(), "top");
     }
 
     #[tokio::test]

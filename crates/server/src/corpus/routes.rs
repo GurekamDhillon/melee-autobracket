@@ -138,21 +138,11 @@ async fn keys(
     Ok(Json(json!({ "have": have, "full": full, "upload": upload })))
 }
 
-/// The coarse skill bucket of a signed-in uploader: the latest season rating, in steps of 250.
+/// The coarse skill band of a signed-in uploader ([`super::skill_band`]); `unknown` signed out.
 async fn bucket(state: &AppState, user: Option<i64>) -> String {
     let Some(a) = user else { return "unknown".into() };
-    let r: Option<f64> = sqlx::query_scalar(
-        "SELECT rating FROM ladder_ratings WHERE account_id = ? ORDER BY season_id DESC LIMIT 1",
-    )
-    .bind(a)
-    .fetch_optional(&state.db)
-    .await
-    .ok()
-    .flatten();
-    match r {
-        Some(r) if r.is_finite() && r >= 0.0 => format!("r{}", (r / 250.0).floor() as i64 * 250),
-        _ => "unknown".into(),
-    }
+    let Ok(mut conn) = state.db.acquire().await else { return "unknown".into() };
+    super::skill_band(&mut conn, a).await.unwrap_or_else(|_| "unknown".into())
 }
 
 async fn games(
