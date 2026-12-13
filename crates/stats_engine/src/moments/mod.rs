@@ -19,6 +19,7 @@ use serde::Serialize;
 use crate::analyse::Models;
 use crate::winprob::Series;
 
+pub use game::{turning_point, winner_from_frames};
 pub use rank::{pick, rank, Caps, Cdf, Ranked};
 
 /// A moment type. [`Kind::label`] is the owner's label (Dec 12); [`Kind::key`] the stable id.

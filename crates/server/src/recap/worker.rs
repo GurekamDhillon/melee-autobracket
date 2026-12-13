@@ -295,7 +295,7 @@ async fn store_models(
     Ok(())
 }
 
-/// The CPU part: parse, series, moment, swings. A game with no usable winner port gets a
+/// The CPU part: parse, series, moment (the library's comeback), swings. A game with no usable winner port gets a
 /// series and swings but no moment.
 fn analyse(model: &WinProb, bytes: &[u8], every: usize, winner_port: Option<u8>) -> Outcome {
     let frames = match replay::frames(bytes) {
@@ -305,7 +305,10 @@ fn analyse(model: &WinProb, bytes: &[u8], every: usize, winner_port: Option<u8>)
     let Some(series) = model.series(&frames, every) else {
         return Outcome::Unusable("no series (game too short or probability not finite)".into());
     };
-    let moment = winner_port.and_then(|p| winprob::decisive_moment(&series, &frames, p));
+    // The turning point is the shared moment library's comeback (same JSON shape as before).
+    let start_stocks = replay::parse(bytes).ok().and_then(|f| f.players.first().map(|p| p.start_stocks)).unwrap_or(4);
+    let info = stats_engine::moments::GameInfo { start_stocks, winner_port };
+    let moment = stats_engine::moments::turning_point(&frames, &series, &info);
     let swings = winprob::swings(&series, &frames, SWING_MIN_DELTA);
     Outcome::Done {
         series: json(&series),

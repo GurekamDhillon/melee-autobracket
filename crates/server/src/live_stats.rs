@@ -263,8 +263,25 @@ impl Game {
             "players": players,
             "win_now": win_now,
         });
-        let line = head.clone();
+        let mut line = head.clone();
         let mut full = head;
+        // A finished game's moments, as kind keys (labels for the stream), from the library.
+        if self.ended && !self.frames.is_empty() {
+            let series = Series { lower_port: start.players[0].port, points: self.win.clone() };
+            let info = stats_engine::moments::GameInfo {
+                start_stocks: start.players[0].start_stocks,
+                winner_port: stats_engine::moments::winner_from_frames(&self.frames),
+            };
+            let series = (self.win.len() > 1).then_some(&series);
+            let mut kinds: Vec<&str> = stats_engine::moments::find(&self.frames, &stats.models, series, &info)
+                .iter()
+                .map(|m| m.kind.key())
+                .collect();
+            kinds.sort_unstable();
+            kinds.dedup();
+            line["moments"] = json!(kinds);
+            full["moments"] = json!(kinds);
+        }
 
         // Win%: the line (thinned for the page) and the swings, credited as the overlays do.
         let win = stats.win.as_ref().map(|m| {
@@ -366,4 +383,31 @@ impl Game {
 
 fn round1(x: f32) -> f64 {
     (f64::from(x) * 10.0).round() / 10.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use replay::testkit::{punish_game, ScriptedPunish};
+
+    #[test]
+    fn a_finished_games_line_carries_its_moment_kinds() {
+        let edge = ScriptedPunish { attacker: 1, start: 500, hits: 4, damage: 15.0, kill: true, offstage: true };
+        let file = punish_game(&[edge], 2000);
+        let raw = replay::raw_element(&file).unwrap();
+        let stats = LiveStats::new(None, Arc::new(Models::default()));
+        // Mid-game: no moments yet.
+        let mut g = Game::new(1);
+        let cut = raw.len() - 400;
+        let mut early = Game::new(1);
+        early.feed(&stats, &raw[..cut]);
+        if let Some(s) = early.snapshot(&stats, (5, 6)) {
+            assert!(s.line.get("moments").is_none());
+        }
+        g.feed(&stats, raw);
+        assert!(g.ended);
+        let s = g.snapshot(&stats, (5, 6)).unwrap();
+        assert_eq!(s.line["moments"], json!(["edgeguard"]));
+        assert_eq!(s.full["moments"], json!(["edgeguard"]));
+    }
 }

@@ -40,6 +40,31 @@ pub(super) fn all(
     out
 }
 
+/// The recap's turning point (the old `winprob::decisive_moment` shape), from the library's
+/// comeback: the winner's low point, its win% there and the stocks it trailed by.
+pub fn turning_point(frames: &[FrameState], series: &Series, info: &GameInfo) -> Option<crate::winprob::Moment> {
+    let w = winner_side(frames, info)?;
+    let c = comeback(frames, w, Some(series))?;
+    let winner_is_lower = port(frames, w) == series.lower_port;
+    let i = series.points.partition_point(|&(f, _)| f <= c.focus).checked_sub(1)?;
+    let p = series.points[i].1;
+    let p_winner = if winner_is_lower { p } else { 1.0 - p };
+    let at = &frames[frames.partition_point(|f| f.frame < c.focus).min(frames.len() - 1)];
+    let behind = (i16::from(at.p[1 - w].stocks) - i16::from(at.p[w].stocks)).clamp(0, i16::from(i8::MAX)) as i8;
+    Some(crate::winprob::Moment { frame: c.focus, p_winner, stocks_behind: behind })
+}
+
+/// The winner's port from the last frame: the one side left with stocks when the other has
+/// none. `None` otherwise (LRAS, a timeout, a file cut short).
+pub fn winner_from_frames(frames: &[FrameState]) -> Option<u8> {
+    let last = frames.last()?;
+    match (last.p[0].stocks, last.p[1].stocks) {
+        (0, b) if b > 0 => Some(last.p[1].port),
+        (a, 0) if a > 0 => Some(last.p[0].port),
+        _ => None,
+    }
+}
+
 /// The winner's side (0 or 1), when the game has a winner.
 fn winner_side(frames: &[FrameState], info: &GameInfo) -> Option<usize> {
     let port = info.winner_port?;
@@ -281,6 +306,23 @@ mod tests {
         assert!((c[0].raw - 0.15).abs() < 1e-6);
         // No series, no stock deficit: none.
         assert!(of(&found(&g, &Models::default(), None, Some(2)), Kind::Comeback).is_empty());
+    }
+
+    #[test]
+    fn turning_point_keeps_the_recap_shape() {
+        let g = two_down_win();
+        // Port 1 (lower) wins; its win% bottoms at 0.1 on frame 300.
+        let series = Series { lower_port: 1, points: vec![(0, 0.5), (200, 0.3), (300, 0.1), (800, 0.9)] };
+        let info = GameInfo { start_stocks: 4, winner_port: Some(1) };
+        let t = super::turning_point(g.frames(), &series, &info).unwrap();
+        assert_eq!((t.frame, t.stocks_behind), (300, 2));
+        assert!((t.p_winner - 0.1).abs() < 1e-6);
+        // A wire-to-wire win has none.
+        let ahead = G::new(600).kill(1, 100);
+        let flat = Series { lower_port: 1, points: vec![(0, 0.5), (300, 0.8)] };
+        assert!(super::turning_point(ahead.frames(), &flat, &info).is_none());
+        assert_eq!(super::winner_from_frames(g.frames()), Some(1));
+        assert_eq!(super::winner_from_frames(G::new(10).frames()), None);
     }
 
     #[test]
