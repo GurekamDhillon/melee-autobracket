@@ -110,6 +110,16 @@ allowed_gecko = []
 # dir = "/var/lib/autobracket/models"
 # approved = ["<12-hex model id>"]
 # serve_unapproved_locally = false
+# The same dir may hold moments_cdf.json (stats_engine's moment_dist output); approve it by its
+# 12-hex id like the others. The highlight picker waits until one is loaded.
+
+# The replay collection (Moonwalk uploads, docs/superpowers/specs/2026-12-12-connected-moments-design.md).
+# Leave out to keep it off. Intake stops at 90% of cap_bytes or under min_free_bytes free.
+# [corpus]
+# dir = "/var/lib/autobracket/corpus"
+# cap_bytes = 40000000000
+# min_free_bytes = 20000000000
+# allowed_gecko = ["<sha256 of the netplay Gecko code list>"]
 
 # The rated quick-queue ladder (docs/ladder.md). Leave out to keep it off.
 # [ladder]

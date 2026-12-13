@@ -55,6 +55,7 @@
 }
 .ac-row-text { min-width: 0; }
 .ac-row-label { font: 600 16px/1.35 var(--f-sans); color: var(--color-text); }
+.ac-row-line { display: block; margin-top: 2px; font: 400 13px/1.4 var(--f-sans); color: var(--color-text-muted); }
 .ac-row-help { margin: 6px 0 0; max-width: 40rem; color: var(--color-text-muted); font-size: 14px; }
 .ac-row-ctl { display: flex; align-items: center; gap: 14px; flex: none; }
 .ac-state { display: inline-flex; align-items: center; min-width: 20px; justify-content: flex-end; }

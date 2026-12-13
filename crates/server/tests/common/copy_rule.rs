@@ -26,6 +26,9 @@ pub const LABELS: &[&str] = &[
     "Out of shield",
     // the account page's recap toggle (owner OK 2026-12-05)
     "Show my set recaps publicly",
+    // the account page's "Save my replays" row and its line (owner, Dec 12 answers, verbatim)
+    "Save my replays",
+    "Saved replays improve rankings and highlights. Names and connect codes are removed first.",
     // account privacy settings (owner, Dec 11 spec table)
     "Featured on site",
     "Clips by opponents",

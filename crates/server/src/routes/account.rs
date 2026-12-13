@@ -42,7 +42,11 @@ async fn page(State(state): State<AppState>) -> Result<Response, ApiError> {
 /// - `skin_public` ("Public skin"): the account's own skin may show on public surfaces
 ///   (the site, the stream, clips, Highlights; `crate::skins::rules`). Its own setting, **Off by
 ///   default** (every other key is On), and it does not change what an opponent sees in game.
-pub const SETTINGS: [&str; 9] = [
+/// - `save_replays` ("Save my replays"): the account's replays may join the collection used to
+///   improve rankings and highlights, from every source (Moonwalk uploads, ladder and bracket
+///   replays; `crate::corpus`). The game's settings row reads and writes it through
+///   `/ladder/api/me/save-replays`.
+pub const SETTINGS: [&str; 10] = [
     "recaps_public",
     "card_in_packs",
     "hl_list",
@@ -52,6 +56,7 @@ pub const SETTINGS: [&str; 9] = [
     "hl_opp_clip",
     "live_onair",
     "skin_public",
+    "save_replays",
 ];
 
 /// `GET /account/api/settings` → every [`SETTINGS`] key as a boolean.

@@ -26,6 +26,40 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/v1/corpus/keys", post(keys))
         .route("/v1/corpus/games", post(games).layer(DefaultBodyLimit::max(MAX_GAME_BYTES)))
+        .route("/ladder/api/me/save-replays", axum::routing::get(get_save).post(set_save))
+}
+
+/// `GET /ladder/api/me/save-replays` → `{"save_replays": bool}`: the account's "Save my
+/// replays", for the game's settings row (bearer token) or the web session.
+async fn get_save(State(state): State<AppState>, user: LadderUser) -> Result<axum::response::Response, ApiError> {
+    let mut conn = state.db.acquire().await.map_err(ApiError::internal)?;
+    let on = super::saves_replays(&mut conn, user.0.account_id).await.map_err(ApiError::internal)?;
+    Ok(crate::routes::overlay::private_json(json!({ "save_replays": on }), true))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SaveBody {
+    save_replays: bool,
+}
+
+/// `POST /ladder/api/me/save-replays` `{"save_replays": bool}` → 204. The same column as the
+/// account page's row.
+async fn set_save(
+    State(state): State<AppState>,
+    user: LadderUser,
+    body: Result<Json<SaveBody>, axum::extract::rejection::JsonRejection>,
+) -> Result<StatusCode, ApiError> {
+    let Ok(Json(b)) = body else {
+        return Err(ApiError::coded(StatusCode::BAD_REQUEST, "bad_settings", "save_replays is true or false"));
+    };
+    sqlx::query("UPDATE accounts SET save_replays = ? WHERE id = ?")
+        .bind(i64::from(b.save_replays))
+        .bind(user.0.account_id)
+        .execute(&state.db)
+        .await
+        .map_err(ApiError::internal)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// The signed-in account when the request carries a session or a bearer token; `None` when it

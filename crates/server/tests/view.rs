@@ -859,11 +859,15 @@ async fn account_page_has_the_recap_switch() {
         ("hl_twitch", "On Twitch"),
         ("hl_opp_clip", "Clips by opponents"),
         ("skin_public", "Public skin"),
+        ("save_replays", "Save my replays"),
     ] {
         let b = page.split("<button").find(|b| b.contains(&format!(r#"data-key="{key}""#))).expect(key);
         let named = b.split("aria-labelledby=\"").nth(1).unwrap().split('"').next().unwrap();
         assert!(page.contains(&format!(r#"id="{named}">{label}</span>"#)), "{key}: {label}");
     }
+    // "Save my replays" carries the owner's line verbatim (Dec 12), read with its switch.
+    assert!(page.contains(r#"id="ac-save-line">Saved replays improve rankings and highlights. Names and connect codes are removed first.</span>"#));
+    assert!(page.contains(r#"aria-describedby="ac-save-line ac-save-state""#));
     assert!(page.contains(".ac-switch[aria-checked=\"true\"]"), "the page's own styles");
     assert!(page.contains(r#"href="/oauth2/sign_in?rd=/account/""#), "Sign in comes back here");
     assert!(page.contains(r#"href="/oauth2/sign_out?rd=/""#));
