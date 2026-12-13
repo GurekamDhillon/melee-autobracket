@@ -9,6 +9,7 @@
 
 mod game;
 mod kills;
+mod rank;
 #[cfg(test)]
 pub(crate) mod test_util;
 
@@ -17,6 +18,8 @@ use serde::Serialize;
 
 use crate::analyse::Models;
 use crate::winprob::Series;
+
+pub use rank::{pick, rank, Caps, Cdf, Ranked};
 
 /// A moment type. [`Kind::label`] is the owner's label (Dec 12); [`Kind::key`] the stable id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
