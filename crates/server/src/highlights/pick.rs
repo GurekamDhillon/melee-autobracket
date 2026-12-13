@@ -222,9 +222,18 @@ mod tests {
         ScriptedPunish { attacker, start, hits, damage, kill, offstage }
     }
 
+    /// A table with every kind's points at 0: every moment ranks 1.0.
+    fn flat() -> Cdf {
+        let mut c = Cdf::default();
+        for k in Kind::ALL {
+            c.kinds.insert(k.key().into(), vec![0.0; moments::MIN_POINTS]);
+        }
+        c
+    }
+
     fn found(file: &[u8], g: &SetGame) -> Vec<Ranked> {
         let frames = replay::frames(file).unwrap();
-        ranked(&frames, g, &game_info(file), &Models::default(), &Cdf::default())
+        ranked(&frames, g, &game_info(file), &Models::default(), &flat())
     }
 
     #[test]
