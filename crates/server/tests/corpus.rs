@@ -274,3 +274,26 @@ async fn second_uploader_owns_and_deletion_on_request() {
     let res = reqwest::Client::new().delete(format!("{}/ladder/api/me/corpus", app.url)).send().await.unwrap();
     assert_eq!(res.status().as_u16(), 401);
 }
+
+/// Review M5: an account's limits answer before its body is read (an oversize body gets 429, not
+/// 413), and four uploads in flight per account.
+#[tokio::test]
+async fn account_limits_apply_before_the_body() {
+    use autobracket_server::corpus::{Who, ACCOUNT_BYTES_PER_DAY, ACCOUNT_CONCURRENT};
+    let app = app().await;
+    let p = TestWeb::player("busy");
+    keys(&app, Some(&p), &[]).await;
+    let id: i64 = sqlx::query_scalar("SELECT id FROM accounts WHERE sub = 'busy'").fetch_one(&app.state.db).await.unwrap();
+    let c = app.state.corpus.as_ref().unwrap();
+    let big = vec![0u8; 8 * 1024 * 1024 + 1];
+    let held: Vec<_> = (0..ACCOUNT_CONCURRENT).map(|_| c.start(Who::Account(id)).unwrap()).collect();
+    let (s, v) = upload(&app, Some(&p), &"ab".repeat(32), big.clone()).await;
+    assert_eq!((s, v["code"].as_str()), (429, Some("rate")));
+    drop(held);
+    assert_eq!(upload(&app, Some(&p), &"ab".repeat(32), big.clone()).await.0, 413, "room again: the body is read");
+    assert!(c.take(Who::Account(id), ACCOUNT_BYTES_PER_DAY, autobracket_server::db::now_unix()));
+    let (s, v) = upload(&app, Some(&p), &"ab".repeat(32), big).await;
+    assert_eq!((s, v["code"].as_str()), (429, Some("rate")));
+    let file = game(21);
+    assert_eq!(upload(&app, Some(&p), &key(&file), file).await.0, 429);
+}

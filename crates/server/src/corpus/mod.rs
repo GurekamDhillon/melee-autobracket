@@ -77,8 +77,13 @@ pub const IP_GAMES_PER_DAY: u32 = 2_000;
 pub const IP_BYTES_PER_DAY: u64 = 3_000_000_000;
 /// Signed-out uploads in flight from one client address.
 pub const IP_CONCURRENT: u32 = 20;
-/// Signed-in, per account and UTC day.
+/// Signed-in, per account and UTC day: games and bytes.
 pub const ACCOUNT_GAMES_PER_DAY: u32 = 10_000;
+pub const ACCOUNT_BYTES_PER_DAY: u64 = 15_000_000_000;
+/// Signed-in uploads in flight from one account (review M5).
+pub const ACCOUNT_CONCURRENT: u32 = 4;
+/// Uploads parsed, checked and compressed at once, server-wide (the blocking step; review M5).
+pub const BLOCKING_PERMITS: usize = 4;
 /// Key checks per client address per minute (separate from the uploads).
 pub const KEY_CHECKS_PER_MINUTE: u32 = 60;
 
@@ -93,8 +98,8 @@ pub enum Who {
 struct Counters {
     /// `who -> (day, games, bytes)`.
     daily: HashMap<Who, (i64, u32, u64)>,
-    /// Uploads in flight per address.
-    inflight: HashMap<IpAddr, u32>,
+    /// Uploads in flight per address or account.
+    inflight: HashMap<Who, u32>,
     /// `address -> (minute, key checks)`.
     keys: HashMap<IpAddr, (i64, u32)>,
 }
@@ -104,21 +109,23 @@ pub struct Corpus {
     pub cfg: CorpusConfig,
     pub store: store::Store,
     counters: Mutex<Counters>,
+    /// The blocking step's permits ([`BLOCKING_PERMITS`]).
+    pub blocking: tokio::sync::Semaphore,
 }
 
-/// An upload in flight from one address; ends when dropped.
+/// An upload in flight from one address or account; ends when dropped.
 pub struct Inflight<'a> {
     corpus: &'a Corpus,
-    ip: IpAddr,
+    who: Who,
 }
 
 impl Drop for Inflight<'_> {
     fn drop(&mut self) {
         let mut c = self.corpus.counters.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(n) = c.inflight.get_mut(&self.ip) {
+        if let Some(n) = c.inflight.get_mut(&self.who) {
             *n = n.saturating_sub(1);
             if *n == 0 {
-                c.inflight.remove(&self.ip);
+                c.inflight.remove(&self.who);
             }
         }
     }
@@ -133,7 +140,7 @@ impl Corpus {
             return None;
         };
         let store = store::Store::new(cfg, dir, db, secret.0.as_bytes());
-        Some(Corpus { cfg: cfg.clone(), store, counters: Mutex::default() })
+        Some(Corpus { cfg: cfg.clone(), store, counters: Mutex::default(), blocking: tokio::sync::Semaphore::new(BLOCKING_PERMITS) })
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Counters> {
@@ -151,16 +158,34 @@ impl Corpus {
         e.1 <= KEY_CHECKS_PER_MINUTE
     }
 
-    /// Starts a signed-out upload from `ip`; `None` past [`IP_CONCURRENT`].
-    pub fn start(&self, ip: IpAddr) -> Option<Inflight<'_>> {
+    /// Starts an upload from `who`; `None` past [`IP_CONCURRENT`] or [`ACCOUNT_CONCURRENT`].
+    pub fn start(&self, who: Who) -> Option<Inflight<'_>> {
+        let cap = match who {
+            Who::Ip(_) => IP_CONCURRENT,
+            Who::Account(_) => ACCOUNT_CONCURRENT,
+        };
         let mut c = self.lock();
-        let n = c.inflight.entry(ip).or_insert(0);
-        if *n >= IP_CONCURRENT {
+        let n = c.inflight.entry(who).or_insert(0);
+        if *n >= cap {
             return None;
         }
         *n += 1;
         drop(c);
-        Some(Inflight { corpus: self, ip })
+        Some(Inflight { corpus: self, who })
+    }
+
+    /// Whether `who` has room left today for one more game, before its body is read (the byte
+    /// count is checked by [`Self::take`] once it is known).
+    pub fn may_take(&self, who: Who, now: i64) -> bool {
+        let day = now.div_euclid(86_400);
+        let c = self.lock();
+        match c.daily.get(&who) {
+            Some(&(d, games, bytes)) if d == day => match who {
+                Who::Ip(_) => games < IP_GAMES_PER_DAY && bytes < IP_BYTES_PER_DAY,
+                Who::Account(_) => games < ACCOUNT_GAMES_PER_DAY && bytes < ACCOUNT_BYTES_PER_DAY,
+            },
+            _ => true,
+        }
     }
 
     /// Whether `who` may send one more game of `bytes` today (UTC day of `now`); counts it when
@@ -174,7 +199,7 @@ impl Corpus {
         }
         let ok = match who {
             Who::Ip(_) => e.1 < IP_GAMES_PER_DAY && e.2.saturating_add(bytes) <= IP_BYTES_PER_DAY,
-            Who::Account(_) => e.1 < ACCOUNT_GAMES_PER_DAY,
+            Who::Account(_) => e.1 < ACCOUNT_GAMES_PER_DAY && e.2.saturating_add(bytes) <= ACCOUNT_BYTES_PER_DAY,
         };
         if ok {
             e.1 += 1;
@@ -275,21 +300,34 @@ mod tests {
         let other: IpAddr = "198.51.100.1".parse().unwrap();
         assert!(c.take(Who::Ip(other), IP_BYTES_PER_DAY, day));
         assert!(!c.take(Who::Ip(other), 1, day));
-        // Signed in: 10,000 a day.
+        // Signed in: 10,000 a day, and a byte cap (review M5); the pre-body check agrees.
         for _ in 1..ACCOUNT_GAMES_PER_DAY {
             assert!(c.take(Who::Account(1), 0, day));
         }
+        assert!(!c.may_take(Who::Account(1), day));
         assert!(!c.take(Who::Account(1), 0, day));
+        assert!(c.may_take(Who::Account(2), day));
+        assert!(c.take(Who::Account(2), ACCOUNT_BYTES_PER_DAY, day));
+        assert!(!c.may_take(Who::Account(2), day));
+        assert!(!c.take(Who::Account(2), 1, day));
+        assert!(!c.may_take(Who::Ip(other), day), "the address cap, before a body is read");
+        assert!(c.may_take(Who::Ip(ip), day + 86_400 * 2));
     }
 
     #[tokio::test]
     async fn concurrency_and_key_checks_are_limited() {
         let (_d, c) = corpus().await;
         let ip: IpAddr = "203.0.113.7".parse().unwrap();
-        let held: Vec<_> = (0..IP_CONCURRENT).map(|_| c.start(ip).unwrap()).collect();
-        assert!(c.start(ip).is_none());
+        let held: Vec<_> = (0..IP_CONCURRENT).map(|_| c.start(Who::Ip(ip)).unwrap()).collect();
+        assert!(c.start(Who::Ip(ip)).is_none());
         drop(held);
-        assert!(c.start(ip).is_some());
+        assert!(c.start(Who::Ip(ip)).is_some());
+        // An account: four at once (review M5), apart from the addresses.
+        let held: Vec<_> = (0..ACCOUNT_CONCURRENT).map(|_| c.start(Who::Account(1)).unwrap()).collect();
+        assert!(c.start(Who::Account(1)).is_none());
+        assert!(c.start(Who::Account(2)).is_some());
+        drop(held);
+        assert!(c.start(Who::Account(1)).is_some());
         for _ in 0..KEY_CHECKS_PER_MINUTE {
             assert!(c.key_check(ip, 600));
         }

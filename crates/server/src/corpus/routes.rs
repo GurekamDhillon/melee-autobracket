@@ -8,7 +8,6 @@
 
 use std::net::SocketAddr;
 
-use axum::body::Bytes;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, FromRequestParts, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode};
@@ -161,7 +160,7 @@ async fn games(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     MaybeUser(user): MaybeUser,
-    body: Bytes,
+    body: axum::body::Body,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let c = corpus(&state)?;
     c.store.purge().await.map_err(ApiError::internal)?;
@@ -173,10 +172,12 @@ async fn games(
         return Err(coded(StatusCode::BAD_REQUEST, "bad_key"));
     }
     let ip = crate::net::rate_key(crate::net::client_ip(peer.ip(), &headers, &state.trusted));
-    let _inflight = match user {
-        Some(_) => None,
-        None => Some(c.start(ip).ok_or_else(|| coded(StatusCode::TOO_MANY_REQUESTS, "rate"))?),
-    };
+    let who = user.map_or(Who::Ip(ip), Who::Account);
+    // The limits that need no body come before it is read (review M5).
+    let _inflight = c.start(who).ok_or_else(|| coded(StatusCode::TOO_MANY_REQUESTS, "rate"))?;
+    if !c.may_take(who, now_unix()) {
+        return Err(coded(StatusCode::TOO_MANY_REQUESTS, "rate"));
+    }
     if c.store.full().await.map_err(ApiError::internal)? {
         return Err(coded(StatusCode::SERVICE_UNAVAILABLE, "full"));
     }
@@ -184,13 +185,17 @@ async fn games(
     if known && user.is_none() {
         return Ok((StatusCode::OK, Json(json!({ "status": "known" }))));
     }
-    let who = user.map_or(Who::Ip(ip), Who::Account);
+    let body = axum::body::to_bytes(body, MAX_GAME_BYTES)
+        .await
+        .map_err(|_| coded(StatusCode::PAYLOAD_TOO_LARGE, "too_large"))?;
     if !c.take(who, body.len() as u64, now_unix()) {
         return Err(coded(StatusCode::TOO_MANY_REQUESTS, "rate"));
     }
     let bucket = bucket(&state, user).await;
     let allowed_gecko = c.cfg.allowed_gecko.clone();
     let want = key.clone();
+    // The blocking steps take a server-wide permit (review M5).
+    let _permit = c.blocking.acquire().await.map_err(ApiError::internal)?;
     // Parse, filter and key check off the async threads.
     let read = body.clone();
     let codes = tokio::task::spawn_blocking(move || -> Result<Vec<String>, &'static str> {
