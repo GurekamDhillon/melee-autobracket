@@ -100,7 +100,7 @@ impl DangerModel {
     }
 
     /// Danger for `side` at each of `points` (indices into `frames`).
-    fn series(&self, frames: &[FrameState], side: usize, points: &[usize]) -> Vec<(i32, f32)> {
+    pub(crate) fn series(&self, frames: &[FrameState], side: usize, points: &[usize]) -> Vec<(i32, f32)> {
         let x = |i: usize| embed(&self.w, &encode_frame(&frames[i], side), None);
         match &self.net {
             DangerNet::Mlp(m) => points
@@ -303,7 +303,7 @@ pub fn danger_summary(series: &[(i32, f32)]) -> (f32, (i32, f32)) {
 }
 
 /// Danger points: frames `>= 0` on the [`DANGER_EVERY`] grid, then the last frame.
-fn danger_points(frames: &[FrameState]) -> Vec<usize> {
+pub(crate) fn danger_points(frames: &[FrameState]) -> Vec<usize> {
     let mut v: Vec<usize> = frames
         .iter()
         .enumerate()

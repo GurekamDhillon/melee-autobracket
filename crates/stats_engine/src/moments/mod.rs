@@ -7,6 +7,7 @@
 //! [`crate::conversions`]; where a type uses the site models ([`Models`]) or a win% series,
 //! their outputs are its `raw` measure, never hand weights.
 
+mod game;
 mod kills;
 #[cfg(test)]
 pub(crate) mod test_util;
@@ -15,6 +16,7 @@ use replay::{FrameState, PlayerFrame};
 use serde::Serialize;
 
 use crate::analyse::Models;
+use crate::winprob::Series;
 
 /// A moment type. [`Kind::label`] is the owner's label (Dec 12); [`Kind::key`] the stable id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
@@ -162,14 +164,16 @@ pub fn offstage(p: &PlayerFrame, stage: u16) -> bool {
     p.x.abs() > stage_edge(stage) + 5.0 || p.y < -5.0
 }
 
-/// Every moment of one 1v1 game, sorted by `from` then kind.
-pub fn find(frames: &[FrameState], models: &Models, info: &GameInfo) -> Vec<Moment> {
-    let _ = info;
+/// Every moment of one 1v1 game, sorted by `from` then kind. `series` is the win% series
+/// when the caller has one (the server); the page passes `None` and comebacks are ranked by
+/// stock deficit alone (owner, Dec 12).
+pub fn find(frames: &[FrameState], models: &Models, series: Option<&Series>, info: &GameInfo) -> Vec<Moment> {
     if frames.is_empty() {
         return Vec::new();
     }
     let convs = crate::conversions(frames);
     let mut out = kills::all(frames, &convs, models);
+    out.extend(game::all(frames, &convs, models, series, info));
     out.sort_by(|a, b| a.from.cmp(&b.from).then(a.kind.cmp(&b.kind)).then(a.by_port.cmp(&b.by_port)));
     out
 }

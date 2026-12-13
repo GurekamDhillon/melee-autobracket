@@ -163,7 +163,7 @@ mod tests {
 
     fn kinds(g: &G) -> Vec<(Kind, u8)> {
         let info = GameInfo { start_stocks: 4, winner_port: None };
-        find(g.frames(), &Models::default(), &info)
+        find(g.frames(), &Models::default(), None, &info)
             .into_iter()
             .filter(|m| m.kind.is_kill())
             .map(|m| (m.kind, m.by_port))
