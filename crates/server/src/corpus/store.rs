@@ -12,6 +12,9 @@ use sqlx::SqlitePool;
 
 use super::CorpusConfig;
 
+/// Makes each temporary file name unique within the process.
+static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// How long a free-disk reading is trusted.
 const FREE_TTL: Duration = Duration::from_secs(30);
 
@@ -98,19 +101,13 @@ impl Store {
     }
 
     /// Stores `slpz` under `key` (64 lowercase hex) unless it is there already, and records
-    /// `owner` either way. Returns whether the game is new. The file is written (to a temporary
-    /// name, then renamed) before its row, so a row always has its file.
+    /// `owner` either way. Returns whether the game is new. The row is claimed first (an
+    /// INSERT), and only the upload that claimed it writes the file, to a temporary name of its
+    /// own, then renamed: two uploads of one game never write the same file (review M2). A
+    /// write that fails gives the claim back.
     pub async fn put(&self, key: &str, slpz: &[u8], bucket: &str, owner: Option<i64>, now: i64) -> anyhow::Result<bool> {
         anyhow::ensure!(key.len() == 64 && key.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)), "bad key");
-        let known = !self.has(&[key.to_owned()]).await?.is_empty();
-        if !known {
-            let path = self.path_of(key);
-            let tmp = path.with_extension(format!("tmp{}", std::process::id()));
-            tokio::fs::create_dir_all(path.parent().expect("parent")).await?;
-            tokio::fs::write(&tmp, slpz).await?;
-            tokio::fs::rename(&tmp, &path).await?;
-        }
-        let new = sqlx::query(
+        let claimed = sqlx::query(
             "INSERT INTO corpus_games (key, bytes, bucket, stored_at) VALUES (?, ?, ?, ?) ON CONFLICT (key) DO NOTHING",
         )
         .bind(key)
@@ -121,6 +118,22 @@ impl Store {
         .await?
         .rows_affected()
             == 1;
+        if claimed {
+            let path = self.path_of(key);
+            let n = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let tmp = path.with_extension(format!("tmp{}-{n}", std::process::id()));
+            let wrote: std::io::Result<()> = async {
+                tokio::fs::create_dir_all(path.parent().expect("parent")).await?;
+                tokio::fs::write(&tmp, slpz).await?;
+                tokio::fs::rename(&tmp, &path).await
+            }
+            .await;
+            if let Err(e) = wrote {
+                let _ = tokio::fs::remove_file(&tmp).await;
+                sqlx::query("DELETE FROM corpus_games WHERE key = ?").bind(key).execute(&self.db).await?;
+                return Err(e.into());
+            }
+        }
         if let Some(a) = owner {
             sqlx::query("INSERT INTO corpus_owners (account_id, key) VALUES (?, ?) ON CONFLICT DO NOTHING")
                 .bind(a)
@@ -128,7 +141,7 @@ impl Store {
                 .execute(&self.db)
                 .await?;
         }
-        Ok(new && !known)
+        Ok(claimed)
     }
 
     /// The database the store writes to.
@@ -204,6 +217,36 @@ mod tests {
         assert_eq!(owners, [7, 8], "both uploaders may ask for deletion");
         assert!(s.put("nothex", b"x", "gold", None, 1).await.is_err());
         assert_eq!(s.has(&[]).await.unwrap(), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn concurrent_puts_of_one_key_write_one_file() {
+        let (_d, s) = store(u64::MAX, u64::MAX).await;
+        let k = key(5);
+        let bodies: Vec<Vec<u8>> = (0..16u8).map(|i| vec![i; 1_000 + usize::from(i)]).collect();
+        let puts = bodies.iter().enumerate().map(|(i, b)| s.put(&k, b, "unknown", Some(i as i64 + 1), 1));
+        let new: Vec<bool> = futures_util::future::join_all(puts).await.into_iter().map(Result::unwrap).collect();
+        assert_eq!(new.iter().filter(|&&n| n).count(), 1, "one claim");
+        let file = s.read(&k).await.unwrap();
+        assert_eq!(i64::try_from(file.len()).unwrap(), i64::try_from(s.used().await.unwrap()).unwrap(), "the file is the claimed row's");
+        assert!(file.iter().all(|&b| b == file[0]), "one upload's bytes, not a mix");
+        let names: Vec<String> = std::fs::read_dir(s.path_of(&k).parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, [format!("{k}.slpz")], "no temporary files left");
+        let owners: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM corpus_owners").fetch_one(&s.db).await.unwrap();
+        assert_eq!(owners, 16);
+    }
+
+    #[tokio::test]
+    async fn a_failed_write_gives_the_claim_back() {
+        let (d, s) = store(u64::MAX, u64::MAX).await;
+        // A file where the key's directory should be: the write fails.
+        std::fs::create_dir_all(d.path().join("corpus")).unwrap();
+        std::fs::write(d.path().join("corpus").join("06"), b"in the way").unwrap();
+        assert!(s.put(&key(6), b"x", "unknown", None, 1).await.is_err());
+        assert!(s.has(&[key(6)]).await.unwrap().is_empty(), "no row without its file");
     }
 
     #[tokio::test]
