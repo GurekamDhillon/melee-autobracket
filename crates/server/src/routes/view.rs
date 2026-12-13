@@ -241,6 +241,8 @@ const MOONWALK_CSS: &str = concat!(
 /// Moonwalk's cards (`MoonwalkCards`: the covers, the pack faces, the pack), ahead of the page's
 /// own script in its one inline block.
 pub(crate) const MOONWALK_CARDS_JS: &str = include_str!("../../assets/pages/moonwalk-cards.js");
+/// Moonwalk's upload queue and its box (`MoonwalkUpload`), ahead of moonwalk.js.
+pub(crate) const MOONWALK_UPLOAD_JS: &str = include_str!("../../assets/pages/moonwalk-upload.js");
 /// The recap's story panels, shared by the recap page and the recap overlay.
 const RECAP_PANELS_JS: &str = include_str!("../../assets/pages/recap-panels.js");
 
@@ -466,6 +468,7 @@ fn assemble(name: &str, title: &str, body: &str, script: &str) -> Page {
     let cards;
     let script = if name == "moonwalk" {
         cards = format!("{MOONWALK_CARDS_JS}
+{MOONWALK_UPLOAD_JS}
 {script}");
         cards.as_str()
     } else {
@@ -1131,7 +1134,10 @@ mod tests {
         }
     }
 
-    /// The Moonwalk script sends nothing anywhere: its one network call is the engine fetching its wasm.
+    /// The Moonwalk script sends nothing anywhere but this site's replay collection (owner, Dec 12:
+    /// uploads by default, "Analyse only, don't upload" to opt out): the engine's own fetches, the
+    /// key check and uploads (`/v1/corpus/keys`, `/v1/corpus/games`) and the account's "Save my
+    /// replays" (`/ladder/api/me/save-replays`), nothing else.
     #[test]
     fn moonwalk_page_sends_nothing() {
         let (_, _, html, js) = SOURCES.iter().find(|s| s.0 == "moonwalk").unwrap();
@@ -1159,7 +1165,15 @@ mod tests {
         // (`Engine.models()`, the model list and the files). engine.js has exactly three
         // fetches: the wasm in load(), and the model list and files in models(). moonwalk.js
         // calls models() once and with no argument, so nothing of the visitor's goes with it.
-        assert!(!js.contains("fetch("), "moonwalk.js fetches nothing itself");
+        let fetches: Vec<&str> = js.split("fetch(").skip(1).map(|r| r.split([',', ')']).next().unwrap_or("")).collect();
+        assert_eq!(
+            fetches,
+            ["\"/ladder/api/me/save-replays\"", "path", "\"/v1/corpus/games\""],
+            "moonwalk.js fetches only the collection's routes"
+        );
+        assert_eq!(js.matches("sendJson(\"/v1/corpus/keys\"").count(), 1, "the key check");
+        assert_eq!(js.matches("sendJson(").count(), 2, "its definition and the key check, nothing else");
+        assert!(!super::MOONWALK_UPLOAD_JS.contains("fetch("), "the queue gets its calls from the page");
         assert!(js.contains("Engine.load()"));
         assert_eq!(js.matches("Engine.models").count(), 1, "moonwalk.js asks for the models once");
         assert!(js.contains("await Engine.models();"), "with no argument");

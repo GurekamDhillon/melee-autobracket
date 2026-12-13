@@ -47,10 +47,23 @@
 //!   ([`GameFrames::to_bytes`] version 2) and `play` gains `"models"`
 //!   ([`crate::year::play::YearModels`]); with none, the document is exactly as before.
 //!
+//! Moments and the replay collection (connected moments spec):
+//!
+//! - In a worker: `mw_analyse_moments(ptr, len)` is `mw_analyse` plus the game's moments
+//!   ([`crate::moments::find`], with the site models, no win% series): the result is a
+//!   little-endian `u32` length, that many frame bytes (as `mw_analyse`), then the moments as
+//!   JSON. The page gives the JSON to its own instance with `mw_put_moments(index, ptr, len)`.
+//! - `mw_moments(code, code_len)` writes the best moment of each kind among the player's own
+//!   games: `[{game, start_at, kind, label, from, to, by, pct}]`, `pct` the moment's percentile among the
+//!   player's own moments of that kind (comebacks rank by stock deficit; owner, Dec 12).
+//! - `mw_corpus_key(index)` writes `{key, eligible, reason}`: the game's identity key and the
+//!   shared filter's answer ([`crate::corpus`]; the Gecko allow-list is the server's check).
+//!
 //! Nothing here does I/O: the bytes come from the page and the JSON goes back to it.
 
 use std::sync::{Arc, Mutex};
 
+use crate::moments::{Kind, Moment};
 use crate::winprob::WinProb;
 use crate::year::play::{self, GameFrames};
 use crate::year::stats::{self, GameFacts, Offsets};
@@ -77,6 +90,10 @@ struct State {
     offsets: Offsets,
     unreadable: u32,
     out: Vec<u8>,
+    /// One per game: its moments once a worker found them.
+    moments: Vec<Option<Vec<Moment>>>,
+    /// One per game: its identity key and the filter's refusal (`None`: eligible).
+    corpus: Vec<(String, Option<&'static str>)>,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
@@ -89,6 +106,8 @@ static STATE: Mutex<State> = Mutex::new(State {
     },
     unreadable: 0,
     out: Vec::new(),
+    moments: Vec::new(),
+    corpus: Vec::new(),
 });
 
 fn state() -> std::sync::MutexGuard<'static, State> {
@@ -156,10 +175,15 @@ pub fn add_game(head: &[u8], tail: &[u8], file_len: u64) -> i32 {
     });
     match read {
         Ok(q) => {
+            // The key reads the file's own (UTC) start time, as the server does.
+            let key = crate::corpus::identity_key(&q.facts, q.start_at.as_deref());
+            let refusal = crate::corpus::eligible(&q.facts, None).err();
             let mut st = state();
             let start_at = q.start_at.map(|s| st.offsets.local(&s));
             st.games.push(GameFacts::from_replay(&q.facts, start_at));
             st.frames.push(Frames::Pending);
+            st.moments.push(None);
+            st.corpus.push((key, refusal));
             ADDED
         }
         Err(_) if !whole => NEED_WHOLE,
@@ -424,4 +448,135 @@ pub extern "C" fn mw_reset() {
     st.frames.clear();
     st.unreadable = 0;
     st.out = Vec::new();
+    st.moments.clear();
+    st.corpus.clear();
+}
+
+/// The moments of one whole replay as JSON (`[]` when it does not read), with the site models.
+pub fn game_moments_json(file: &[u8]) -> String {
+    let (Ok(facts), Ok(frames)) = (replay::parse(file), replay::frames(file)) else {
+        return "[]".into();
+    };
+    let info = crate::moments::GameInfo {
+        start_stocks: facts.players.first().map_or(4, |p| p.start_stocks),
+        winner_port: replay::winner_port(&facts),
+    };
+    let site = crate::wasm::site_models();
+    let none = crate::analyse::Models::default();
+    let models = site.as_deref().unwrap_or(&none);
+    let found = crate::moments::find(&frames, models, None, &info);
+    serde_json::to_string(&found).unwrap_or_else(|_| "[]".into())
+}
+
+/// [`analyse`] and [`game_moments_json`] of one file, framed as the module docs say.
+pub fn analyse_moments(file: &[u8]) -> Vec<u8> {
+    let frames = analyse(file);
+    let moments = game_moments_json(file);
+    let mut out = Vec::with_capacity(4 + frames.len() + moments.len());
+    out.extend_from_slice(&(frames.len() as u32).to_le_bytes());
+    out.extend_from_slice(&frames);
+    out.extend_from_slice(moments.as_bytes());
+    out
+}
+
+/// [`analyse_moments`]; the bytes are the result (`mw_result_len()` long).
+///
+/// # Safety
+/// `ptr` must be valid for reads of `len` bytes (or null with length 0).
+#[no_mangle]
+pub unsafe extern "C" fn mw_analyse_moments(ptr: *const u8, len: usize) -> *const u8 {
+    let out = analyse_moments(bytes(ptr, len));
+    let mut st = state();
+    st.out = out;
+    st.out.as_ptr()
+}
+
+/// Game `index`'s moments from [`game_moments_json`]'s JSON: [`ADDED`], or [`UNREADABLE`].
+pub fn put_moments(index: u32, json: &[u8]) -> i32 {
+    let Ok(found) = serde_json::from_slice::<Vec<Moment>>(json) else { return UNREADABLE };
+    let mut st = state();
+    match st.moments.get_mut(index as usize) {
+        Some(slot) => {
+            *slot = Some(found);
+            ADDED
+        }
+        None => UNREADABLE,
+    }
+}
+
+/// # Safety
+/// `ptr` must be valid for reads of `len` bytes (or null with length 0).
+#[no_mangle]
+pub unsafe extern "C" fn mw_put_moments(index: u32, ptr: *const u8, len: usize) -> i32 {
+    put_moments(index, bytes(ptr, len))
+}
+
+/// The best moment of each kind among `code`'s own (empty: the most frequent code), as JSON.
+pub fn moments_json(code: &str) -> String {
+    let st = state();
+    let code = if code.is_empty() {
+        stats::overview(&st.games).codes.first().map_or(String::new(), |c| c.code.clone())
+    } else {
+        code.to_string()
+    };
+    let mine: Vec<(usize, &Moment)> = st
+        .games
+        .iter()
+        .zip(&st.moments)
+        .enumerate()
+        .filter_map(|(i, (g, m))| Some((i, g.player_with(&code)?.port, m.as_ref()?)))
+        .flat_map(|(i, port, ms)| ms.iter().filter(move |m| m.by_port == port).map(move |m| (i, m)))
+        .collect();
+    let mut out = Vec::new();
+    for kind in Kind::ALL {
+        let of: Vec<&(usize, &Moment)> = mine.iter().filter(|(_, m)| m.kind == kind).collect();
+        // The best: the highest raw, the earliest game on a tie.
+        let Some(&&(game, best)) = of.iter().fold(None, |b: Option<&&(usize, &Moment)>, x| match b {
+            Some(b) if b.1.raw >= x.1.raw => Some(b),
+            _ => Some(x),
+        }) else {
+            continue;
+        };
+        let pct = of.iter().filter(|(_, m)| m.raw <= best.raw).count() as f32 / of.len() as f32;
+        let start_at = serde_json::to_string(&st.games[game].start_at).unwrap_or_else(|_| "null".into());
+        out.push(format!(
+            "{{\"game\":{game},\"start_at\":{start_at},\"kind\":\"{}\",\"label\":\"{}\",\"from\":{},\"to\":{},\"by\":{},\"pct\":{}}}",
+            kind.key(),
+            kind.label(),
+            best.from,
+            best.to,
+            best.by_port,
+            (pct * 1000.0).round() / 1000.0
+        ));
+    }
+    format!("[{}]", out.join(","))
+}
+
+/// # Safety
+/// `code_ptr` must be valid for reads of `code_len` bytes (or null with length 0).
+#[no_mangle]
+pub unsafe extern "C" fn mw_moments(code_ptr: *const u8, code_len: usize) -> *const u8 {
+    let code = String::from_utf8_lossy(bytes(code_ptr, code_len)).into_owned();
+    let json = moments_json(&code);
+    let mut st = state();
+    st.out = json.into_bytes();
+    st.out.as_ptr()
+}
+
+/// Game `index`'s identity key and the filter's answer, as JSON (`null` for no such game).
+pub fn corpus_key_json(index: u32) -> String {
+    let st = state();
+    match st.corpus.get(index as usize) {
+        Some((key, None)) => format!("{{\"key\":\"{key}\",\"eligible\":true,\"reason\":null}}"),
+        Some((key, Some(r))) => format!("{{\"key\":\"{key}\",\"eligible\":false,\"reason\":\"{r}\"}}"),
+        None => "null".into(),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn mw_corpus_key(index: u32) -> *const u8 {
+    let json = corpus_key_json(index);
+    let mut st = state();
+    st.out = json.into_bytes();
+    st.out.as_ptr()
 }

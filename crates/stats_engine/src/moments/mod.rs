@@ -14,7 +14,7 @@ mod rank;
 pub(crate) mod test_util;
 
 use replay::{FrameState, PlayerFrame};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::analyse::Models;
 use crate::winprob::Series;
@@ -23,8 +23,8 @@ pub use game::{turning_point, winner_from_frames};
 pub use rank::{pick, rank, Caps, Cdf, Ranked};
 
 /// A moment type. [`Kind::label`] is the owner's label (Dec 12); [`Kind::key`] the stable id.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
-#[serde(into = "&'static str")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(into = "&'static str", try_from = "String")]
 pub enum Kind {
     Edgeguard,
     ZeroToDeath,
@@ -36,6 +36,13 @@ pub enum Kind {
     FourStock,
     Survival,
     Recovery,
+}
+
+impl TryFrom<String> for Kind {
+    type Error = String;
+    fn try_from(s: String) -> Result<Kind, String> {
+        Kind::from_key(&s).ok_or_else(|| format!("unknown moment kind {s:?}"))
+    }
 }
 
 impl From<Kind> for &'static str {
@@ -117,7 +124,7 @@ pub const COMEBACK_CAP: i32 = 480;
 /// One moment: frames `from ..= to` of its game (its own span, before any clip window),
 /// `focus` the frame it turns on (the killing hit, the low point), `by_port` the 1-based port
 /// whose moment it is, `raw` the type's own measure (higher is better within the type).
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Moment {
     pub kind: Kind,
     pub from: i32,

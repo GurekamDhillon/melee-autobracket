@@ -548,6 +548,11 @@ impl ScriptedPunish {
 /// exactly the `script`'s punishes happen, in start order, at least 100 frames apart. Both stay in
 /// control otherwise; a victim's percent and stocks carry over from one punish to the next.
 pub fn punish_game(script: &[ScriptedPunish], last_frame: i32) -> Vec<u8> {
+    punish_builder(script, last_frame).build()
+}
+
+/// [`punish_game`]'s builder, for a test that adds codes or names before building.
+pub fn punish_builder(script: &[ScriptedPunish], last_frame: i32) -> SlpBuilder {
     let mut b = SlpBuilder::new()
         .stage(32)
         .player(1, 2, PlayerKind::Human)
@@ -589,5 +594,5 @@ pub fn punish_game(script: &[ScriptedPunish], last_frame: i32) -> Vec<u8> {
             );
         }
     }
-    b.end(2, None).build()
+    b.end(2, None)
 }

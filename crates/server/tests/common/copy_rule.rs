@@ -26,6 +26,9 @@ pub const LABELS: &[&str] = &[
     "Out of shield",
     // the account page's recap toggle (owner OK 2026-12-05)
     "Show my set recaps publicly",
+    // Moonwalk's upload notice and its box (owner, Dec 12, approved verbatim)
+    "Your replays are saved to melee.rs to improve rankings and highlights for everyone. Names and connect codes are removed first.",
+    "Analyse only, don't upload",
     // the account page's "Save my replays" row and its line (owner, Dec 12 answers, verbatim)
     "Save my replays",
     "Saved replays improve rankings and highlights. Names and connect codes are removed first.",

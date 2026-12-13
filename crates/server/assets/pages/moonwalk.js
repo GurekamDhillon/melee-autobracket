@@ -203,6 +203,14 @@
     call("mw_put_frames", [i, bytes || EMPTY], "int");
   }
 
+  // A worker's moments for game `i` (JSON bytes), and the best of each kind for `code`.
+  function putMoments(i, bytes) {
+    call("mw_put_moments", [i, bytes], "int");
+  }
+  const bestMoments = (code) => JSON.parse(call("mw_moments", [code]));
+  // Game `i`'s identity key for the replay collection and the shared filter's answer.
+  const corpusKey = (i) => JSON.parse(call("mw_corpus_key", [i]));
+
   // The frame pass's workers: an engine pool, each worker its own instance (and model). A job
   // hands a worker one game's File; it reads the file whole and answers with the frames as
   // bytes. Made once per run and closed by a new one.
@@ -236,9 +244,14 @@
         const i = list[next++];
         let bytes = null;
         try {
-          bytes = await Engine.submit(p, { fn: "mw_analyse", args: [files[i]], out: "bytes" });
+          bytes = await Engine.submit(p, { fn: "mw_analyse_moments", args: [files[i]], out: "bytes" });
         } catch (_) { /* unreadable, or the run was replaced */ }
         if (run.dead) return;
+        // A little-endian length, the frames, then the game's moments as JSON.
+        if (bytes && bytes.length >= 4) {
+          const n = new DataView(bytes.buffer, bytes.byteOffset, 4).getUint32(0, true);
+          bytes = bytes.subarray(4, 4 + n).length === n ? (putMoments(i, bytes.subarray(4 + n)), bytes.subarray(4, 4 + n)) : null;
+        } else bytes = null;
         if (bytes) putFrames(i, bytes);
         if (!bytes || !bytes.length) frameFailed += 1;
         step();
@@ -355,6 +368,7 @@
     document.body.dataset.mwFiles = String(total);
     document.body.dataset.mwMs = String(Math.round(performance.now() - started));
     framePass();
+    upload(gen);
   }
 
   // A new folder replaces the run: the pool closed (its workers stopped, their script's URL
@@ -381,6 +395,7 @@
     framing = false;
     frameAgain = false;
     view.data = null;
+    view.moments = null;
     view.code = "";
     view.year = 0;
     view.yearPicked = false;
@@ -444,12 +459,72 @@
     document.body.dataset.mwModel = String(modelOn);
     if (view.data) {
       view.data = summary(view.code, view.year);
+      view.moments = bestMoments(view.code);
       draw();
     }
     if (frameAgain) {
       frameAgain = false;
       framePass();
     }
+  }
+
+  // ---- the replay collection ------------------------------------------------------------------
+
+  // The box "Analyse only, don't upload": a signed-in player's "Save my replays" sets its first
+  // state; signed out, this browser's own last choice. Uploads go only to this site's own
+  // routes, and never from the single-file build (no server to send to).
+  const ANALYSE_ONLY = $("mw-analyse-only");
+  // moonwalk-upload.js rides with the page; the single-file build carries neither it nor a server.
+  const UP = typeof MoonwalkUpload === "undefined" ? null : MoonwalkUpload;
+  const ONLINE = !!UP && /^https?:$/.test(location.protocol);
+  let account = null;
+  const storage = (() => { try { return window.localStorage; } catch (_) { return null; } })();
+  async function loadAccount() {
+    if (!ONLINE) return;
+    try {
+      const res = await fetch("/ladder/api/me/save-replays", { credentials: "same-origin", cache: "no-store" });
+      account = res.ok ? await res.json() : null;
+    } catch (_) {
+      account = null;
+    }
+    ANALYSE_ONLY.checked = UP.initialAnalyseOnly(account, storage);
+  }
+  if (ANALYSE_ONLY) {
+    if (ONLINE) {
+      ANALYSE_ONLY.checked = UP.initialAnalyseOnly(null, storage);
+      ANALYSE_ONLY.addEventListener("change", () => UP.remember(ANALYSE_ONLY.checked, !!account, storage));
+    } else $("mw-notice").hidden = true;
+  }
+  const accountReady = loadAccount();
+
+  async function sendJson(path, body) {
+    const res = await fetch(path, {
+      method: "POST", credentials: "same-origin", headers: { "content-type": "application/json", "x-ab-csrf": "1" },
+      body: JSON.stringify(body),
+    });
+    return res.ok ? res.json() : null;
+  }
+  const corpusApi = {
+    keys: (keys) => sendJson("/v1/corpus/keys", { keys }),
+    game: async (key, body) => (await fetch("/v1/corpus/games", {
+      method: "POST", credentials: "same-origin", headers: { "x-corpus-key": key, "x-ab-csrf": "1" }, body,
+    })).status,
+  };
+
+  // The run's eligible games the server does not have yet, one at a time, after the fast pass.
+  async function upload(gen) {
+    if (!ONLINE || !ANALYSE_ONLY) return;
+    await accountReady;
+    const stop = () => gen !== runGen || ANALYSE_ONLY.checked;
+    if (stop()) return;
+    const games = [];
+    for (let i = 0; i < files.length; i++) {
+      const k = files[i] ? corpusKey(i) : null;
+      if (k) games.push({ key: k.key, eligible: k.eligible, body: async () => files[i] });
+    }
+    const r = await UP.run(games, corpusApi, stop);
+    document.body.dataset.mwUploaded = String(r.sent);
+    document.body.dataset.mwUploadStop = r.stopped || "";
   }
 
   // ---- what is shown --------------------------------------------------------------------------
@@ -1608,6 +1683,17 @@
         trio.append(c);
       }
       out.push(trio);
+    }
+    const ms = view.moments || [];
+    if (ms.length) {
+      const box = sideBox("mw-moments");
+      box.append(el("div", "mw-label", "Moments"));
+      for (const m of ms) {
+        const row = el("div", "mw-moment");
+        row.append(el("span", null, m.label), el("span", "mw-mono mw-t2", day(m.start_at)));
+        box.append(row);
+      }
+      out.push(box);
     }
     return out;
   }
