@@ -114,4 +114,33 @@ function server({ have = [], full = false, upload = true, status = () => 201 } =
   }
 }
 
+// box_waits_for_the_account (review L3): ticked and disabled until the answer; then the answer
+// decides; a signed-out change is kept, a signed-in one is not.
+{
+  const fakeBox = () => {
+    const b = { checked: false, disabled: false, handlers: [] };
+    b.addEventListener = (ev, f) => b.handlers.push(f);
+    b.click = () => { if (!b.disabled) { b.checked = !b.checked; b.handlers.forEach((f) => f()); } };
+    return b;
+  };
+  let answer;
+  const box = fakeBox(), st = store();
+  const ready = Up.initBox(box, st, () => new Promise((r) => { answer = r; }));
+  check("pending", [box.checked, box.disabled], [true, true]);
+  box.click();
+  check("a click while pending does nothing", box.checked, true);
+  answer({ status: 200, body: { save_replays: true } });
+  const state = await ready;
+  check("answered", [box.checked, box.disabled, state.account], [false, false, { save_replays: true }]);
+  box.click();
+  check("signed in: not stored", st.getItem(Up.KEY), null);
+  const out = fakeBox(), st2 = store();
+  await Up.initBox(out, st2, async () => ({ status: 401, body: null }));
+  out.click();
+  check("signed out: stored", st2.getItem(Up.KEY), "1");
+  const broken = fakeBox();
+  await Up.initBox(broken, store(), async () => { throw new Error("offline"); });
+  check("failure: ticked", [broken.checked, broken.disabled], [true, false]);
+}
+
 console.log("moonwalk upload js ok");

@@ -37,6 +37,28 @@ const MoonwalkUpload = (() => {
     return { account: null, analyseOnly: true };
   }
 
+  // The box and the account fetch together (review L3): until the answer is in, the box is
+  // ticked and cannot be changed, so a click can never be overwritten by a late answer.
+  // `fetchAccount()` resolves to `{status, body}` or null. Resolves to the state object, whose
+  // `account` the caller reads.
+  async function initBox(box, storage, fetchAccount) {
+    const state = { account: null };
+    box.checked = true;
+    box.disabled = true;
+    let res = null;
+    try {
+      res = await fetchAccount();
+    } catch (_) {
+      res = null;
+    }
+    const d = fromAccount(res, storage);
+    state.account = d.account;
+    box.checked = d.analyseOnly;
+    box.disabled = false;
+    box.addEventListener("change", () => remember(box.checked, !!state.account, storage));
+    return state;
+  }
+
   function remember(analyseOnly, signedIn, storage) {
     if (signedIn) return;
     try {
@@ -81,5 +103,5 @@ const MoonwalkUpload = (() => {
     return out;
   }
 
-  return { KEY, initialAnalyseOnly, fromAccount, remember, run };
+  return { KEY, initialAnalyseOnly, fromAccount, initBox, remember, run };
 })();

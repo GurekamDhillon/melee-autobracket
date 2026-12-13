@@ -477,28 +477,14 @@
   // moonwalk-upload.js rides with the page; the single-file build carries neither it nor a server.
   const UP = typeof MoonwalkUpload === "undefined" ? null : MoonwalkUpload;
   const ONLINE = !!UP && /^https?:$/.test(location.protocol);
-  let account = null;
   const storage = (() => { try { return window.localStorage; } catch (_) { return null; } })();
-  async function loadAccount() {
-    if (!ONLINE) return;
-    let res = null;
-    try {
-      const r = await fetch("/ladder/api/me/save-replays", { credentials: "same-origin", cache: "no-store" });
-      res = { status: r.status, body: r.ok ? await r.json() : null };
-    } catch (_) {
-      res = null;
-    }
-    const d = UP.fromAccount(res, storage);
-    account = d.account;
-    ANALYSE_ONLY.checked = d.analyseOnly;
+  async function fetchAccount() {
+    const r = await fetch("/ladder/api/me/save-replays", { credentials: "same-origin", cache: "no-store" });
+    return { status: r.status, body: r.ok ? await r.json() : null };
   }
-  if (ANALYSE_ONLY) {
-    if (ONLINE) {
-      ANALYSE_ONLY.checked = UP.initialAnalyseOnly(null, storage);
-      ANALYSE_ONLY.addEventListener("change", () => UP.remember(ANALYSE_ONLY.checked, !!account, storage));
-    } else $("mw-notice").hidden = true;
-  }
-  const accountReady = loadAccount();
+  // Ticked and fixed until the account answers (MoonwalkUpload.initBox).
+  const accountReady = ONLINE && ANALYSE_ONLY ? UP.initBox(ANALYSE_ONLY, storage, fetchAccount) : Promise.resolve(null);
+  if (ANALYSE_ONLY && !ONLINE) $("mw-notice").hidden = true;
 
   async function sendJson(path, body) {
     const res = await fetch(path, {
