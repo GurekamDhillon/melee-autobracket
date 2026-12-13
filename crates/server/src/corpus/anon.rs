@@ -88,6 +88,14 @@ pub fn anonymise(file: &[u8], bucket: &str) -> Result<Vec<u8>, String> {
     ubj_str(&mut out, clean_bucket(bucket), true);
     out.push(b'}');
     out.push(b'}');
+    checked(out)
+}
+
+/// The anonymised file, read back before it is kept (review L5): its Game Start and every frame
+/// must still read, else it is refused.
+fn checked(out: Vec<u8>) -> Result<Vec<u8>, String> {
+    replay::parse(&out).map_err(|e| format!("anonymised file does not read: {e}"))?;
+    replay::frames(&out).map_err(|e| format!("anonymised frames do not read: {e}"))?;
     Ok(out)
 }
 
@@ -96,6 +104,25 @@ mod tests {
     use super::*;
     use replay::testkit::SlpBuilder;
     use replay::PlayerKind;
+
+    #[test]
+    fn output_is_read_back() {
+        let game = SlpBuilder::new()
+            .player(1, 2, PlayerKind::Human)
+            .player(2, 9, PlayerKind::Human)
+            .frame(0, 1, 4, 0.0)
+            .frame(0, 2, 4, 0.0)
+            .frame(100, 1, 4, 0.0)
+            .frame(100, 2, 4, 0.0)
+            .build();
+        let out = anonymise(&game, "low").unwrap();
+        assert_eq!(replay::frames(&out).unwrap(), replay::frames(&game).unwrap());
+        // A file that no longer reads is refused, not kept.
+        let mut cut = out.clone();
+        cut.truncate(cut.len() / 2);
+        assert!(checked(cut).is_err());
+        assert!(checked(b"{U\x03raw[$U#l\x00\x00\x00\x00}".to_vec()).is_err());
+    }
 
     fn named() -> Vec<u8> {
         let mut b = SlpBuilder::new()
