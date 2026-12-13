@@ -297,3 +297,13 @@ async fn account_limits_apply_before_the_body() {
     let file = game(21);
     assert_eq!(upload(&app, Some(&p), &key(&file), file).await.0, 429);
 }
+
+/// Review L1: the row keeps the bucket written into the file.
+#[tokio::test]
+async fn the_row_keeps_the_bucket() {
+    let app = app().await;
+    let file = game(31);
+    assert_eq!(upload(&app, None, &key(&file), file).await.0, 201);
+    let b: String = sqlx::query_scalar("SELECT bucket FROM corpus_games").fetch_one(&app.state.db).await.unwrap();
+    assert_eq!(b, "unknown");
+}

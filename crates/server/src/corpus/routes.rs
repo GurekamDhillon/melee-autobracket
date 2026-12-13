@@ -225,6 +225,7 @@ async fn games(
         return Ok((StatusCode::OK, Json(json!({ "status": "known" }))));
     }
     // Anonymise and compress off the async threads; the original bytes are dropped there.
+    let kept = bucket.clone();
     let done = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, &'static str> {
         let anon = super::anon::anonymise(&body, &bucket).map_err(|_| "filter")?;
         super::store::to_slpz(&anon).map_err(|_| "filter")
@@ -232,7 +233,7 @@ async fn games(
     .await
     .map_err(ApiError::internal)?;
     let slpz = done.map_err(|code| coded(StatusCode::BAD_REQUEST, code))?;
-    let new = c.store.put(&key, &slpz, "", user, now_unix()).await.map_err(ApiError::internal)?;
+    let new = c.store.put(&key, &slpz, &kept, user, now_unix()).await.map_err(ApiError::internal)?;
     Ok(if new {
         (StatusCode::CREATED, Json(json!({ "status": "stored" })))
     } else {
