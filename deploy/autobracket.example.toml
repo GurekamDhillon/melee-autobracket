@@ -123,6 +123,8 @@ allowed_gecko = []
 # Required (32+ characters, e.g. `openssl rand -hex 32`); stored names are HMACs of the game
 # keys under it. Keep it: a new secret orphans what is stored. Never logged.
 # key_secret = "<random secret>"
+# Signed-in upload bytes per account per UTC day (default 500 MB).
+# daily_bytes_per_account = 500000000
 
 # The rated quick-queue ladder (docs/ladder.md). Leave out to keep it off.
 # [ladder]

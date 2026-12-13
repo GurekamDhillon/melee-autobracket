@@ -279,7 +279,7 @@ async fn second_uploader_owns_and_deletion_on_request() {
 /// 413), and four uploads in flight per account.
 #[tokio::test]
 async fn account_limits_apply_before_the_body() {
-    use autobracket_server::corpus::{Who, ACCOUNT_BYTES_PER_DAY, ACCOUNT_CONCURRENT};
+    use autobracket_server::corpus::{Who, ACCOUNT_CONCURRENT};
     let app = app().await;
     let p = TestWeb::player("busy");
     keys(&app, Some(&p), &[]).await;
@@ -291,7 +291,8 @@ async fn account_limits_apply_before_the_body() {
     assert_eq!((s, v["code"].as_str()), (429, Some("rate")));
     drop(held);
     assert_eq!(upload(&app, Some(&p), &"ab".repeat(32), big.clone()).await.0, 413, "room again: the body is read");
-    assert!(c.take(Who::Account(id), ACCOUNT_BYTES_PER_DAY, autobracket_server::db::now_unix()));
+    // The configured cap (`[corpus] daily_bytes_per_account`, 500 MB by default).
+    assert!(c.take(Who::Account(id), c.cfg.daily_bytes_per_account, autobracket_server::db::now_unix()));
     let (s, v) = upload(&app, Some(&p), &"ab".repeat(32), big).await;
     assert_eq!((s, v["code"].as_str()), (429, Some("rate")));
     let file = game(21);

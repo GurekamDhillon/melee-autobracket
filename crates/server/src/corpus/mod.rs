@@ -53,6 +53,8 @@ pub struct CorpusConfig {
     /// matched against a guessed seed and connect codes (review M4). Without it the collection
     /// stays off. Never logged.
     pub key_secret: Option<Secret>,
+    /// Signed-in bytes per account and UTC day (default [`ACCOUNT_BYTES_PER_DAY`], 500 MB).
+    pub daily_bytes_per_account: u64,
 }
 
 impl Default for CorpusConfig {
@@ -64,6 +66,7 @@ impl Default for CorpusConfig {
             free_override: None,
             allowed_gecko: Vec::new(),
             key_secret: None,
+            daily_bytes_per_account: ACCOUNT_BYTES_PER_DAY,
         }
     }
 }
@@ -79,7 +82,9 @@ pub const IP_BYTES_PER_DAY: u64 = 3_000_000_000;
 pub const IP_CONCURRENT: u32 = 20;
 /// Signed-in, per account and UTC day: games and bytes.
 pub const ACCOUNT_GAMES_PER_DAY: u32 = 10_000;
-pub const ACCOUNT_BYTES_PER_DAY: u64 = 15_000_000_000;
+/// The default of `[corpus] daily_bytes_per_account` (stored files are compressed; a game is a
+/// few MB raw).
+pub const ACCOUNT_BYTES_PER_DAY: u64 = 500_000_000;
 /// Signed-in uploads in flight from one account (review M5).
 pub const ACCOUNT_CONCURRENT: u32 = 4;
 /// Uploads parsed, checked and compressed at once, server-wide (the blocking step; review M5).
@@ -182,7 +187,7 @@ impl Corpus {
         match c.daily.get(&who) {
             Some(&(d, games, bytes)) if d == day => match who {
                 Who::Ip(_) => games < IP_GAMES_PER_DAY && bytes < IP_BYTES_PER_DAY,
-                Who::Account(_) => games < ACCOUNT_GAMES_PER_DAY && bytes < ACCOUNT_BYTES_PER_DAY,
+                Who::Account(_) => games < ACCOUNT_GAMES_PER_DAY && bytes < self.cfg.daily_bytes_per_account,
             },
             _ => true,
         }
@@ -199,7 +204,7 @@ impl Corpus {
         }
         let ok = match who {
             Who::Ip(_) => e.1 < IP_GAMES_PER_DAY && e.2.saturating_add(bytes) <= IP_BYTES_PER_DAY,
-            Who::Account(_) => e.1 < ACCOUNT_GAMES_PER_DAY && e.2.saturating_add(bytes) <= ACCOUNT_BYTES_PER_DAY,
+            Who::Account(_) => e.1 < ACCOUNT_GAMES_PER_DAY && e.2.saturating_add(bytes) <= self.cfg.daily_bytes_per_account,
         };
         if ok {
             e.1 += 1;
@@ -367,6 +372,7 @@ mod tests {
         assert!(!c.may_take(Who::Account(1), day));
         assert!(!c.take(Who::Account(1), 0, day));
         assert!(c.may_take(Who::Account(2), day));
+        assert_eq!(c.cfg.daily_bytes_per_account, 500_000_000, "the default");
         assert!(c.take(Who::Account(2), ACCOUNT_BYTES_PER_DAY, day));
         assert!(!c.may_take(Who::Account(2), day));
         assert!(!c.take(Who::Account(2), 1, day));
