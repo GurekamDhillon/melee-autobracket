@@ -28,6 +28,7 @@ pub fn router() -> Router<AppState> {
         .route("/v1/corpus/keys", post(keys))
         .route("/v1/corpus/games", post(games).layer(DefaultBodyLimit::max(MAX_GAME_BYTES)))
         .route("/ladder/api/me/save-replays", axum::routing::get(get_save).post(set_save))
+        .route("/ladder/api/me/corpus", axum::routing::delete(forget))
 }
 
 /// `GET /ladder/api/me/save-replays` → `{"save_replays": bool}`: the account's "Save my
@@ -61,6 +62,15 @@ async fn set_save(
         .await
         .map_err(ApiError::internal)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// `DELETE /ladder/api/me/corpus` → `{released, deleted}`: deletion on request (review M3). The
+/// caller's ownership of its uploaded games goes; a game no one else uploaded signed in is
+/// deleted, row and file.
+async fn forget(State(state): State<AppState>, user: LadderUser) -> Result<Json<Value>, ApiError> {
+    let c = corpus(&state)?;
+    let (released, deleted) = c.store.forget(user.0.account_id).await.map_err(ApiError::internal)?;
+    Ok(Json(json!({ "released": released, "deleted": deleted })))
 }
 
 /// The signed-in account when the request carries a session or a bearer token; `None` when it
@@ -154,6 +164,7 @@ async fn games(
     body: Bytes,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let c = corpus(&state)?;
+    c.store.purge().await.map_err(ApiError::internal)?;
     if !allowed(&state, user).await? {
         return Err(coded(StatusCode::FORBIDDEN, "opted_out"));
     }
@@ -169,7 +180,8 @@ async fn games(
     if c.store.full().await.map_err(ApiError::internal)? {
         return Err(coded(StatusCode::SERVICE_UNAVAILABLE, "full"));
     }
-    if !c.store.has(std::slice::from_ref(&key)).await.map_err(ApiError::internal)?.is_empty() {
+    let known = !c.store.has(std::slice::from_ref(&key)).await.map_err(ApiError::internal)?.is_empty();
+    if known && user.is_none() {
         return Ok((StatusCode::OK, Json(json!({ "status": "known" }))));
     }
     let who = user.map_or(Who::Ip(ip), Who::Account);
@@ -200,6 +212,12 @@ async fn games(
         if super::any_opted_out(&mut conn, &codes).await.map_err(ApiError::internal)? {
             return Err(coded(StatusCode::FORBIDDEN, "opted_out"));
         }
+    }
+    // A signed-in upload of a game already stored, its bytes checked against the key: the
+    // sender owns it too, so it can ask for deletion (review M3).
+    if let (true, Some(a)) = (known, user) {
+        c.store.add_owner(&key, a).await.map_err(ApiError::internal)?;
+        return Ok((StatusCode::OK, Json(json!({ "status": "known" }))));
     }
     // Anonymise and compress off the async threads; the original bytes are dropped there.
     let done = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, &'static str> {

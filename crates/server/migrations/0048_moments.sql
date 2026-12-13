@@ -25,3 +25,39 @@ CREATE TABLE corpus_owners (
 -- "Save my replays" (owner, Dec 12): one switch for every source (Moonwalk uploads, ladder and
 -- bracket replays used to improve rankings). Default on.
 ALTER TABLE accounts ADD COLUMN save_replays INTEGER NOT NULL DEFAULT 1;
+
+-- Stored games whose files are still to be deleted (their rows are gone): a removed account's
+-- games left without an owner (the triggers below). The store deletes the files and the rows
+-- here (corpus::store::Store::purge).
+CREATE TABLE corpus_purge (
+    key TEXT PRIMARY KEY
+);
+
+-- A removed account (`sub` becomes "removed:<id>", or the row goes): its ownership rows go, and
+-- the games it alone owned are deleted (review M3).
+CREATE TRIGGER corpus_owner_removed AFTER UPDATE OF sub ON accounts
+WHEN NEW.sub LIKE 'removed:%' AND OLD.sub NOT LIKE 'removed:%'
+BEGIN
+    INSERT OR IGNORE INTO corpus_purge (key)
+        SELECT o.key FROM corpus_owners o
+         WHERE o.account_id = NEW.id
+           AND NOT EXISTS (SELECT 1 FROM corpus_owners p WHERE p.key = o.key AND p.account_id <> NEW.id);
+    DELETE FROM corpus_games WHERE key IN (
+        SELECT o.key FROM corpus_owners o
+         WHERE o.account_id = NEW.id
+           AND NOT EXISTS (SELECT 1 FROM corpus_owners p WHERE p.key = o.key AND p.account_id <> NEW.id));
+    DELETE FROM corpus_owners WHERE account_id = NEW.id;
+END;
+
+CREATE TRIGGER corpus_owner_deleted AFTER DELETE ON accounts
+BEGIN
+    INSERT OR IGNORE INTO corpus_purge (key)
+        SELECT o.key FROM corpus_owners o
+         WHERE o.account_id = OLD.id
+           AND NOT EXISTS (SELECT 1 FROM corpus_owners p WHERE p.key = o.key AND p.account_id <> OLD.id);
+    DELETE FROM corpus_games WHERE key IN (
+        SELECT o.key FROM corpus_owners o
+         WHERE o.account_id = OLD.id
+           AND NOT EXISTS (SELECT 1 FROM corpus_owners p WHERE p.key = o.key AND p.account_id <> OLD.id));
+    DELETE FROM corpus_owners WHERE account_id = OLD.id;
+END;

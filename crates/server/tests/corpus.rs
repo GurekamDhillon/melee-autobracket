@@ -154,8 +154,8 @@ async fn signed_in_upload_gets_owner_row() {
     .fetch_all(&app.state.db)
     .await
     .unwrap();
-    // A known game is answered before anything is recorded: only the first uploader owns it.
-    assert_eq!(rows, vec![("p".to_string(), k)]);
+    // Both own it (review M3).
+    assert_eq!(rows, vec![("p".to_string(), k.clone()), ("q".to_string(), k)]);
 }
 
 #[tokio::test]
@@ -236,4 +236,38 @@ async fn signed_out_upload_of_opted_out_players_game_refused() {
         .frame(3_700, 2, 4, 0.0)
         .build();
     assert_eq!(upload(&app, None, &key(&other), other).await.0, 201);
+}
+
+async fn owners(app: &TestApp) -> Vec<(String, i64)> {
+    sqlx::query_as("SELECT a.sub, COUNT(*) FROM corpus_owners o JOIN accounts a ON a.id = o.account_id GROUP BY a.sub ORDER BY a.sub")
+        .fetch_all(&app.state.db)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn second_uploader_owns_and_deletion_on_request() {
+    let app = app().await;
+    let (a, b) = (TestWeb::player("first"), TestWeb::player("second"));
+    let (one, two) = (game(11), game(12));
+    assert_eq!(upload(&app, Some(&a), &key(&one), one.clone()).await.0, 201);
+    assert_eq!(upload(&app, Some(&a), &key(&two), two.clone()).await.0, 201);
+    // The second player's copy of game one: known, and now theirs too.
+    assert_eq!(upload(&app, Some(&b), &key(&one), one.clone()).await, (200, json!({ "status": "known" })));
+    assert_eq!(owners(&app).await, [("first".to_string(), 2), ("second".to_string(), 1)]);
+    // A known key with other bytes gives no ownership.
+    let (s, v) = upload(&app, Some(&b), &key(&two), one.clone()).await;
+    assert_eq!((s, v["code"].as_str()), (400, Some("key_mismatch")));
+    // The first player asks for deletion: game two (theirs alone) goes, game one stays (the
+    // second player owns it too).
+    let res = app.web(&a).request(Method::DELETE, "/ladder/api/me/corpus", &[]).send().await.unwrap();
+    assert_eq!(res.status().as_u16(), 200);
+    assert_eq!(res.json::<Value>().await.unwrap(), json!({ "released": 2, "deleted": 1 }));
+    assert_eq!(keys(&app, None, &[key(&one), key(&two)]).await.1["have"], json!([key(&one)]));
+    let res = app.web(&b).request(Method::DELETE, "/ladder/api/me/corpus", &[]).send().await.unwrap();
+    assert_eq!(res.json::<Value>().await.unwrap(), json!({ "released": 1, "deleted": 1 }));
+    assert_eq!(stored(&app).await, 0);
+    // Signed out: refused.
+    let res = reqwest::Client::new().delete(format!("{}/ladder/api/me/corpus", app.url)).send().await.unwrap();
+    assert_eq!(res.status().as_u16(), 401);
 }

@@ -1,6 +1,7 @@
 //! The replay collection's store (spec "Disk caps"): anonymised games as slpz files under
 //! `[corpus] dir`, one row per identity key in `corpus_games`, and `(account, key)` rows in
-//! `corpus_owners` for signed-in uploads (so they can be deleted on request). Intake stops at
+//! `corpus_owners` for signed-in uploads (so they can be deleted on request: [`Store::forget`];
+//! a removed account's go too, by trigger, files through [`Store::purge`]). Intake stops at
 //! 90% of `cap_bytes`, or when the disk has less than `min_free_bytes` free. Nothing stored is
 //! ever deleted to make room.
 
@@ -119,6 +120,8 @@ impl Store {
         .rows_affected()
             == 1;
         if claimed {
+            // A file still waiting to be purged under this key is replaced, not deleted later.
+            sqlx::query("DELETE FROM corpus_purge WHERE key = ?").bind(key).execute(&self.db).await?;
             let path = self.path_of(key);
             let n = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let tmp = path.with_extension(format!("tmp{}-{n}", std::process::id()));
@@ -142,6 +145,60 @@ impl Store {
                 .await?;
         }
         Ok(claimed)
+    }
+
+    /// Records `account` as an owner of stored game `key` (a signed-in upload of a game already
+    /// stored: review M3). False when the game is not stored.
+    pub async fn add_owner(&self, key: &str, account: i64) -> Result<bool, sqlx::Error> {
+        let n = sqlx::query(
+            "INSERT INTO corpus_owners (account_id, key) SELECT ?, key FROM corpus_games WHERE key = ? ON CONFLICT DO NOTHING",
+        )
+        .bind(account)
+        .bind(key)
+        .execute(&self.db)
+        .await?
+        .rows_affected();
+        Ok(n == 1 || !self.has(&[key.to_owned()]).await?.is_empty())
+    }
+
+    /// Deletion on request (review M3): `account` stops owning its games; a game left with no
+    /// owner is deleted, row and file. Returns `(released, deleted)`.
+    pub async fn forget(&self, account: i64) -> anyhow::Result<(u64, u64)> {
+        let mut tx = self.db.begin().await?;
+        let alone: Vec<String> = sqlx::query_scalar(
+            "SELECT o.key FROM corpus_owners o WHERE o.account_id = ?1
+               AND NOT EXISTS (SELECT 1 FROM corpus_owners p WHERE p.key = o.key AND p.account_id <> ?1)",
+        )
+        .bind(account)
+        .fetch_all(&mut *tx)
+        .await?;
+        let released = sqlx::query("DELETE FROM corpus_owners WHERE account_id = ?").bind(account).execute(&mut *tx).await?.rows_affected();
+        for k in &alone {
+            sqlx::query("DELETE FROM corpus_games WHERE key = ?").bind(k).execute(&mut *tx).await?;
+            sqlx::query("INSERT OR IGNORE INTO corpus_purge (key) VALUES (?)").bind(k).execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
+        self.purge().await?;
+        Ok((released, alone.len() as u64))
+    }
+
+    /// Deletes the files of games whose rows are gone (`corpus_purge`: [`Self::forget`], and the
+    /// removed-account triggers of migration 0048). Returns how many went.
+    pub async fn purge(&self) -> anyhow::Result<u64> {
+        let keys: Vec<String> = sqlx::query_scalar("SELECT key FROM corpus_purge LIMIT 1000").fetch_all(&self.db).await?;
+        let mut n = 0;
+        for k in keys {
+            let valid = k.len() == 64 && k.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+            if valid {
+                match tokio::fs::remove_file(self.path_of(&k)).await {
+                    Ok(()) => n += 1,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            sqlx::query("DELETE FROM corpus_purge WHERE key = ?").bind(&k).execute(&self.db).await?;
+        }
+        Ok(n)
     }
 
     /// The database the store writes to.
@@ -247,6 +304,47 @@ mod tests {
         std::fs::write(d.path().join("corpus").join("06"), b"in the way").unwrap();
         assert!(s.put(&key(6), b"x", "unknown", None, 1).await.is_err());
         assert!(s.has(&[key(6)]).await.unwrap().is_empty(), "no row without its file");
+    }
+
+    #[tokio::test]
+    async fn forget_releases_and_deletes_unowned_games() {
+        let (_d, s) = store(u64::MAX, u64::MAX).await;
+        // Game 7: accounts 1 and 2; game 8: account 1 alone; game 9: signed out only.
+        s.put(&key(7), b"seven", "unknown", Some(1), 1).await.unwrap();
+        assert!(s.add_owner(&key(7), 2).await.unwrap());
+        s.put(&key(8), b"eight", "unknown", Some(1), 1).await.unwrap();
+        s.put(&key(9), b"nine", "unknown", None, 1).await.unwrap();
+        assert!(!s.add_owner(&"ee".repeat(32), 1).await.unwrap(), "not stored");
+        assert_eq!(s.forget(1).await.unwrap(), (2, 1));
+        assert_eq!(s.has(&[key(7), key(8), key(9)]).await.unwrap(), [key(7), key(9)]);
+        assert!(s.read(&key(8)).await.is_err(), "its file went");
+        assert_eq!(s.read(&key(7)).await.unwrap(), b"seven", "another owner keeps it");
+        assert_eq!(s.forget(2).await.unwrap(), (1, 1));
+        assert!(s.read(&key(7)).await.is_err());
+        assert_eq!(s.forget(2).await.unwrap(), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn a_removed_account_loses_its_games() {
+        let (_d, s) = store(u64::MAX, u64::MAX).await;
+        for sub in ["a", "b"] {
+            sqlx::query("INSERT INTO accounts (sub, created_at, last_seen_at) VALUES (?, 1, 1)").bind(sub).execute(&s.db).await.unwrap();
+        }
+        s.put(&key(10), b"ten", "unknown", Some(1), 1).await.unwrap();
+        s.put(&key(11), b"eleven", "unknown", Some(1), 1).await.unwrap();
+        s.add_owner(&key(11), 2).await.unwrap();
+        sqlx::query("UPDATE accounts SET sub = 'removed:1' WHERE id = 1").execute(&s.db).await.unwrap();
+        let owners: Vec<i64> = sqlx::query_scalar("SELECT account_id FROM corpus_owners").fetch_all(&s.db).await.unwrap();
+        assert_eq!(owners, [2]);
+        assert_eq!(s.has(&[key(10), key(11)]).await.unwrap(), [key(11)]);
+        assert_eq!(s.purge().await.unwrap(), 1);
+        assert!(s.read(&key(10)).await.is_err());
+        // A row deleted outright does the same; a game uploaded again after a purge stays.
+        sqlx::query("DELETE FROM accounts WHERE id = 2").execute(&s.db).await.unwrap();
+        assert!(s.has(&[key(11)]).await.unwrap().is_empty());
+        assert!(s.put(&key(11), b"again", "unknown", None, 2).await.unwrap());
+        assert_eq!(s.purge().await.unwrap(), 0);
+        assert_eq!(s.read(&key(11)).await.unwrap(), b"again");
     }
 
     #[tokio::test]
