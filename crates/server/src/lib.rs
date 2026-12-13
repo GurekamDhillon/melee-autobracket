@@ -129,7 +129,7 @@ pub async fn build_app(cfg: Config, resim: Arc<dyn Resim>) -> anyhow::Result<(Ro
             .map_err(|e| tracing::warn!(error = %logging::detail(&e), "win% model did not load"))
             .ok()
     });
-    let live_stats = Arc::new(live_stats::LiveStats::new(win_model, models.analysis().clone()));
+    let live_stats = Arc::new(live_stats::LiveStats::new(win_model, models.analysis().clone(), cfg.live_moments));
     let channel = Arc::new(channel::Channel::from_config(&cfg)?);
     let corpus = corpus::Corpus::from_config(&cfg.corpus, db.clone()).map(Arc::new);
     let state = AppState {

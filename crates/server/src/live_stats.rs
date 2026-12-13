@@ -41,6 +41,7 @@ const DANGER_WINDOW: usize = 100;
 pub struct LiveStats {
     win: Option<Arc<WinProb>>,
     models: Arc<Models>,
+    live_moments: bool,
     sets: Mutex<HashMap<(i64, i64), Arc<Mutex<Option<Snapshot>>>>>,
 }
 
@@ -53,8 +54,8 @@ struct Snapshot {
 }
 
 impl LiveStats {
-    pub fn new(win: Option<Arc<WinProb>>, models: Arc<Models>) -> LiveStats {
-        LiveStats { win, models, sets: Mutex::default() }
+    pub fn new(win: Option<Arc<WinProb>>, models: Arc<Models>, live_moments: bool) -> LiveStats {
+        LiveStats { win, models, live_moments, sets: Mutex::default() }
     }
 
     pub fn win_model(&self) -> Option<Arc<WinProb>> {
@@ -266,7 +267,7 @@ impl Game {
         let mut line = head.clone();
         let mut full = head;
         // A finished game's moments, as kind keys (labels for the stream), from the library.
-        if self.ended && !self.frames.is_empty() {
+        if stats.live_moments && self.ended && !self.frames.is_empty() {
             let series = Series { lower_port: start.players[0].port, points: self.win.clone() };
             let info = stats_engine::moments::GameInfo {
                 start_stocks: start.players[0].start_stocks,
@@ -395,7 +396,7 @@ mod tests {
         let edge = ScriptedPunish { attacker: 1, start: 500, hits: 4, damage: 15.0, kill: true, offstage: true };
         let file = punish_game(&[edge], 2000);
         let raw = replay::raw_element(&file).unwrap();
-        let stats = LiveStats::new(None, Arc::new(Models::default()));
+        let stats = LiveStats::new(None, Arc::new(Models::default()), true);
         // Mid-game: no moments yet.
         let mut g = Game::new(1);
         let cut = raw.len() - 400;
@@ -409,5 +410,19 @@ mod tests {
         let s = g.snapshot(&stats, (5, 6)).unwrap();
         assert_eq!(s.line["moments"], json!(["edgeguard"]));
         assert_eq!(s.full["moments"], json!(["edgeguard"]));
+    }
+
+    #[test]
+    fn live_moments_opt_out_omits_labels() {
+        let edge = ScriptedPunish { attacker: 1, start: 500, hits: 4, damage: 15.0, kill: true, offstage: true };
+        let file = punish_game(&[edge], 2000);
+        let raw = replay::raw_element(&file).unwrap();
+        let stats = LiveStats::new(None, Arc::new(Models::default()), false);
+        let mut g = Game::new(1);
+        g.feed(&stats, raw);
+        assert!(g.ended);
+        let s = g.snapshot(&stats, (5, 6)).unwrap();
+        assert!(s.line.get("moments").is_none());
+        assert!(s.full.get("moments").is_none());
     }
 }

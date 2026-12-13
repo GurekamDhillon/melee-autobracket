@@ -65,6 +65,9 @@ allow_direct_connect = false
 # Live stream to embed on the /stream page (e.g. a MediaMTX WebRTC viewer). Unset: the page says
 # no stream is configured. Only this URL's origin is allowed in the page's frame.
 # stream_url = "https://live.example.org/melee/"
+# Finished-game Moments labels (`moments`) in `/v1/live/stats` and `/v1/live/{event}/{set}/stats`.
+# On by default; set false to omit them.
+# live_moments = true
 
 [verifier]
 # "in_process" runs the engine here, "external" waits for `autobracket verify-worker`, "off" skips

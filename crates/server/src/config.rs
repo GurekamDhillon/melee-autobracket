@@ -90,6 +90,11 @@ pub struct Config {
     /// bracket page's live view. Display only. On by default.
     #[serde(default = "default_true")]
     pub live_relay: bool,
+    /// Include finished-game Moments labels (`moments`) in `/v1/live/stats` and
+    /// `/v1/live/{event}/{set}/stats` (`crate::live_stats`). On by default; set false to omit
+    /// them.
+    #[serde(default = "default_true")]
+    pub live_moments: bool,
     /// Staging only (needs `allow_test_data`): replays the stored games of finished ladder sets
     /// into the live relay at real speed, on a loop, under [`crate::live_stats::DEMO_EVENT`], so
     /// the stream page has a game to show. Display only, and marked as a replay.
@@ -566,6 +571,7 @@ impl Config {
             stream_url: None,
             stream: StreamConfig::default(),
             live_relay: true,
+            live_moments: true,
             live_demo: false,
             identity: None,
             site: SiteConfig::default(),
