@@ -4,7 +4,7 @@ melee.rs runs a Melee ladder and brackets. It is run by GD. This page says what 
 
 ## The short version on replays
 
-**By default, your replays will help train our models.** Replays you upload and replays of your ladder games may be used to train models, after we strip connect codes and names. You will be able to opt out in Settings. Opting out will stop any future use of your replays for training.
+**By default, your replays help improve rankings and highlights.** Qualifying replays you upload through Moonwalk and replays of your ladder or bracket games may join our collection, after we strip display names, connect codes and Slippi user ids. You can opt out at any time with **Save my replays** in Settings or **Analyse only, don't upload** in Moonwalk. Opting out stops future collection from every source.
 
 ## Signing in
 
@@ -32,9 +32,9 @@ Your game, or Slippi's broadcast of it, sends us each ladder or bracket game as 
 
 **We keep replays.** They are not deleted once a set is on YouTube. They are backed up off the server. Over time they build a collection we will use to train models.
 
-**Training.** Before a replay is used for training, we remove connect codes and names and keep only a rough skill level. We will store a compressed copy for this. This will be on by default. To opt out, you will be able to turn it off in Settings.
+**Collection and sanitization.** Before any uploaded replay is written to disk, the server strips display names, connect codes and Slippi user ids, keeps only a coarse skill band, converts the replay to compressed `.slpz` storage, and discards the original `.slp` from memory. Only a salted key hash is kept to avoid duplicate copies. This is on by default through **Save my replays** in Settings; turning it off stops future collection from both Moonwalk uploads and ladder or bracket replays.
 
-**Moonwalk** reads your replays in your browser to build your year in review. When you use it, your replays will also be uploaded and added to the training collection (codes and names removed), unless you opt out in Settings or on the Moonwalk page.
+**Moonwalk** reads your replays in your browser to build your year in review. When uploads are on, qualifying 1v1 replays are sent as raw `.slp` files over TLS to our server, sanitized in memory before storage as described above, and added to the collection. Turning off **Save my replays** in Settings starts Moonwalk with **Analyse only, don't upload** ticked, and ticking **Analyse only, don't upload** while signed out is saved in your browser's local storage so replays stay in your browser.
 
 ## Stats, recaps, cards and clips
 
@@ -66,7 +66,9 @@ The site runs on a rented server (a VPS) in Canada. Nightly database backups are
 
 A "delete account" button is coming. Until then, email gd@gsd.sh and we'll delete your account by hand.
 
-Deleting your account removes your Discord details, connect code, settings and linked game keys. Your past results stay on the site under an anonymous tag, so brackets and ratings still add up.
+Deleting your account removes your Discord details, connect code, settings and linked game keys, and purges stored collection replays that only your account uploaded. Your past results stay on the site under an anonymous tag, so brackets and ratings still add up.
+
+Signed-in collection uploads are linked to your account so they can be deleted on request. Signed-out Moonwalk uploads carry no account link and cannot be matched back to you or deleted on request.
 
 ## Contact
 
