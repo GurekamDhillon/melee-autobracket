@@ -1,13 +1,16 @@
 //! The site models: `danger.bin`, `punish.bin` and `habits_pop.json`, read once at start-up
 //! from `[models] dir`. A model is served to the pages, and used by the recap worker, only
 //! when its id is approved (`[models] approved`), or with `serve_unapproved_locally` on a
-//! loopback bind.
+//! loopback bind. `moments_cdf.json` (the moment library's ranking table, built offline by
+//! `stats_engine`'s `moment_dist`) is read from the same directory and approved the same way,
+//! by the first 12 hex digits of its SHA-256.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
+use stats_engine::moments::Cdf;
 use stats_engine::Models;
 use tracing::{info, warn};
 
@@ -34,7 +37,12 @@ pub struct ModelStore {
     unapproved_ok: bool,
     /// The approved models, for the recap worker.
     analysis: Arc<Models>,
+    /// The approved moments ranking table, for the highlight picker.
+    moments: Option<Arc<Cdf>>,
 }
+
+/// The moments ranking table's file in `[models] dir`.
+pub const MOMENTS_CDF: &str = "moments_cdf.json";
 
 impl ModelStore {
     /// Reads whichever of [`FILES`] exist in `cfg.dir`; one that does not load is logged and
@@ -76,7 +84,28 @@ impl ModelStore {
             store.files.insert(file, served);
         }
         store.analysis = Arc::new(analysis);
+        match std::fs::read(Path::new(dir).join(MOMENTS_CDF)) {
+            Ok(bytes) => match Cdf::from_json(&bytes) {
+                Ok(cdf) => {
+                    let id = hex::encode(Sha256::digest(&bytes))[..12].to_owned();
+                    let approved = store.servable_id(&id);
+                    info!(file = MOMENTS_CDF, id, approved, version = cdf.version, "moments table loaded");
+                    if approved {
+                        store.moments = Some(Arc::new(cdf));
+                    }
+                }
+                Err(e) => warn!(file = MOMENTS_CDF, error = %e, "moments table did not load"),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => warn!(file = MOMENTS_CDF, error = %e, "moments table unreadable"),
+        }
         store
+    }
+
+    /// The approved moments ranking table; `None` until one is in `[models] dir` and approved
+    /// (the highlight picker waits for it).
+    pub fn moments(&self) -> Option<&Arc<Cdf>> {
+        self.moments.as_ref()
     }
 
     fn servable_id(&self, id: &str) -> bool {

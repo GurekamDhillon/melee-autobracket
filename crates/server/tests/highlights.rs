@@ -15,9 +15,15 @@ use winprob::{Swing, SwingKind};
 
 const ENGINE: &str = "aaaaaaaaaaaa";
 
+/// The app with a moments table loaded (no data for any kind, so every moment ranks 1.0 and
+/// the picker's caps and variety decide), served as a local development model.
 async fn app() -> TestApp {
-    TestApp::spawn_identity(|cfg| {
+    let models = tempfile::tempdir().unwrap().keep();
+    std::fs::write(models.join("moments_cdf.json"), r#"{"version":"test","kinds":{}}"#).unwrap();
+    TestApp::spawn_identity(move |cfg| {
         cfg.ladder = Some(LadderConfig { members_only: false, ..LadderConfig::default() });
+        cfg.models.dir = Some(models);
+        cfg.models.serve_unapproved_locally = true;
     })
     .await
 }
@@ -59,15 +65,17 @@ fn punish(attacker: u8, start: i32, hits: u32, damage: f32, kill: bool) -> Scrip
     ScriptedPunish { attacker, start, hits, damage, kill, offstage: false }
 }
 
-/// The scripted replay of game `no`. Game 1: a 6-hit combo of port 1 into a kill (about 1.4), a
-/// 6-hit combo of port 2 with no kill (about 1.1) and a 4-hit one of port 1 below the floor.
-/// Every other game: a 5-hit combo of port 2 into a kill (about 1.35) and a lone 1-hit kill of
-/// port 1, which never qualifies.
+/// The scripted replay of game `no`. Game 1: a 6-hit combo of port 1 finishing port 2 off the
+/// stage (72%), a 6-hit one of port 2 finishing port 1 off the stage (90%), and a 4-hit one of
+/// port 1 with no kill (no moment). Every other game: a lone 1-hit kill of port 1 on the stage
+/// (no moment) and a 5-hit combo of port 2 finishing port 1 off the stage (100%). Each
+/// off-stage finish is an edgeguard; an earlier kill ranks higher within the kind.
 fn script_of(no: i64) -> Vec<ScriptedPunish> {
+    let off = |p: ScriptedPunish| ScriptedPunish { offstage: true, ..p };
     if no == 1 {
-        vec![punish(1, 1000, 6, 12.0, true), punish(2, 2000, 6, 15.0, false), punish(1, 3000, 4, 10.0, false)]
+        vec![off(punish(1, 1000, 6, 12.0, true)), off(punish(2, 2000, 6, 15.0, true)), punish(1, 3000, 4, 10.0, false)]
     } else {
-        vec![punish(1, 700, 1, 22.0, true), punish(2, 1500, 5, 14.0, true)]
+        vec![punish(1, 700, 1, 22.0, true), off(punish(2, 1500, 5, 20.0, true))]
     }
 }
 
@@ -116,7 +124,7 @@ struct World {
 }
 
 /// A done set between new accounts `a` and `b` with two counted, analysed games (see
-/// [`script_of`]): five punishes, of which three qualify.
+/// [`script_of`]): five punishes, three of them edgeguards.
 async fn world(app: &TestApp) -> World {
     world_of(app, "a", "b").await
 }
@@ -224,15 +232,20 @@ async fn a_done_set_gets_its_top_three_once() {
     assert_eq!(pick::pick_sets(&app.state, 200).await.unwrap(), 1);
     let rows: Vec<(String, i64, i64, i64, Option<f64>)> = sqlx::query_as(
         "SELECT h.kind, g.game_no, h.subject_side, h.from_frame, h.score FROM highlights h
-         JOIN ladder_games g ON g.id = h.game_id ORDER BY h.score DESC",
+         JOIN ladder_games g ON g.id = h.game_id ORDER BY h.score DESC, h.id",
     )
     .fetch_all(db)
     .await
     .unwrap();
     assert_eq!(rows.len(), 3, "{rows:?}");
-    assert_eq!((rows[0].0.as_str(), rows[0].1, rows[0].2, rows[0].3), ("auto_kill", 1, 0, 955));
-    assert_eq!((rows[1].0.as_str(), rows[1].1, rows[1].2), ("auto_kill", 2, 1));
-    assert_eq!((rows[2].0.as_str(), rows[2].1, rows[2].2), ("auto_swing", 1, 1));
+    // Edgeguards: lead 60 before the first hit.
+    assert_eq!((rows[0].0.as_str(), rows[0].1, rows[0].2, rows[0].3), ("auto_kill", 1, 0, 940));
+    // Equal percentiles (no data yet): the earlier kill first.
+    assert_eq!((rows[1].0.as_str(), rows[1].1, rows[1].2), ("auto_kill", 1, 1));
+    assert_eq!((rows[2].0.as_str(), rows[2].1, rows[2].2), ("auto_kill", 2, 1));
+    let kinds: Vec<Option<String>> =
+        sqlx::query_scalar("SELECT moment_kind FROM highlights").fetch_all(db).await.unwrap();
+    assert!(kinds.iter().all(|k| k.as_deref() == Some("edgeguard")), "{kinds:?}");
     let jobs: Vec<(String, i64, String, i64)> = sqlx::query_as(
         "SELECT job_kind, prio, state, side FROM clip_jobs WHERE job_kind = 'highlight' ORDER BY id",
     )
@@ -311,7 +324,7 @@ async fn a_missing_replay_gives_no_candidate_from_that_game() {
     std::fs::remove_file(path).unwrap();
     assert_eq!(pick::pick_sets(&app.state, 200).await.unwrap(), 1);
     let games: Vec<i64> = sqlx::query_scalar(
-        "SELECT g.game_no FROM highlights h JOIN ladder_games g ON g.id = h.game_id ORDER BY h.score DESC",
+        "SELECT g.game_no FROM highlights h JOIN ladder_games g ON g.id = h.game_id ORDER BY h.score DESC, h.id",
     )
     .fetch_all(db)
     .await
@@ -388,7 +401,7 @@ async fn ready(app: &TestApp) -> (World, i64, String) {
     assert_eq!(pick::pick_sets(&app.state, 200).await.unwrap(), 1);
     let key = worker_key(app).await;
     assert_eq!(render_all(app, &key).await.len(), 3);
-    let (id, share): (i64, String) = sqlx::query_as("SELECT id, share_id FROM highlights ORDER BY score DESC LIMIT 1")
+    let (id, share): (i64, String) = sqlx::query_as("SELECT id, share_id FROM highlights ORDER BY score DESC, id LIMIT 1")
         .fetch_one(&app.state.db)
         .await
         .unwrap();
