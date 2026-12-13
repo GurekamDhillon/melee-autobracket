@@ -5,6 +5,8 @@
 // - `initialAnalyseOnly(account, storage)`: the "Analyse only, don't upload" box's first state.
 //   A signed-in player whose "Save my replays" is off starts with it ticked (owner, Dec 12); a
 //   signed-out visitor's own last choice is kept in this browser only.
+// - `fromAccount(res, storage)`: the same, from the account fetch's answer; a failed fetch is
+//   never read as signed out.
 // - `remember(analyseOnly, signedIn, storage)`: keeps a signed-out choice.
 // - `run(games, api, analyseOnly)`: sends the eligible games the server does not have yet, by
 //   their identity key, checking `analyseOnly()` before every request. It stops quietly when the
@@ -20,6 +22,19 @@ const MoonwalkUpload = (() => {
     } catch (_) {
       return false;
     }
+  }
+
+  // The account fetch's answer (`res`: `{status, body}`, or null when the request failed) to
+  // the box's state. Only a clean "not signed in" (401, or 404: no sign-in on this site) falls
+  // back to this browser's choice; any other failure starts at "Analyse only" (review H2).
+  function fromAccount(res, storage) {
+    if (res && res.status === 200 && res.body && typeof res.body.save_replays === "boolean") {
+      return { account: res.body, analyseOnly: !res.body.save_replays };
+    }
+    if (res && (res.status === 401 || res.status === 404)) {
+      return { account: null, analyseOnly: initialAnalyseOnly(null, storage) };
+    }
+    return { account: null, analyseOnly: true };
   }
 
   function remember(analyseOnly, signedIn, storage) {
@@ -66,5 +81,5 @@ const MoonwalkUpload = (() => {
     return out;
   }
 
-  return { KEY, initialAnalyseOnly, remember, run };
+  return { KEY, initialAnalyseOnly, fromAccount, remember, run };
 })();

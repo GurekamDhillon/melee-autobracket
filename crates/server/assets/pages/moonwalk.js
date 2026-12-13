@@ -481,13 +481,16 @@
   const storage = (() => { try { return window.localStorage; } catch (_) { return null; } })();
   async function loadAccount() {
     if (!ONLINE) return;
+    let res = null;
     try {
-      const res = await fetch("/ladder/api/me/save-replays", { credentials: "same-origin", cache: "no-store" });
-      account = res.ok ? await res.json() : null;
+      const r = await fetch("/ladder/api/me/save-replays", { credentials: "same-origin", cache: "no-store" });
+      res = { status: r.status, body: r.ok ? await r.json() : null };
     } catch (_) {
-      account = null;
+      res = null;
     }
-    ANALYSE_ONLY.checked = UP.initialAnalyseOnly(account, storage);
+    const d = UP.fromAccount(res, storage);
+    account = d.account;
+    ANALYSE_ONLY.checked = d.analyseOnly;
   }
   if (ANALYSE_ONLY) {
     if (ONLINE) {

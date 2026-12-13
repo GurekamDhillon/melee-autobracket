@@ -98,4 +98,20 @@ function server({ have = [], full = false, upload = true, status = () => 201 } =
   Up.remember(true, false, broken);
 }
 
+// account_fetch_failure_means_analyse_only (review H2): only a clean "not signed in" reads
+// this browser's choice; an error, a bad answer or no answer starts at "Analyse only".
+{
+  const st = store();
+  check("on", Up.fromAccount({ status: 200, body: { save_replays: true } }, st), { account: { save_replays: true }, analyseOnly: false });
+  check("off", Up.fromAccount({ status: 200, body: { save_replays: false } }, st).analyseOnly, true);
+  check("signed out", Up.fromAccount({ status: 401, body: null }, st), { account: null, analyseOnly: false });
+  check("no sign-in here", Up.fromAccount({ status: 404, body: null }, st).analyseOnly, false);
+  st.setItem(Up.KEY, "1");
+  check("signed out, kept choice", Up.fromAccount({ status: 401, body: null }, st).analyseOnly, true);
+  const fresh = store();
+  for (const res of [null, { status: 500, body: null }, { status: 503, body: null }, { status: 403, body: null }, { status: 200, body: {} }, { status: 200, body: null }]) {
+    check("failure " + JSON.stringify(res), Up.fromAccount(res, fresh), { account: null, analyseOnly: true });
+  }
+}
+
 console.log("moonwalk upload js ok");
