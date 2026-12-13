@@ -121,6 +121,9 @@ pub struct Config {
     /// The skins registry's options (`[skins]`, `crate::skins`).
     #[serde(default)]
     pub skins: SkinsConfig,
+    /// The replay collection (`[corpus]`, `crate::corpus`). Off unless `dir` is set.
+    #[serde(default)]
+    pub corpus: crate::corpus::CorpusConfig,
 }
 
 /// The `[skins]` table.
@@ -571,6 +574,7 @@ impl Config {
             recaps: RecapsConfig::default(),
             models: ModelsConfig::default(),
             skins: SkinsConfig::default(),
+            corpus: crate::corpus::CorpusConfig::default(),
             art: None,
         }
     }

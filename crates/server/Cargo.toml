@@ -58,6 +58,7 @@ resvg.workspace = true
 usvg.workspace = true
 tiny-skia.workspace = true
 ladder_viewer = { path = "../ladder_viewer" }
+slpz.workspace = true
 
 [dev-dependencies]
 replay = { workspace = true, features = ["testkit"] }
@@ -70,3 +71,4 @@ tokio-tungstenite.workspace = true
 ed25519-dalek.workspace = true
 jiff.workspace = true
 ladder_viewer = { path = "../ladder_viewer" }
+slpz.workspace = true
