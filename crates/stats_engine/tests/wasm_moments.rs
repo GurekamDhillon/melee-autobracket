@@ -45,6 +45,11 @@ fn mw_moments_lists_best_per_kind() {
     // The best is the earlier kill (game 0), at the top of the player's own two.
     assert_eq!((e["game"].as_u64(), e["by"].as_u64(), e["label"].as_str()), (Some(0), Some(1), Some("Edgeguard")));
     assert_eq!(e["pct"].as_f64(), Some(1.0));
+    assert_eq!(e["count"].as_u64(), Some(2));
+    assert_eq!(e["opp_code"].as_str(), Some("OPPO#2"));
+    assert!(e["stage"].as_u64().is_some());
+    assert!(e["character"].as_u64().is_some());
+    assert!(e["opp_character"].as_u64().is_some());
     // Each kind at most once; port 2's moments are not the player's.
     let mut kinds: Vec<&str> = list.iter().map(|m| m["kind"].as_str().unwrap()).collect();
     let n = kinds.len();

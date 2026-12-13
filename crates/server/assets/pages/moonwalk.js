@@ -824,25 +824,41 @@
     },
     {
       label: "Moments",
-      when: winOf,
+      when: () => !!winOf() || (Array.isArray(view.moments) && view.moments.length > 0),
       win: true,
       card() {
+        const ms = Array.isArray(view.moments) ? view.moments : [];
         const w = winOf();
-        const m = w.comeback;
-        const c = [el("div", "mw-label", "Biggest comeback · " + yearLabel()), big(m ? pctOf(m.p) : "–", "mw-acc")];
-        if (m) c.push(el("div", "mw-label mw-sub", momentWhere(m)));
-        const grid = el("div", "mw-grid mw-small");
-        grid.append(stat("Biggest throw", w.throw ? pctOf(w.throw.p) : "–"),
-          stat("Biggest swing", w.swing ? "+" + pctOf(w.swing.p) : "–"));
-        c.push(grid);
-        if (m) {
-          const foot = el("div", "mw-foot");
-          foot.append(winChart(m, 360, 150, "comeback"));
-          c.push(foot);
+        if (w) {
+          const m = w.comeback;
+          const c = [el("div", "mw-label", "Biggest comeback · " + yearLabel()), big(m ? pctOf(m.p) : "–", "mw-acc")];
+          if (m) c.push(el("div", "mw-label mw-sub", momentWhere(m)));
+          const grid = el("div", "mw-grid mw-small");
+          grid.append(stat("Biggest throw", w.throw ? pctOf(w.throw.p) : "–"),
+            stat("Biggest swing", w.swing ? "+" + pctOf(w.swing.p) : "–"));
+          c.push(grid);
+          if (m) {
+            const foot = el("div", "mw-foot");
+            foot.append(winChart(m, 360, 150, "comeback"));
+            c.push(foot);
+          }
+          return c;
         }
+        const top = ms[0];
+        const total = ms.reduce((n, x) => n + (x.count || 1), 0);
+        const c = [el("div", "mw-label", "Moments · " + yearLabel()), big(num(total), "mw-acc")];
+        if (top) c.push(el("div", "mw-label mw-sub", top.label + " · " + day(top.start_at) + " · " + stageName(top.stage)));
+        const grid = el("div", "mw-grid mw-small");
+        for (const x of ms.slice(1, 5)) grid.append(stat(x.label, day(x.start_at)));
+        c.push(grid);
         return c;
       },
       side() {
+        const ms = Array.isArray(view.moments) ? view.moments : [];
+        if (ms.length) {
+          const rows = ms.map((m) => [m.label, num(m.count || 1), day(m.start_at), momentWindow(m)]);
+          return [sideHead("Moments", yearLabel()), table(["Moment", "Found", "Date", "Clock"], rows, [1])];
+        }
         const w = winOf();
         const rows = MOMENTS.filter(([k]) => w[k]).map(([k, label]) => [label, (k === "swing" ? "+" : "") + pctOf(w[k].p),
           day(w[k].game.startAt), momentClock(w[k])]);
@@ -1010,11 +1026,27 @@
   }
 
   const momentWhere = (m) => day(m.game.startAt) + " · " + stageName(m.game.stage);
-  const momentClock = (m) => {
-    const a = frameClock(m.frame);
-    const b = m.toFrame !== null && m.toFrame !== undefined ? frameClock(m.toFrame) : a;
+  const momentWindow = (m) => {
+    const a = frameClock(m.from);
+    const b = m.to !== null && m.to !== undefined ? frameClock(m.to) : a;
     return a === b ? a : a + "–" + b;
   };
+  const momentMatchup = (m) => ({
+    character: m.character, costume: m.costume, oppCharacter: m.opp_character, oppCostume: m.opp_costume,
+  });
+  function connectedMomentBox(m, i) {
+    const b = el("div", "mw-moment" + (i === 0 ? " first" : ""));
+    const head = el("div", "mw-cm-head");
+    const count = m.count || 1;
+    head.append(el("span", "mw-label", m.label), el("span", "mw-mono mw-cm-pill", num(count) + " found"));
+    b.append(head, display(momentWindow(m), "mw-moment-num" + (i === 0 ? " mw-acc" : "")));
+    if (typeof m.character === "number" && typeof m.opp_character === "number") b.append(matchup(momentMatchup(m)));
+    const place = [day(m.start_at), typeof m.stage === "number" ? stageName(m.stage) : ""].filter(Boolean).join(" · ");
+    const who = [result(m.won), m.opp_code || ""].filter((x) => x && x !== "–").join(" · ");
+    b.append(el("div", "mw-label mw-fact-sub", place));
+    if (who) b.append(el("div", "mw-label mw-fact-sub", who));
+    return b;
+  }
 
   // Who played: the player's character (and stock icon), then the opponent's.
   function matchup(g) {
@@ -1028,6 +1060,12 @@
     row.append(mine, el("span", "mw-t2", "vs"), theirs);
     return row;
   }
+
+  const momentClock = (m) => {
+    const a = frameClock(m.frame);
+    const b = m.toFrame !== null && m.toFrame !== undefined ? frameClock(m.toFrame) : a;
+    return a === b ? a : a + "–" + b;
+  };
 
   const MOMENTS = [
     ["comeback", "Biggest comeback"],
@@ -1309,7 +1347,7 @@
     { id: "stages", label: "Stages" },
     { id: "opponents", label: "Opponents" },
     { id: "months", label: "Months" },
-    { id: "moments", label: "Moments", when: winOf },
+    { id: "moments", label: "Moments", when: () => !!winOf() || (Array.isArray(view.moments) && view.moments.length > 0) },
     { id: "danger", label: "Danger", when: dangerOf },
     { id: "openings", label: "Openings", when: openingsOf },
     { id: "habits", label: "Habits", when: habitsOf },
@@ -1555,20 +1593,58 @@
     },
     moments: {
       panel() {
+        const ms = Array.isArray(view.moments) ? view.moments : [];
         const w = winOf();
-        const grid = el("div", "mw-moments");
-        for (const [k, label] of MOMENTS) grid.append(momentBox(k, label, w[k]));
-        return [
-          panelHead("Moments · " + yearLabel(), num(w.games) + " games"),
-          grid,
-          el("div", "mw-label mw-moments-sub", "Avg low"),
-          lowMonths(w),
-        ];
+        const out = [];
+        if (ms.length) {
+          const total = ms.reduce((n, m) => n + (m.count || 1), 0);
+          const grid = el("div", "mw-moments");
+          ms.forEach((m, i) => grid.append(connectedMomentBox(m, i)));
+          out.push(panelHead("Moments · " + yearLabel(), num(total) + " found"), grid);
+        }
+        if (w) {
+          const grid = el("div", "mw-moments");
+          for (const [k, label] of MOMENTS) grid.append(momentBox(k, label, w[k]));
+          if (!ms.length) out.push(panelHead("Moments · " + yearLabel(), num(w.games) + " games"));
+          out.push(grid, el("div", "mw-label mw-moments-sub", "Avg low"), lowMonths(w));
+        }
+        return out;
       },
       table() {
+        const ms = Array.isArray(view.moments) ? view.moments : [];
         const w = winOf();
-        const months = table(["Month", "Games", "Avg low"], w.months.map((m) => [monthLabel(m.month), num(m.games), pctOf(m.avgLow)]), [1, 2]);
-        return [momentsTable(w), months];
+        const out = [];
+        if (ms.length) {
+          const t = table(["Moment", "Found", "Character", "Vs", "Opponent", "Stage", "Clock", "Date", "Result"],
+            ms.map((m) => [
+              m.label,
+              num(m.count || 1),
+              typeof m.character === "number" ? charName(m.character) : "–",
+              typeof m.opp_character === "number" ? charName(m.opp_character) : "–",
+              m.opp_code || "–",
+              typeof m.stage === "number" ? stageName(m.stage) : "–",
+              momentWindow(m),
+              day(m.start_at),
+              result(m.won),
+            ]), [1]);
+          t.querySelectorAll("tbody tr").forEach((tr, i) => {
+            const m = ms[i];
+            if (typeof m.character === "number") {
+              const pic = art(m.character, "stock", m.costume || 0);
+              if (pic) tr.children[2].prepend(pic);
+            }
+            if (typeof m.opp_character === "number") {
+              const pic = art(m.opp_character, "stock", m.opp_costume || 0);
+              if (pic) tr.children[3].prepend(pic);
+            }
+          });
+          out.push(t);
+        }
+        if (w) {
+          const months = table(["Month", "Games", "Avg low"], w.months.map((m) => [monthLabel(m.month), num(m.games), pctOf(m.avgLow)]), [1, 2]);
+          out.push(momentsTable(w), months);
+        }
+        return out;
       },
       win: () => true,
     },
@@ -1675,11 +1751,22 @@
     }
     const ms = view.moments || [];
     if (ms.length) {
-      const box = sideBox("mw-moments");
-      box.append(el("div", "mw-label", "Moments"));
+      const box = sideBox("mw-side-moments");
+      const head = el("div", "mw-side-moments-head");
+      const openTab = () => {
+        const idx = tabs().findIndex((t) => t.id === "moments");
+        if (idx >= 0) goTab(idx);
+      };
+      const more = el("button", "mw-link-btn", "Open tab ▸");
+      more.type = "button";
+      more.addEventListener("click", openTab);
+      head.append(el("div", "mw-label", "Moments"), more);
+      box.append(head);
       for (const m of ms) {
-        const row = el("div", "mw-moment");
-        row.append(el("span", null, m.label), el("span", "mw-mono mw-t2", day(m.start_at)));
+        const row = el("button", "mw-side-moment");
+        row.type = "button";
+        row.addEventListener("click", openTab);
+        row.append(el("span", null, m.label), el("span", "mw-mono mw-t2", momentWindow(m) + " · " + day(m.start_at)));
         box.append(row);
       }
       out.push(box);

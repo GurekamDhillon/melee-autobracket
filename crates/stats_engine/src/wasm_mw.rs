@@ -54,7 +54,8 @@
 //!   little-endian `u32` length, that many frame bytes (as `mw_analyse`), then the moments as
 //!   JSON. The page gives the JSON to its own instance with `mw_put_moments(index, ptr, len)`.
 //! - `mw_moments(code, code_len)` writes the best moment of each kind among the player's own
-//!   games: `[{game, start_at, kind, label, from, to, by, pct}]`, `pct` the moment's percentile among the
+//!   games: `[{game, start_at, kind, label, from, to, by, pct, count, stage, character, costume,
+//!   opp_character, opp_costume, opp_code, won}]`, `pct` the moment's percentile among the
 //!   player's own moments of that kind (comebacks rank by stock deficit; owner, Dec 12).
 //! - `mw_corpus_key(index)` writes `{key, eligible, reason}`: the game's identity key and the
 //!   shared filter's answer ([`crate::corpus`]; the Gecko allow-list is the server's check).
@@ -538,18 +539,30 @@ pub fn moments_json(code: &str) -> String {
             continue;
         };
         let pct = of.iter().filter(|(_, m)| m.raw <= best.raw).count() as f32 / of.len() as f32;
-        let start_at = serde_json::to_string(&st.games[game].start_at).unwrap_or_else(|_| "null".into());
-        out.push(format!(
-            "{{\"game\":{game},\"start_at\":{start_at},\"kind\":\"{}\",\"label\":\"{}\",\"from\":{},\"to\":{},\"by\":{},\"pct\":{}}}",
-            kind.key(),
-            kind.label(),
-            best.from,
-            best.to,
-            best.by_port,
-            (pct * 1000.0).round() / 1000.0
-        ));
+        let g = &st.games[game];
+        let me = g.players.iter().find(|p| p.port == best.by_port);
+        let opp = g.players.iter().find(|p| p.port != best.by_port);
+        let won = g.winner.map(|w| w == best.by_port);
+        out.push(serde_json::json!({
+            "game": game,
+            "start_at": g.start_at,
+            "kind": kind.key(),
+            "label": kind.label(),
+            "from": best.from,
+            "to": best.to,
+            "by": best.by_port,
+            "pct": (pct * 1000.0).round() / 1000.0,
+            "count": of.len(),
+            "stage": g.stage,
+            "character": me.map(|p| p.character),
+            "costume": me.map(|p| p.costume),
+            "opp_character": opp.map(|p| p.character),
+            "opp_costume": opp.map(|p| p.costume),
+            "opp_code": opp.and_then(|p| p.code.as_deref()),
+            "won": won,
+        }));
     }
-    format!("[{}]", out.join(","))
+    serde_json::to_string(&out).unwrap_or_else(|_| "[]".into())
 }
 
 /// # Safety
