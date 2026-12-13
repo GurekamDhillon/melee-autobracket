@@ -10,6 +10,7 @@
 pub mod analyse;
 pub mod blob;
 pub mod conversions;
+pub mod corpus;
 pub mod encoding;
 pub mod gru;
 pub mod habits;

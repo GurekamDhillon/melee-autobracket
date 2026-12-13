@@ -27,6 +27,7 @@ pub mod cards;
 pub mod channel;
 pub mod clips;
 pub mod config;
+pub mod corpus;
 pub mod db;
 pub mod highlights;
 pub mod identity;
