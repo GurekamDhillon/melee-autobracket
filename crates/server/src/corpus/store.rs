@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use hmac::{Hmac, Mac};
+use sha2::Sha256;
 use sqlx::SqlitePool;
 
 use super::CorpusConfig;
@@ -26,6 +28,8 @@ pub struct Store {
     free_override: Option<u64>,
     db: SqlitePool,
     free_cache: Mutex<Option<(Instant, Option<u64>)>>,
+    /// The HMAC key the stored names are made with (review M4).
+    mac: Hmac<Sha256>,
 }
 
 /// Free bytes on the filesystem holding `dir`, from `df -Pk` (POSIX output); `None` when it
@@ -42,8 +46,9 @@ pub fn free_bytes(dir: &Path) -> Option<u64> {
 }
 
 impl Store {
-    pub fn new(cfg: &CorpusConfig, dir: PathBuf, db: SqlitePool) -> Store {
+    pub fn new(cfg: &CorpusConfig, dir: PathBuf, db: SqlitePool, secret: &[u8]) -> Store {
         Store {
+            mac: Hmac::<Sha256>::new_from_slice(secret).expect("HMAC takes any key"),
             dir,
             cap_bytes: cfg.cap_bytes,
             min_free_bytes: cfg.min_free_bytes,
@@ -83,18 +88,30 @@ impl Store {
         Ok(self.used().await?.saturating_mul(10) >= self.cap_bytes.saturating_mul(9))
     }
 
-    /// Which of `keys` are stored.
+    /// The stored name of client key `key`: HMAC-SHA256 under the server secret, hex. Rows,
+    /// ownership and files use it; the client's key never reaches the disk (review M4).
+    pub fn stored_key(&self, key: &str) -> String {
+        let mut m = self.mac.clone();
+        m.update(key.as_bytes());
+        hex::encode(m.finalize().into_bytes())
+    }
+
+    /// Which of the client keys `keys` are stored (the client's keys back).
     pub async fn has(&self, keys: &[String]) -> Result<Vec<String>, sqlx::Error> {
         if keys.is_empty() {
             return Ok(Vec::new());
         }
-        let list = serde_json::to_string(keys).expect("keys serialise");
-        sqlx::query_scalar(
-            "SELECT key FROM corpus_games WHERE key IN (SELECT value FROM json_each(?)) ORDER BY key",
+        let by_stored: std::collections::HashMap<String, &String> = keys.iter().map(|k| (self.stored_key(k), k)).collect();
+        let list = serde_json::to_string(&by_stored.keys().collect::<Vec<_>>()).expect("keys serialise");
+        let found: Vec<String> = sqlx::query_scalar(
+            "SELECT key FROM corpus_games WHERE key IN (SELECT value FROM json_each(?))",
         )
         .bind(list)
         .fetch_all(&self.db)
-        .await
+        .await?;
+        let mut out: Vec<String> = found.iter().filter_map(|s| by_stored.get(s).map(|k| (*k).clone())).collect();
+        out.sort();
+        Ok(out)
     }
 
     fn path_of(&self, key: &str) -> PathBuf {
@@ -108,6 +125,7 @@ impl Store {
     /// write that fails gives the claim back.
     pub async fn put(&self, key: &str, slpz: &[u8], bucket: &str, owner: Option<i64>, now: i64) -> anyhow::Result<bool> {
         anyhow::ensure!(key.len() == 64 && key.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)), "bad key");
+        let key = &self.stored_key(key);
         let claimed = sqlx::query(
             "INSERT INTO corpus_games (key, bytes, bucket, stored_at) VALUES (?, ?, ?, ?) ON CONFLICT (key) DO NOTHING",
         )
@@ -150,6 +168,8 @@ impl Store {
     /// Records `account` as an owner of stored game `key` (a signed-in upload of a game already
     /// stored: review M3). False when the game is not stored.
     pub async fn add_owner(&self, key: &str, account: i64) -> Result<bool, sqlx::Error> {
+        let known = !self.has(&[key.to_owned()]).await?.is_empty();
+        let key = &self.stored_key(key);
         let n = sqlx::query(
             "INSERT INTO corpus_owners (account_id, key) SELECT ?, key FROM corpus_games WHERE key = ? ON CONFLICT DO NOTHING",
         )
@@ -158,7 +178,7 @@ impl Store {
         .execute(&self.db)
         .await?
         .rows_affected();
-        Ok(n == 1 || !self.has(&[key.to_owned()]).await?.is_empty())
+        Ok(n == 1 || known)
     }
 
     /// Deletion on request (review M3): `account` stops owning its games; a game left with no
@@ -206,9 +226,9 @@ impl Store {
         &self.db
     }
 
-    /// The stored file of `key`, for tests and the offline training export.
+    /// The stored file of client key `key`, for tests.
     pub async fn read(&self, key: &str) -> std::io::Result<Vec<u8>> {
-        tokio::fs::read(self.path_of(key)).await
+        tokio::fs::read(self.path_of(&self.stored_key(key))).await
     }
 }
 
@@ -232,7 +252,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = crate::db::open(&dir.path().join("a.sqlite")).await.unwrap();
         let cfg = CorpusConfig { cap_bytes: cap, min_free_bytes: 1_000, free_override: Some(free), ..CorpusConfig::default() };
-        let s = Store::new(&cfg, dir.path().join("corpus"), db);
+        let s = Store::new(&cfg, dir.path().join("corpus"), db, b"test-secret");
         (dir, s)
     }
 
@@ -287,11 +307,12 @@ mod tests {
         let file = s.read(&k).await.unwrap();
         assert_eq!(i64::try_from(file.len()).unwrap(), i64::try_from(s.used().await.unwrap()).unwrap(), "the file is the claimed row's");
         assert!(file.iter().all(|&b| b == file[0]), "one upload's bytes, not a mix");
-        let names: Vec<String> = std::fs::read_dir(s.path_of(&k).parent().unwrap())
+        let sk = s.stored_key(&k);
+        let names: Vec<String> = std::fs::read_dir(s.path_of(&sk).parent().unwrap())
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
-        assert_eq!(names, [format!("{k}.slpz")], "no temporary files left");
+        assert_eq!(names, [format!("{sk}.slpz")], "no temporary files left");
         let owners: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM corpus_owners").fetch_one(&s.db).await.unwrap();
         assert_eq!(owners, 16);
     }
@@ -301,7 +322,7 @@ mod tests {
         let (d, s) = store(u64::MAX, u64::MAX).await;
         // A file where the key's directory should be: the write fails.
         std::fs::create_dir_all(d.path().join("corpus")).unwrap();
-        std::fs::write(d.path().join("corpus").join("06"), b"in the way").unwrap();
+        std::fs::write(d.path().join("corpus").join(&s.stored_key(&key(6))[..2]), b"in the way").unwrap();
         assert!(s.put(&key(6), b"x", "unknown", None, 1).await.is_err());
         assert!(s.has(&[key(6)]).await.unwrap().is_empty(), "no row without its file");
     }
@@ -345,6 +366,29 @@ mod tests {
         assert!(s.put(&key(11), b"again", "unknown", None, 2).await.unwrap());
         assert_eq!(s.purge().await.unwrap(), 0);
         assert_eq!(s.read(&key(11)).await.unwrap(), b"again");
+    }
+
+    #[tokio::test]
+    async fn stored_names_are_keyed_hashes_of_the_client_key() {
+        let (d, s) = store(u64::MAX, u64::MAX).await;
+        let k = key(12);
+        s.put(&k, b"twelve", "unknown", Some(3), 1).await.unwrap();
+        let sk = s.stored_key(&k);
+        let mut m = Hmac::<Sha256>::new_from_slice(b"test-secret").unwrap();
+        m.update(k.as_bytes());
+        assert_eq!(sk, hex::encode(m.finalize().into_bytes()));
+        assert_ne!(sk, k);
+        let rows: Vec<String> = sqlx::query_scalar("SELECT key FROM corpus_games UNION ALL SELECT key FROM corpus_owners")
+            .fetch_all(&s.db)
+            .await
+            .unwrap();
+        assert_eq!(rows, [sk.clone(), sk.clone()], "no client key in the database");
+        assert!(d.path().join("corpus").join(&sk[..2]).join(format!("{sk}.slpz")).exists());
+        assert!(!d.path().join("corpus").join(&k[..2]).join(format!("{k}.slpz")).exists());
+        // The client's key still answers the key check; another secret names it otherwise.
+        assert_eq!(s.has(&[k.clone(), key(13)]).await.unwrap(), [k.clone()]);
+        let other = Store::new(&CorpusConfig::default(), d.path().join("x"), s.db.clone(), b"another-secret");
+        assert_ne!(other.stored_key(&k), sk);
     }
 
     #[tokio::test]

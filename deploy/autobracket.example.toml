@@ -120,6 +120,9 @@ allowed_gecko = []
 # cap_bytes = 40000000000
 # min_free_bytes = 20000000000
 # allowed_gecko = ["<sha256 of the netplay Gecko code list>"]
+# Required (32+ characters, e.g. `openssl rand -hex 32`); stored names are HMACs of the game
+# keys under it. Keep it: a new secret orphans what is stored. Never logged.
+# key_secret = "<random secret>"
 
 # The rated quick-queue ladder (docs/ladder.md). Leave out to keep it off.
 # [ladder]

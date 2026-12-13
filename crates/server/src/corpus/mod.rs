@@ -19,6 +19,20 @@ use std::sync::Mutex;
 use serde::Deserialize;
 use sqlx::SqliteConnection;
 
+/// A secret from the config: never printed (its `Debug` is a placeholder).
+#[derive(Deserialize, Clone, Default, PartialEq, Eq)]
+#[serde(transparent)]
+pub struct Secret(pub String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret(..)")
+    }
+}
+
+/// The shortest `key_secret` accepted.
+pub const MIN_SECRET_LEN: usize = 32;
+
 /// The `[corpus]` table.
 #[derive(Deserialize, Clone, Debug)]
 #[serde(default, deny_unknown_fields)]
@@ -34,6 +48,11 @@ pub struct CorpusConfig {
     /// Gecko code lists (SHA-256, lowercase hex) that still count as vanilla (the netplay
     /// lists). A game with any other list is refused.
     pub allowed_gecko: Vec<String>,
+    /// The server secret (at least [`MIN_SECRET_LEN`] characters) the stored keys and file names
+    /// are made with: HMAC-SHA256 of the client's identity key, so the stored names cannot be
+    /// matched against a guessed seed and connect codes (review M4). Without it the collection
+    /// stays off. Never logged.
+    pub key_secret: Option<Secret>,
 }
 
 impl Default for CorpusConfig {
@@ -44,6 +63,7 @@ impl Default for CorpusConfig {
             min_free_bytes: 20_000_000_000,
             free_override: None,
             allowed_gecko: Vec::new(),
+            key_secret: None,
         }
     }
 }
@@ -108,7 +128,12 @@ impl Corpus {
     /// The collection of `cfg`, or `None` when it is off.
     pub fn from_config(cfg: &CorpusConfig, db: sqlx::SqlitePool) -> Option<Corpus> {
         let dir = cfg.dir.clone()?;
-        Some(Corpus { cfg: cfg.clone(), store: store::Store::new(cfg, dir, db), counters: Mutex::default() })
+        let Some(secret) = cfg.key_secret.as_ref().filter(|s| s.0.len() >= MIN_SECRET_LEN) else {
+            tracing::warn!("[corpus] dir is set but key_secret is missing or short: the replay collection stays off");
+            return None;
+        };
+        let store = store::Store::new(cfg, dir, db, secret.0.as_bytes());
+        Some(Corpus { cfg: cfg.clone(), store, counters: Mutex::default() })
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Counters> {
@@ -211,9 +236,26 @@ mod tests {
     async fn corpus() -> (tempfile::TempDir, Corpus) {
         let dir = tempfile::tempdir().unwrap();
         let db = crate::db::open(&dir.path().join("a.sqlite")).await.unwrap();
-        let cfg = CorpusConfig { dir: Some(dir.path().join("c")), ..CorpusConfig::default() };
+        let cfg = CorpusConfig {
+            dir: Some(dir.path().join("c")),
+            key_secret: Some(Secret("test-corpus-secret-test-corpus-secret".into())),
+            ..CorpusConfig::default()
+        };
         let c = Corpus::from_config(&cfg, db).unwrap();
         (dir, c)
+    }
+
+    #[tokio::test]
+    async fn off_without_a_secret_and_the_secret_is_not_printed() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&dir.path().join("a.sqlite")).await.unwrap();
+        let mut cfg = CorpusConfig { dir: Some(dir.path().join("c")), ..CorpusConfig::default() };
+        assert!(Corpus::from_config(&cfg, db.clone()).is_none());
+        cfg.key_secret = Some(Secret("short".into()));
+        assert!(Corpus::from_config(&cfg, db.clone()).is_none());
+        cfg.key_secret = Some(Secret("x".repeat(MIN_SECRET_LEN)));
+        assert!(Corpus::from_config(&cfg, db).is_some());
+        assert!(!format!("{cfg:?}").contains("xxxx"));
     }
 
     #[tokio::test]

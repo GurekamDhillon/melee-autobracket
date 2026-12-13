@@ -3,9 +3,10 @@
 -- (stats_engine::moments::Kind::key, e.g. `edgeguard`); NULL for player clips and older rows.
 ALTER TABLE highlights ADD COLUMN moment_kind TEXT NULL;
 
--- The replay collection (Moonwalk uploads). One row per game, by its identity key (SHA-256 hex
--- of the match id + game number, or of the seed + both connect codes): the same game sent by
--- both players is stored once. `bytes`: the stored slpz's size (the cap counts these).
+-- The replay collection (Moonwalk uploads). One row per game, by its stored key: HMAC-SHA256
+-- under the server's [corpus] key_secret of the identity key (SHA-256 hex of the match id + game
+-- number, or of the seed + both connect codes): the same game sent by both players is stored
+-- once, and the stored names cannot be matched against guessed codes. `bytes`: the stored slpz's size (the cap counts these).
 -- `bucket`: the coarse skill bucket written into the anonymised file. No name, code or uid.
 CREATE TABLE corpus_games (
     key       TEXT PRIMARY KEY,

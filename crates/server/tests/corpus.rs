@@ -16,6 +16,7 @@ async fn app_with(free: u64) -> TestApp {
         cfg.corpus = CorpusConfig {
             dir: Some(dir),
             free_override: Some(free),
+            key_secret: Some(autobracket_server::corpus::Secret("test-corpus-secret-test-corpus-secret".into())),
             ..CorpusConfig::default()
         };
     })
@@ -154,8 +155,10 @@ async fn signed_in_upload_gets_owner_row() {
     .fetch_all(&app.state.db)
     .await
     .unwrap();
-    // Both own it (review M3).
-    assert_eq!(rows, vec![("p".to_string(), k.clone()), ("q".to_string(), k)]);
+    // Both own it (review M3), under its stored name, never the client's key (review M4).
+    let sk = app.state.corpus.as_ref().unwrap().store.stored_key(&k);
+    assert_ne!(sk, k);
+    assert_eq!(rows, vec![("p".to_string(), sk.clone()), ("q".to_string(), sk)]);
 }
 
 #[tokio::test]
