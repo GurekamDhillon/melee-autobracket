@@ -20,7 +20,7 @@ use crate::analyse::Models;
 use crate::winprob::Series;
 
 pub use game::{turning_point, winner_from_frames};
-pub use rank::{pick, rank, Caps, Cdf, Ranked};
+pub use rank::{pick, rank, Caps, Cdf, Ranked, MIN_POINTS};
 
 /// A moment type. [`Kind::label`] is the owner's label (Dec 12); [`Kind::key`] the stable id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

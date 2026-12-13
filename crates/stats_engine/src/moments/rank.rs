@@ -11,6 +11,10 @@ use serde::{Deserialize, Serialize};
 
 use super::{Kind, Moment};
 
+/// The fewest reference samples (points) a kind needs for the table to be loaded: under it,
+/// the kind's percentiles are too coarse to hold a p90 floor (review M1).
+pub const MIN_POINTS: usize = 20;
+
 /// Per-kind quantile points of `raw`, ascending.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Cdf {
@@ -26,6 +30,16 @@ impl Cdf {
                 return Err("moments cdf: a point is not finite".into());
             }
             v.sort_by(f32::total_cmp);
+        }
+        // Every kind, each with enough points: a table that fails open for a kind is refused.
+        for k in Kind::ALL {
+            match c.kinds.get(k.key()) {
+                None => return Err(format!("moments cdf: no points for {}", k.key())),
+                Some(v) if v.len() < MIN_POINTS => {
+                    return Err(format!("moments cdf: {} has {} points, under {MIN_POINTS}", k.key(), v.len()))
+                }
+                Some(_) => {}
+            }
         }
         Ok(c)
     }
@@ -57,11 +71,11 @@ impl Cdf {
 }
 
 /// The moment's percentile within its kind: the share of the kind's points at or under its
-/// `raw`, in `0..=1`. A kind without data ranks 1.0 (nothing to compare against yet).
+/// `raw`, in `0..=1`. A kind without data ranks 0.0: it never clears a floor (review M1).
 pub fn rank(m: &Moment, cdf: &Cdf) -> f32 {
     match cdf.kinds.get(m.kind.key()) {
         Some(v) if !v.is_empty() => v.partition_point(|&x| x <= m.raw) as f32 / v.len() as f32,
-        _ => 1.0,
+        _ => 0.0,
     }
 }
 
@@ -156,11 +170,17 @@ mod tests {
         // The same raw ranks by its own kind's sample.
         assert_eq!(rank(&m(Kind::Spike, 0, 0.9), &cdf), 0.0);
         assert_eq!(rank(&m(Kind::Spike, 0, 25.0), &cdf), 0.5);
-        // No data for a kind: 1.0.
-        assert_eq!(rank(&m(Kind::Read, 0, 0.1), &cdf), 1.0);
-        // Round trip, and a thinned table keeps the ends.
-        let back = Cdf::from_json(cdf.to_json().as_bytes()).unwrap();
-        assert_eq!(back, cdf);
+        // No data for a kind: 0.0 (review M1).
+        assert_eq!(rank(&m(Kind::Read, 0, 0.1), &cdf), 0.0);
+        // A table without every kind is refused; with every kind at MIN_POINTS, it round-trips.
+        assert!(Cdf::from_json(cdf.to_json().as_bytes()).unwrap_err().contains("no points"));
+        let full: BTreeMap<Kind, Vec<f32>> =
+            Kind::ALL.iter().map(|&k| (k, (0..MIN_POINTS).map(|i| i as f32).collect())).collect();
+        let full = Cdf::build(&full, 101);
+        assert_eq!(Cdf::from_json(full.to_json().as_bytes()).unwrap(), full);
+        let mut short = full.clone();
+        short.kinds.get_mut("spike").unwrap().pop();
+        assert!(Cdf::from_json(short.to_json().as_bytes()).unwrap_err().contains("under 20"));
         let thin = Cdf::build(&s, 11);
         let e = &thin.kinds["edgeguard"];
         assert_eq!((e.len(), e[0], e[10]), (11, 0.01, 1.0));

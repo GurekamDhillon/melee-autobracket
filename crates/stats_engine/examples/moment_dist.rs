@@ -42,6 +42,13 @@ fn main() {
         }
     }
     let mut cdf = Cdf::build(&samples, 101);
+    // The server refuses a table missing a kind or thin in one (Cdf::from_json); say which.
+    for k in Kind::ALL {
+        let n = cdf.kinds.get(k.key()).map_or(0, Vec::len);
+        if n < stats_engine::moments::MIN_POINTS {
+            eprintln!("warning: {} has {n} points (needs {}): the server will refuse this table", k.key(), stats_engine::moments::MIN_POINTS);
+        }
+    }
     cdf.version = format!("moments-{games}g");
     for (k, v) in &samples {
         eprintln!("{:<14} {}", k.key(), v.len());

@@ -15,11 +15,16 @@ use winprob::{Swing, SwingKind};
 
 const ENGINE: &str = "aaaaaaaaaaaa";
 
-/// The app with a moments table loaded (no data for any kind, so every moment ranks 1.0 and
+/// The app with a moments table loaded (every kind's points at 0, so every moment ranks 1.0 and
 /// the picker's caps and variety decide), served as a local development model.
 async fn app() -> TestApp {
     let models = tempfile::tempdir().unwrap().keep();
-    std::fs::write(models.join("moments_cdf.json"), r#"{"version":"test","kinds":{}}"#).unwrap();
+    let flat: std::collections::BTreeMap<stats_engine::moments::Kind, Vec<f32>> = stats_engine::moments::Kind::ALL
+        .iter()
+        .map(|&k| (k, vec![0.0; stats_engine::moments::MIN_POINTS]))
+        .collect();
+    let table = stats_engine::moments::Cdf::build(&flat, 101);
+    std::fs::write(models.join("moments_cdf.json"), table.to_json()).unwrap();
     TestApp::spawn_identity(move |cfg| {
         cfg.ladder = Some(LadderConfig { members_only: false, ..LadderConfig::default() });
         cfg.models.dir = Some(models);
