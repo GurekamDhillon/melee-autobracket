@@ -14,6 +14,7 @@ pub mod encoding;
 pub mod gru;
 pub mod habits;
 pub mod mlp;
+pub mod moments;
 pub mod moves;
 #[cfg(feature = "testkit")]
 pub mod testkit;
