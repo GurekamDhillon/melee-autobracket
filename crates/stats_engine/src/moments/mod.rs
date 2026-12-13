@@ -7,11 +7,14 @@
 //! [`crate::conversions`]; where a type uses the site models ([`Models`]) or a win% series,
 //! their outputs are its `raw` measure, never hand weights.
 
+mod kills;
 #[cfg(test)]
 pub(crate) mod test_util;
 
-use replay::PlayerFrame;
+use replay::{FrameState, PlayerFrame};
 use serde::Serialize;
+
+use crate::analyse::Models;
 
 /// A moment type. [`Kind::label`] is the owner's label (Dec 12); [`Kind::key`] the stable id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
@@ -157,6 +160,18 @@ pub fn stage_edge(stage: u16) -> f32 {
 /// "Offstage": `|x| > edge + 5` or `y < -5`.
 pub fn offstage(p: &PlayerFrame, stage: u16) -> bool {
     p.x.abs() > stage_edge(stage) + 5.0 || p.y < -5.0
+}
+
+/// Every moment of one 1v1 game, sorted by `from` then kind.
+pub fn find(frames: &[FrameState], models: &Models, info: &GameInfo) -> Vec<Moment> {
+    let _ = info;
+    if frames.is_empty() {
+        return Vec::new();
+    }
+    let convs = crate::conversions(frames);
+    let mut out = kills::all(frames, &convs, models);
+    out.sort_by(|a, b| a.from.cmp(&b.from).then(a.kind.cmp(&b.kind)).then(a.by_port.cmp(&b.by_port)));
+    out
 }
 
 #[cfg(test)]
