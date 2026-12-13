@@ -47,6 +47,8 @@ pub struct AppState {
     pub live_stats: Arc<crate::live_stats::LiveStats>,
     /// The channel overlays' key and on-air set (display only).
     pub channel: Arc<crate::channel::Channel>,
+    /// The replay collection (`[corpus]`); `None` when it is off.
+    pub corpus: Option<Arc<crate::corpus::Corpus>>,
 }
 
 /// Abort handles of spawned background tasks, so an embedder (e.g. a test) can stop them.

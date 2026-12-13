@@ -7,6 +7,7 @@
 //! covers every source, ladder and bracket replays too ([`allowed_accounts`]).
 
 pub mod anon;
+pub mod routes;
 pub mod store;
 
 use std::collections::HashMap;
@@ -182,4 +183,78 @@ pub async fn allowed_accounts(conn: &mut SqliteConnection, accounts: &[i64]) -> 
     .bind(ids)
     .fetch_all(conn)
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn corpus() -> (tempfile::TempDir, Corpus) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&dir.path().join("a.sqlite")).await.unwrap();
+        let cfg = CorpusConfig { dir: Some(dir.path().join("c")), ..CorpusConfig::default() };
+        let c = Corpus::from_config(&cfg, db).unwrap();
+        (dir, c)
+    }
+
+    #[tokio::test]
+    async fn signed_out_daily_games_cap() {
+        let (_d, c) = corpus().await;
+        let ip: IpAddr = "203.0.113.7".parse().unwrap();
+        let day = 20_000 * 86_400;
+        for _ in 0..IP_GAMES_PER_DAY {
+            assert!(c.take(Who::Ip(ip), 1_000, day));
+        }
+        assert!(!c.take(Who::Ip(ip), 1_000, day + 10));
+        // Another address, an account, and the next day are counted apart.
+        assert!(c.take(Who::Ip("203.0.113.8".parse().unwrap()), 1_000, day));
+        assert!(c.take(Who::Account(1), 1_000, day));
+        assert!(c.take(Who::Ip(ip), 1_000, day + 86_400));
+        // The byte cap.
+        let other: IpAddr = "198.51.100.1".parse().unwrap();
+        assert!(c.take(Who::Ip(other), IP_BYTES_PER_DAY, day));
+        assert!(!c.take(Who::Ip(other), 1, day));
+        // Signed in: 10,000 a day.
+        for _ in 1..ACCOUNT_GAMES_PER_DAY {
+            assert!(c.take(Who::Account(1), 0, day));
+        }
+        assert!(!c.take(Who::Account(1), 0, day));
+    }
+
+    #[tokio::test]
+    async fn concurrency_and_key_checks_are_limited() {
+        let (_d, c) = corpus().await;
+        let ip: IpAddr = "203.0.113.7".parse().unwrap();
+        let held: Vec<_> = (0..IP_CONCURRENT).map(|_| c.start(ip).unwrap()).collect();
+        assert!(c.start(ip).is_none());
+        drop(held);
+        assert!(c.start(ip).is_some());
+        for _ in 0..KEY_CHECKS_PER_MINUTE {
+            assert!(c.key_check(ip, 600));
+        }
+        assert!(!c.key_check(ip, 659));
+        assert!(c.key_check(ip, 660));
+    }
+
+    #[tokio::test]
+    async fn allowed_accounts_need_save_replays_on() {
+        let (_d, c) = corpus().await;
+        let db = c.store.db();
+        for (sub, on) in [("a", 1), ("b", 0), ("c", 1)] {
+            sqlx::query("INSERT INTO accounts (sub, created_at, last_seen_at, save_replays) VALUES (?, 1, 1, ?)")
+                .bind(sub)
+                .bind(on)
+                .execute(db)
+                .await
+                .unwrap();
+        }
+        let mut conn = db.acquire().await.unwrap();
+        assert_eq!(allowed_accounts(&mut conn, &[1, 2, 3, 99]).await.unwrap(), [1, 3]);
+        assert!(saves_replays(&mut conn, 1).await.unwrap());
+        assert!(!saves_replays(&mut conn, 2).await.unwrap());
+        assert!(saves_replays(&mut conn, 99).await.unwrap(), "unknown: the default");
+        // A new account starts with it on.
+        sqlx::query("INSERT INTO accounts (sub, created_at, last_seen_at) VALUES ('d', 1, 1)").execute(db).await.unwrap();
+        assert!(saves_replays(&mut conn, 4).await.unwrap());
+    }
 }

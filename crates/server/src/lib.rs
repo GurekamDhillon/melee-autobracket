@@ -131,6 +131,7 @@ pub async fn build_app(cfg: Config, resim: Arc<dyn Resim>) -> anyhow::Result<(Ro
     });
     let live_stats = Arc::new(live_stats::LiveStats::new(win_model, models.analysis().clone()));
     let channel = Arc::new(channel::Channel::from_config(&cfg)?);
+    let corpus = corpus::Corpus::from_config(&cfg.corpus, db.clone()).map(Arc::new);
     let state = AppState {
         cfg: Arc::new(cfg),
         db,
@@ -149,6 +150,7 @@ pub async fn build_app(cfg: Config, resim: Arc<dyn Resim>) -> anyhow::Result<(Ro
         models: Arc::new(models),
         live_stats,
         channel,
+        corpus,
     };
 
     if state.cfg.worker_enabled {

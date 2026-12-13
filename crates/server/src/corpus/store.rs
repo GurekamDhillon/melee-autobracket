@@ -131,6 +131,11 @@ impl Store {
         Ok(new && !known)
     }
 
+    /// The database the store writes to.
+    pub fn db(&self) -> &SqlitePool {
+        &self.db
+    }
+
     /// The stored file of `key`, for tests and the offline training export.
     pub async fn read(&self, key: &str) -> std::io::Result<Vec<u8>> {
         tokio::fs::read(self.path_of(key)).await
