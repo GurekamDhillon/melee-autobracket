@@ -3,7 +3,8 @@
 //! `keys`: `{keys: [hex]}` (at most [`MAX_KEYS`]) → `{have: [...], full, upload}`; `upload` is
 //! false for a signed-in player whose "Save my replays" is off. `games`: the raw `.slp` as the
 //! body (at most [`MAX_GAME_BYTES`]) with its key in `x-corpus-key` → 201 `stored`, 200
-//! `known`, 503 `full`, 400 `filter`/`key_mismatch`/`bad_key`, 403 `opted_out`, 429 `rate`.
+//! `known`, 503 `full`, 400 `filter`/`key_mismatch`/`bad_key`, 403 `opted_out` (the sender's
+//! account, or either player's by connect code), 429 `rate`.
 
 use std::net::SocketAddr;
 
@@ -178,16 +179,30 @@ async fn games(
     let bucket = bucket(&state, user).await;
     let allowed_gecko = c.cfg.allowed_gecko.clone();
     let want = key.clone();
-    // Parse, filter, key check, anonymise and compress off the async threads; the original
-    // bytes are dropped there.
-    let done = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, &'static str> {
-        let facts = replay::parse(&body).map_err(|_| "filter")?;
+    // Parse, filter and key check off the async threads.
+    let read = body.clone();
+    let codes = tokio::task::spawn_blocking(move || -> Result<Vec<String>, &'static str> {
+        let facts = replay::parse(&read).map_err(|_| "filter")?;
         stats_engine::corpus::eligible(&facts, Some(&allowed_gecko)).map_err(|_| "filter")?;
-        replay::frames(&body).map_err(|_| "filter")?;
-        let start_at = replay::metadata_start_at(&body);
+        replay::frames(&read).map_err(|_| "filter")?;
+        let start_at = replay::metadata_start_at(&read);
         if stats_engine::corpus::identity_key(&facts, start_at.as_deref()) != want {
             return Err("key_mismatch");
         }
+        Ok(super::game_codes(&facts))
+    })
+    .await
+    .map_err(ApiError::internal)?
+    .map_err(|code| coded(StatusCode::BAD_REQUEST, code))?;
+    // Either player's "Save my replays" off keeps the game out, whoever sends it (review H1).
+    {
+        let mut conn = state.db.acquire().await.map_err(ApiError::internal)?;
+        if super::any_opted_out(&mut conn, &codes).await.map_err(ApiError::internal)? {
+            return Err(coded(StatusCode::FORBIDDEN, "opted_out"));
+        }
+    }
+    // Anonymise and compress off the async threads; the original bytes are dropped there.
+    let done = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, &'static str> {
         let anon = super::anon::anonymise(&body, &bucket).map_err(|_| "filter")?;
         super::store::to_slpz(&anon).map_err(|_| "filter")
     })

@@ -183,3 +183,57 @@ async fn off_without_a_dir() {
     assert_eq!(keys(&app, None, &[]).await.0, 404);
     assert_eq!(upload(&app, None, &"ab".repeat(32), game(8)).await.0, 404);
 }
+
+/// An account with code `code` whose "Save my replays" is off (review H1).
+async fn opted_out(app: &TestApp, sub: &str, code: &str) {
+    sqlx::query("INSERT INTO accounts (sub, created_at, last_seen_at, save_replays, connect_code) VALUES (?, 1, 1, 0, ?)")
+        .bind(sub)
+        .bind(code)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn opponent_opted_out_refused() {
+    let app = app().await;
+    let p = TestWeb::player("alice");
+    assert_eq!(keys(&app, Some(&p), &[]).await.1["upload"], true);
+    // Bob (the opponent in every game here) has "Save my replays" off.
+    opted_out(&app, "bob", "BOB#456").await;
+    let file = game(6);
+    let (s, v) = upload(&app, Some(&p), &key(&file), file).await;
+    assert_eq!((s, v["code"].as_str()), (403, Some("opted_out")));
+    assert_eq!(stored(&app).await, 0);
+}
+
+#[tokio::test]
+async fn signed_out_upload_of_opted_out_players_game_refused() {
+    let app = app().await;
+    // Alice is opted out through her ladder link; anyone signed out sends her game.
+    opted_out(&app, "alice", "OTHR#1").await;
+    let id: i64 = sqlx::query_scalar("SELECT id FROM accounts WHERE sub = 'alice'").fetch_one(&app.state.db).await.unwrap();
+    sqlx::query("INSERT INTO ladder_links (account_id, code, linked_at) VALUES (?, 'ALIC#123', 1)")
+        .bind(id)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    let file = game(7);
+    let (s, v) = upload(&app, None, &key(&file), file).await;
+    assert_eq!((s, v["code"].as_str()), (403, Some("opted_out")));
+    assert_eq!(stored(&app).await, 0);
+    // A game of two players who have not opted out still goes in.
+    let other = SlpBuilder::new()
+        .stage(31)
+        .player(1, 2, PlayerKind::Human)
+        .player(2, 9, PlayerKind::Human)
+        .online(1, "Cy", "CYYY#1", "uidc")
+        .online(2, "Di", "DIII#2", "uidd")
+        .seed(8)
+        .frame(0, 1, 4, 0.0)
+        .frame(0, 2, 4, 0.0)
+        .frame(3_700, 1, 4, 0.0)
+        .frame(3_700, 2, 4, 0.0)
+        .build();
+    assert_eq!(upload(&app, None, &key(&other), other).await.0, 201);
+}

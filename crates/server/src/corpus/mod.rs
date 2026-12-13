@@ -4,7 +4,8 @@
 //! against the shared filter ([`stats_engine::corpus`]), anonymised ([`anon`]), stored as slpz
 //! ([`store`]) and the original dropped. Off unless `[corpus] dir` is set. A signed-in player
 //! whose "Save my replays" is off (`accounts.save_replays = 0`) is refused; that one switch
-//! covers every source, ladder and bracket replays too ([`allowed_accounts`]).
+//! covers every source, ladder and bracket replays too, and either player's opt-out keeps the
+//! game out ([`any_opted_out`]).
 
 pub mod anon;
 pub mod routes;
@@ -169,20 +170,38 @@ pub async fn saves_replays(conn: &mut SqliteConnection, account: i64) -> Result<
     Ok(v.is_none_or(|v| v != 0))
 }
 
-/// Of `accounts`, those whose replays may be used to improve rankings ("Save my replays" on).
-/// A game of two players needs both: any ladder or bracket export to the collection keeps a
-/// game only when both its accounts are in this set.
-pub async fn allowed_accounts(conn: &mut SqliteConnection, accounts: &[i64]) -> Result<Vec<i64>, sqlx::Error> {
-    if accounts.is_empty() {
-        return Ok(Vec::new());
+/// The players' connect codes in `f` (Game Start's, then the metadata's), normalised, deduped.
+pub fn game_codes(f: &replay::ReplayFacts) -> Vec<String> {
+    let mut codes: Vec<String> = f
+        .online
+        .iter()
+        .map(|o| o.code.as_str())
+        .chain(f.codes.iter().map(|(_, c)| c.as_str()))
+        .filter_map(replay::normalize_code)
+        .collect();
+    codes.sort();
+    codes.dedup();
+    codes
+}
+
+/// Whether any account holding one of `codes` (its own connect code, or its ladder link) has
+/// "Save my replays" off. A game of two players is kept only when neither has opted out,
+/// whoever sends it, signed in or not (review H1).
+pub async fn any_opted_out(conn: &mut SqliteConnection, codes: &[String]) -> Result<bool, sqlx::Error> {
+    if codes.is_empty() {
+        return Ok(false);
     }
-    let ids = serde_json::to_string(accounts).expect("ids serialise");
-    sqlx::query_scalar(
-        "SELECT id FROM accounts WHERE id IN (SELECT value FROM json_each(?)) AND save_replays = 1 ORDER BY id",
+    let list = serde_json::to_string(codes).expect("codes serialise");
+    let n: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM accounts a
+          WHERE a.save_replays = 0
+            AND (a.connect_code IN (SELECT value FROM json_each(?1))
+                 OR a.id IN (SELECT account_id FROM ladder_links WHERE code IN (SELECT value FROM json_each(?1))))",
     )
-    .bind(ids)
-    .fetch_all(conn)
-    .await
+    .bind(list)
+    .fetch_one(conn)
+    .await?;
+    Ok(n > 0)
 }
 
 #[cfg(test)]
@@ -237,19 +256,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn allowed_accounts_need_save_replays_on() {
+    async fn either_players_opt_out_counts() {
         let (_d, c) = corpus().await;
         let db = c.store.db();
-        for (sub, on) in [("a", 1), ("b", 0), ("c", 1)] {
-            sqlx::query("INSERT INTO accounts (sub, created_at, last_seen_at, save_replays) VALUES (?, 1, 1, ?)")
+        for (sub, code, on) in [("a", "AAA#1", 1), ("b", "BBB#2", 0), ("c", "", 1)] {
+            sqlx::query("INSERT INTO accounts (sub, created_at, last_seen_at, save_replays, connect_code) VALUES (?, 1, 1, ?, NULLIF(?, ''))")
                 .bind(sub)
                 .bind(on)
+                .bind(code)
                 .execute(db)
                 .await
                 .unwrap();
         }
+        // Account 3 is opted out through its ladder link only.
+        sqlx::query("UPDATE accounts SET save_replays = 0 WHERE id = 3").execute(db).await.unwrap();
+        sqlx::query("INSERT INTO ladder_links (account_id, code, linked_at) VALUES (3, 'CCC#3', 1)").execute(db).await.unwrap();
         let mut conn = db.acquire().await.unwrap();
-        assert_eq!(allowed_accounts(&mut conn, &[1, 2, 3, 99]).await.unwrap(), [1, 3]);
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(!any_opted_out(&mut conn, &v(&["AAA#1", "ZZZ#9"])).await.unwrap());
+        assert!(any_opted_out(&mut conn, &v(&["AAA#1", "BBB#2"])).await.unwrap(), "the opponent opted out");
+        assert!(any_opted_out(&mut conn, &v(&["CCC#3"])).await.unwrap(), "by ladder link");
+        assert!(!any_opted_out(&mut conn, &[]).await.unwrap());
         assert!(saves_replays(&mut conn, 1).await.unwrap());
         assert!(!saves_replays(&mut conn, 2).await.unwrap());
         assert!(saves_replays(&mut conn, 99).await.unwrap(), "unknown: the default");
